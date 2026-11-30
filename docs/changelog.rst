@@ -27,6 +27,38 @@ New features
     Gaussian by < 1e-6 (relative to the maximum). The listmode forward
     projection uses 256 CUDA threads per block (faster with the table, #165).
 
+- **Relative difference prior with a separable majorizer.** (`#192
+  <https://github.com/KUL-recon-lab/parallelproj/issues/192>`_)
+
+  - new :class:`.RelativeDifferencePrior` (:math:`\sum_{(j,k)} w_{jk}
+    (x_j - x_k)^2 / (x_j + x_k + \gamma |x_j - x_k| + \varepsilon)`, every
+    pair counted once as in STIR, for :math:`x \geq 0`), a
+    :class:`.C2Function` with value, gradient, Hessian-vector product and
+    Hessian diagonal. The neighbour pairs come from a difference operator
+    (default :class:`.FiniteForwardDifference`, i.e. the axis neighbours);
+    per-pair weights :math:`w_{jk}` allow e.g. the :math:`\kappa_j \kappa_k`
+    weights of Tsai et al. (:meth:`.RelativeDifferencePrior.kappa_weights`) or
+    anatomical weights;
+  - :meth:`.RelativeDifferencePrior.separable_majorizer_curvature`: the
+    optimal curvature of the isotropic quadratic majorizer of every pair,
+    :math:`H(r, t; \gamma) / (x_j + x_k + \varepsilon)` with
+    :math:`r = \min/\max` and :math:`t = \varepsilon / (x_j + x_k)`. The
+    function :math:`H` does not depend on :math:`\varepsilon`; it is computed
+    numerically, tabulated once per :math:`\gamma` (33 x 33 nodes in
+    :math:`r` and :math:`\log_{10} t`, about 15 s, cached on disk in
+    ``~/.cache/parallelproj`` or ``$PARALLELPROJ_CACHE_DIR``) and includes a
+    safety margin (at least 1.5 %) measured on a 2x refined grid. Unlike
+    :math:`2\,\operatorname{diag}(H)`, which can be many orders of
+    magnitude too small next to a much colder voxel, it majorizes the prior
+    everywhere;
+  - new :func:`.diagonal_em_preconditioner`: the preconditioner
+    :math:`\tilde x / (A^T 1 + c(\tilde x)\, \tilde x)` of the SGD / SVRG
+    examples with a **floor** :math:`\tilde x = \max(x, 10^{-3} \bar x)`,
+    so that voxels set to 0 by a step are not stuck at 0. The SGD / SVRG
+    examples (sinogram and listmode) and the preconditioner comparison use it;
+  - new example :ref:`sphx_glr_auto_examples_03_algorithms_09_run_rdp_majorizer.py`;
+  - the examples-only ``parallelproj._examples_utils.RDP`` is deprecated.
+
 Changes
 ~~~~~~~
 

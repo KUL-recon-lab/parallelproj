@@ -62,7 +62,12 @@ from parallelproj._examples_utils import (
     iterations_for_device,
     suggest_array_backend_and_device,
 )
-from parallelproj.functions import C2AffineObjective, LogCosh, NegPoissonLogL
+from parallelproj.functions import (
+    C2AffineObjective,
+    LogCosh,
+    NegPoissonLogL,
+    diagonal_em_preconditioner,
+)
 
 # to choose explicitly, e.g. suggest_array_backend_and_device("numpy", "cpu")
 xp, dev = suggest_array_backend_and_device()
@@ -244,6 +249,11 @@ for counts_name, counts in total_counts.items():
 # For every scenario we build the full objective :math:`F`, the subset
 # objectives :math:`f_k` (subset data fidelity plus :math:`\beta R / m`, so
 # that :math:`F = \sum_k f_k`) and the three preconditioners.
+#
+# All three are set up with :func:`.diagonal_em_preconditioner`, which uses
+# :math:`\tilde x = \max(x, 10^{-3} \bar x)` instead of :math:`x`
+# (:math:`\bar x`: mean over the FOV), so that a voxel set to 0 by a step can
+# leave 0 again.
 
 
 def objectives(sc: dict):
@@ -261,14 +271,14 @@ def objectives(sc: dict):
 
 
 def preconditioner(kind: str, prior: C2AffineObjective, x: Array) -> Array:
-    """x / (A^T 1 + c_R(x) x) inside the FOV, 0 outside"""
+    """x / (A^T 1 + c_R(x) x) (floored x) inside the FOV, 0 outside"""
     if kind == "Hessian diagonal":
-        denom = sens + prior.hessian_diag(x) * x
+        curvature = prior.hessian_diag
     elif kind == "2 x Hessian diagonal":
-        denom = sens + 2 * prior.hessian_diag(x) * x
+        curvature = lambda z: 2 * prior.hessian_diag(z)  # noqa: E731
     else:  # separable majorizer
-        denom = sens + prior.separable_majorizer_curvature(x) * x
-    return xp.where(fov_mask, x / xp.where(fov_mask, denom, 1.0), 0.0)
+        curvature = prior
+    return diagonal_em_preconditioner(x, sens, curvature, mask=fov_mask)
 
 
 precond_kinds = ("Hessian diagonal", "2 x Hessian diagonal", "separable majorizer")
@@ -499,7 +509,8 @@ fig.show()
 #
 # .. seealso::
 #
-#    **Next:** :ref:`sphx_glr_auto_examples_04_listmode_algorithms_00_run_listmode_mlem_osem_svrg.py`
-#    -- the same algorithms with listmode data.
+#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_09_run_rdp_majorizer.py`
+#    -- the relative difference prior, where twice the Hessian diagonal fails
+#    much more drastically.
 
 # sphinx_gallery_thumbnail_number = 1
