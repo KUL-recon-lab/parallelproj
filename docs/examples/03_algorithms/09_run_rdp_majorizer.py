@@ -175,7 +175,7 @@ for _ in range(10):
 
 # %%
 # The spatially variant weights :math:`w_{jk} = \kappa_j \kappa_k` of
-# :cite:t:`Tsai2020`, :math:`\kappa_j = \sqrt{[A^T (y / \bar y^2 \odot A 1)]_j}`,
+# :footcite:t:`Tsai2020`, :math:`\kappa_j = \sqrt{[A^T (y / \bar y^2 \odot A 1)]_j}`,
 # give a more uniform resolution (here normalised to a mean
 # :math:`\kappa^2` of 1 inside the object).  :math:`\bar y` is computed from a
 # heavily smoothed MLEM image, to keep the noise out of :math:`\kappa`.
@@ -398,5 +398,10 @@ fig.show()
 #
 #    **Next:** :ref:`sphx_glr_auto_examples_04_listmode_algorithms_00_run_listmode_mlem_osem_svrg.py`
 #    -- the same algorithms with listmode data.
+#
+# References
+# ----------
+#
+# .. footbibliography::
 
 # sphinx_gallery_thumbnail_number = 4

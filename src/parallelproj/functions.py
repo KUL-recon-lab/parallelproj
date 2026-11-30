@@ -1176,7 +1176,7 @@ class RelativeDifferencePrior(C2Function):
     where the sum runs over all pairs of neighbouring voxels, **every unordered
     pair counted once** (the same value as STIR's
     :math:`\\tfrac{1}{2} \\sum_j \\sum_{k \\in N_j}` with symmetric weights)
-    :cite:p:`Nuyts2002`.  :math:`\\gamma \\geq 0` controls the edge
+    :footcite:p:`Nuyts2002`.  :math:`\\gamma \\geq 0` controls the edge
     preservation (larger: more edge preserving) and :math:`\\varepsilon > 0`
     keeps the prior twice differentiable where both voxels are 0.  Like every
     :class:`C2Function`, the value and all derivatives are scaled by the global
@@ -1199,7 +1199,7 @@ class RelativeDifferencePrior(C2Function):
     **Weights.**  ``weights`` (shape of :math:`Dx`) are per-pair weights
     :math:`w_{jk} \\geq 0`, e.g. the inverse distance of the neighbours, the
     spatially variant :math:`\\kappa_j \\kappa_k` weights of
-    :cite:t:`Tsai2020` (see :meth:`kappa_weights`), or anatomical weights
+    :footcite:t:`Tsai2020` (see :meth:`kappa_weights`), or anatomical weights
     (Bowsher-like: 1 for the most similar neighbours, 0 otherwise).  Entries
     of pairs outside the image are ignored.
 
@@ -1267,6 +1267,10 @@ class RelativeDifferencePrior(C2Function):
     >>> x = np.random.rand(4, 5)                                               # doctest: +SKIP
     >>> rdp(x), rdp.gradient(x).shape                                          # doctest: +SKIP
     >>> c = rdp.separable_majorizer_curvature(x)                               # doctest: +SKIP
+
+    References
+    ----------
+    .. footbibliography::
     """
 
     def __init__(
@@ -1351,11 +1355,13 @@ class RelativeDifferencePrior(C2Function):
     def kappa_weights(self, kappa: Array) -> Array:
         """Pair weights :math:`w_{jk} = \\kappa_j \\kappa_k` for a voxel map :math:`\\kappa`.
 
-        E.g. the spatially variant penalty strength of :cite:t:`Tsai2020`,
+        E.g. the spatially variant penalty strength of :footcite:t:`Tsai2020`,
         :math:`\\kappa_j = \\sqrt{[A^T (y / \\bar y^2 \\odot A 1)]_j}`, which is
         best computed from a smooth image (e.g. a heavily smoothed MLEM
         reconstruction) to keep the noise of the image out of the weights.
         Set the result with ``rdp.weights = rdp.kappa_weights(kappa)``.
+
+        .. footbibliography::
         """
         # the neighbour value is kappa + D kappa
         k = kappa[None, ...]
