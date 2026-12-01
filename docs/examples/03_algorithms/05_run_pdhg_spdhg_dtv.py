@@ -25,7 +25,7 @@ image where the structural image has edges.
 **Prerequisites:**
 :ref:`sphx_glr_auto_examples_02_pet_sinogram_projections_02_run_pet_tof_sinogram_projector.py`
 (TOF sinogram forward model) and
-:ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem_svrg.py`
+:ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py`
 (MLEM, subsets and epochs).
 
 .. note::
@@ -878,8 +878,8 @@ if track_cost:
 #
 # .. seealso::
 #
-#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_03_run_fbp.py`
-#    -- analytic reconstruction with filtered back projection.
+#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_06_run_tof_variance.py`
+#    -- TOF versus non-TOF: variance reduction in a uniform cylinder.
 #
 # .. rubric:: References
 #

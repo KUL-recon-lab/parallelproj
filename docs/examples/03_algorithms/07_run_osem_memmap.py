@@ -21,7 +21,7 @@ the OSEM updates.
 - how much memory this saves.
 
 **Prerequisites:**
-:ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem_svrg.py`
+:ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py`
 (OSEM with subsets).
 """
 
@@ -478,7 +478,7 @@ fig.show()
 #
 # .. seealso::
 #
-#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_07_run_mlem_negpoissonlogl_modes.py`
+#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_08_run_mlem_negpoissonlogl_modes.py`
 #    -- the exact and the "safe epsilon" mode of the negative Poisson
 #    log-likelihood.
 

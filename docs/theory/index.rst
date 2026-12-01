@@ -26,7 +26,7 @@ to the API.
 
 Non-smooth priors (total variation and its variants) need different
 algorithms (PDHG / SPDHG) and are not covered here; see
-:ref:`sphx_glr_auto_examples_03_algorithms_02_run_pdhg_spdhg_dtv.py`.
+:ref:`sphx_glr_auto_examples_03_algorithms_05_run_pdhg_spdhg_dtv.py`.
 
 .. rubric:: Notation
 

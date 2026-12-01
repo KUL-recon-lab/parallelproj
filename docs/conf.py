@@ -60,6 +60,70 @@ _example_filename_pattern = (
     r".*\.py$" if _build_all_examples else r"[\\/]\d{2,3}_run_.*\.py$"
 )
 
+
+def _available_cpus() -> int:
+    """CPUs this process may really use (affinity and cgroup quota).
+
+    ``os.cpu_count()`` reports the CPUs of the host; in a container (e.g. on
+    Read the Docs) the quota can be much smaller.  Too many example workers,
+    each with as many BLAS / PyTorch threads as the host has CPUs, can slow
+    the build down by a large and unpredictable factor.
+    """
+    n = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    try:  # cgroup v2: "<quota> <period>" or "max <period>"
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+        if quota != "max":
+            n = min(n, max(1, int(int(quota) / int(period))))
+    except (OSError, ValueError):
+        pass
+    try:  # cgroup v1
+        quota = int(Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").read_text())
+        period = int(Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us").read_text())
+        if quota > 0:
+            n = min(n, max(1, quota // period))
+    except (OSError, ValueError):
+        pass
+    return max(1, n)
+
+
+# ``SPHINX_GALLERY_PARALLEL`` overrides the number of example workers
+_num_workers = int(os.environ.get("SPHINX_GALLERY_PARALLEL", 0)) or _available_cpus()
+if not _build_no_examples:
+    # threads per example worker: the available CPUs shared by the workers
+    _threads = str(max(1, _available_cpus() // _num_workers))
+    for _var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+        os.environ.setdefault(_var, _threads)
+    print(
+        f"sphinx-gallery: {_num_workers} worker(s) (os.cpu_count() = {os.cpu_count()}), "
+        f"OMP_NUM_THREADS = {os.environ.get('OMP_NUM_THREADS')}"
+    )
+
+
+def _prebuild_rdp_tables() -> None:
+    """Build the RDP majorizer tables used by the examples once, in parallel.
+
+    Every table takes ~20 s to build and is then cached on disk.  Without
+    this, the examples (which run in parallel processes) would each build
+    the same tables (gamma = 4 in four examples).  Failures are ignored: the
+    examples then build the tables themselves.
+    """
+    from concurrent.futures import ProcessPoolExecutor
+
+    try:
+        from parallelproj._rdp_lut import build_table
+
+        import multiprocessing
+
+        ctx = multiprocessing.get_context("spawn")  # no fork of a threaded process
+        with ProcessPoolExecutor(max_workers=_num_workers, mp_context=ctx) as ex:
+            list(ex.map(build_table, (0.0, 2.0, 4.0, 20.0)))
+    except Exception as e:  # noqa: BLE001
+        print(f"prebuilding the RDP tables failed: {e}")
+
+
+if not _build_no_examples:
+    _prebuild_rdp_tables()
+
 sphinx_gallery_conf = {
     "examples_dirs": ["examples"],
     "gallery_dirs": ["auto_examples"],
@@ -72,12 +136,18 @@ sphinx_gallery_conf = {
     "within_subsection_order": FileNameSortKey,
     # shared look of all example figures: reset matplotlib, then apply
     # parallelproj._examples_utils.set_style (colour cycle, font sizes, ...)
-    "reset_modules": ("matplotlib", "parallelproj._examples_utils._reset_example_style"),
+    "reset_modules": (
+        "matplotlib",
+        "parallelproj._examples_utils._reset_example_style",
+        "parallelproj._examples_utils._log_example_timing",
+    ),
+    # call the reset hooks before *and* after every example (start / end log)
+    "reset_modules_order": "both",
     # also render the figures at twice the resolution for high-DPI screens
     "image_srcset": ["2x"],
     # hide "# sphinx_gallery_thumbnail_number = N" etc. in the rendered examples
     "remove_config_comments": True,
-    "parallel": os.cpu_count(),
+    "parallel": _num_workers,
     # Inject a setup note at the top of every generated Jupyter notebook.  The
     # example helpers ship inside parallelproj (parallelproj._examples_utils),
     # so installing parallelproj is all that is required to run a notebook.

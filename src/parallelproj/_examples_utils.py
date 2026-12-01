@@ -348,6 +348,21 @@ def _reset_example_style(gallery_conf: Any = None, fname: Any = None) -> None:
     set_style()
 
 
+def _log_example_timing(gallery_conf: Any, fname: Any, when: str) -> None:
+    """sphinx-gallery ``reset_modules`` hook: log start / end of every example.
+
+    Writes directly to the stderr file descriptor (not captured as example
+    output, also from parallel workers), so that the build log shows which
+    examples were running when a build is slow or stopped.
+    """
+    if fname is None:
+        return
+    import os
+    import time
+
+    os.write(2, f"[{time.strftime('%H:%M:%S')}] example {when}: {fname}\n".encode())
+
+
 def _interactive_backend() -> bool:
     """True if the current matplotlib backend is interactive (widgets work)."""
     backend = str(plt.get_backend()).lower()

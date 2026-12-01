@@ -31,8 +31,8 @@ known attenuation.
 **Prerequisites:**
 :ref:`sphx_glr_auto_examples_05_transmission_02_run_maptr.py` (penalised
 transmission reconstruction, the attenuation block of MLAA),
-:ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem_svrg.py` and
-:ref:`sphx_glr_auto_examples_03_algorithms_01_run_sgd_svrg.py` (ordered
+:ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py` and
+:ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py` (ordered
 subsets, the activity block of MLAA), and
 :ref:`sphx_glr_auto_examples_02_pet_sinogram_projections_02_run_pet_tof_sinogram_projector.py`
 (TOF projectors).  The two MLAA blocks are essentially these two algorithms

@@ -28,7 +28,7 @@ quasi-Newton optimiser **L-BFGS-B** as a reference.
 **Prerequisites:**
 :ref:`sphx_glr_auto_examples_02_pet_sinogram_projections_01_run_pet_non_tof_sinogram_projector.py`
 (non-TOF projector) and
-:ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem_svrg.py`
+:ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py`
 (MLEM as preconditioned gradient descent for emission data).
 
 .. note::

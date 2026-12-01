@@ -23,7 +23,7 @@ reconstruction of the same data.
 - how FBP compares with MLEM for noisy data.
 
 **Prerequisites:**
-:ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem_svrg.py`
+:ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py`
 (the MLEM update).
 """
 
@@ -407,7 +407,8 @@ fig.show()
 #
 # .. seealso::
 #
-#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_04_run_depierro.py`
-#    -- MAP reconstruction with a quadratic prior using DePierro's algorithm.
+#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_02_run_map_em.py`
+#    -- MAP-EM with a smooth prior (quadratic, log-cosh and relative
+#    difference prior).
 
 # sphinx_gallery_thumbnail_number = 5

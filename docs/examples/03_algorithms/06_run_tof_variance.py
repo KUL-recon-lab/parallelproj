@@ -23,7 +23,7 @@ reconstructions to be run long enough.
   iterations can be misleading.
 
 **Prerequisites:**
-:ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem_svrg.py`
+:ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py`
 (OSEM and SVRG) and
 :ref:`sphx_glr_auto_examples_02_pet_sinogram_projections_02_run_pet_tof_sinogram_projector.py`
 (TOF sinogram projector).
@@ -283,7 +283,7 @@ del cyl_mask
 #
 # These functions implement the OSEM update (written as EM-preconditioned
 # gradient descent) and SVRG exactly as in
-# :ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem_svrg.py`.
+# :ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py`.
 # ``svrg_calc_snapshot_gradients`` computes and stores all subset gradients at
 # the current anchor point; ``svrg_update`` performs a single
 # variance-reduced subset step.
@@ -666,7 +666,7 @@ fig.show()
 #
 # .. seealso::
 #
-#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_06_run_osem_memmap.py`
+#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_07_run_osem_memmap.py`
 #    -- OSEM with disk-backed TOF sinograms to save memory.
 
 

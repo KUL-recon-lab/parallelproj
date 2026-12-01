@@ -1741,7 +1741,7 @@ class RelativeDifferencePrior(PairwisePrior):
     (see :class:`RelativeDifferencePotential`).  Unlike
     :math:`2\\,\\operatorname{diag}(\\nabla^2 R)`, which vanishes for a voxel
     next to a much colder neighbour, this is a majorizer everywhere, see
-    :ref:`sphx_glr_auto_examples_03_algorithms_09_run_rdp_majorizer.py`.
+    :ref:`sphx_glr_auto_examples_03_algorithms_03_run_majorizer_curvature.py`.
 
     Parameters
     ----------
@@ -2447,7 +2447,7 @@ def diagonal_em_preconditioner(
     :class:`RelativeDifferencePrior` or a :class:`C2AffineObjective` of
     :class:`LogCosh`).  :math:`2\\,\\operatorname{diag}(H)` is not a majorizer
     and can be orders of magnitude too small at edges, see
-    :ref:`sphx_glr_auto_examples_03_algorithms_09_run_rdp_majorizer.py`.
+    :ref:`sphx_glr_auto_examples_03_algorithms_03_run_majorizer_curvature.py`.
 
     Parameters
     ----------
