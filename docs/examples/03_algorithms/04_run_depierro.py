@@ -1,27 +1,39 @@
 """
-DePierro's algorithm for the Poisson log-likelihood with a quadratic prior
-==========================================================================
+MAP-EM with a smooth prior
+==========================
 
 :bdg-primary:`reconstruction` :bdg-secondary:`intermediate` :bdg-light:`CPU or GPU`
 
-Adding a quadratic prior to the Poisson log-likelihood regularizes the
-reconstruction, but the resulting MAP problem cannot be solved with MLEM.
-DePierro's algorithm keeps the simplicity of MLEM: every iteration minimizes a
-separable surrogate of the cost function, which has a closed-form solution
-for every voxel.  In this example we apply it to a tiny problem with a 5 x 4
-system matrix and check the result against a general-purpose optimizer.
+MLEM images become noisier with every iteration.  A prior :math:`R` turns
+the reconstruction into a well-posed MAP problem,
+
+.. math::
+
+    \\hat x = \\operatorname*{argmin}_{x \\geq 0}\\; D(x) + \\beta R(x),
+
+with the negative Poisson log-likelihood :math:`D`.  De Pierro's **MAP-EM**
+algorithm :footcite:p:`DePierro1995` keeps the simplicity of MLEM: every
+iteration minimises a separable surrogate of the objective in closed form,
+needs no step size and never increases the objective.
 
 **You will learn**
 
-- how to write the MAP cost function with a quadratic intensity prior,
-- how to implement DePierro's update for any :class:`.LinearOperator`,
-- how to check the solution with a reference optimizer (Powell's method from
-  SciPy),
-- how to monitor the convergence with the cost function.
+- how to build smooth priors of neighbouring voxels with
+  :class:`.PairwisePrior`: a pair potential (quadratic, log-cosh, relative
+  difference), a neighbourhood with distance weights
+  (:class:`.NeighbourDifference`) and spatially variant :math:`\\kappa`
+  weights,
+- how to write De Pierro's MAP-EM update with the separable majorizer of the
+  prior (:meth:`.PairwisePrior.separable_majorizer_curvature`),
+- how the three priors compare at the same noise level, and what the prior
+  weight :math:`\\beta` does.
+
+The theory behind the update is in :doc:`/theory/mm` and
+:doc:`/theory/curvature`.
 
 **Prerequisites:**
 :ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem_svrg.py`
-(MLEM and the Poisson log-likelihood).
+(MLEM and the forward model).
 """
 
 # %%
@@ -35,229 +47,291 @@ system matrix and check the result against a general-purpose optimizer.
 
 import matplotlib.pyplot as plt
 import numpy as np
-from scipy.optimize import fmin_powell
+from scipy.ndimage import binary_erosion, gaussian_filter
 
 import parallelproj.operators
-from parallelproj import to_numpy_array
-from parallelproj._examples_utils import suggest_array_backend_and_device
+import parallelproj.pet_lors
+import parallelproj.pet_scanners
+import parallelproj.projectors
+from parallelproj import Array, to_numpy_array
+from parallelproj._examples_utils import (
+    EXAMPLE_COLORS,
+    elliptic_cylinder_phantom,
+    iterations_for_device,
+    suggest_array_backend_and_device,
+)
+from parallelproj.functions import (
+    LogCoshPotential,
+    NegPoissonLogL,
+    PairwisePrior,
+    QuadraticPotential,
+    RelativeDifferencePotential,
+)
+from parallelproj.operators import NeighbourDifference
 
 # to choose explicitly, e.g. suggest_array_backend_and_device("numpy", "cpu")
 xp, dev = suggest_array_backend_and_device()
 
-# %%
-# 1. The optimization problem
-# ---------------------------
-#
-# We minimize the negative Poisson log-likelihood combined with a quadratic
-# intensity prior that pulls the image towards a prior image :math:`z`:
-#
-# .. math::
-#     f(x) = \sum_{i=1}^m \bar{y}_i(x) - y_i \log(\bar{y}_i (x))
-#     + \frac{\beta}{2} \|x - z \|^2
-#
-# subject to
-#
-# .. math::
-#     x \geq 0
-#
-# using the linear forward model
-#
-# .. math::
-#     \bar{y}(x) = A x + s
+num_iter = iterations_for_device(dev, cpu=40, gpu=200, what="MAP-EM iterations")
 
 # %%
-# 2. Forward model :math:`\bar{y}(x) = A x + s`
-# ---------------------------------------------
+# 1. Scanner, forward model and data
+# ----------------------------------
 #
-# We set up a minimal linear forward operator :math:`A` represented by a 5x4
-# matrix and an arbitrary contamination vector :math:`s` of length 5.
-#
-# .. note::
-#     The DePierro implementation below works with all linear operators that
-#     subclass :class:`.LinearOperator` (e.g. the high-level projectors).
+# The small scanner (16 sides, 5 rings) and the 55 x 55 x 8 image (2 mm
+# voxels) of the other examples, non-TOF (every MAP-EM iteration uses all
+# data; TOF is used with subsets in
+# :ref:`sphx_glr_auto_examples_03_algorithms_10_run_rdp_svrg_saga.py`).  The
+# forward model :math:`A` combines a resolution model (2 mm FWHM), the
+# projector and attenuation; the contamination :math:`s` is constant (half
+# the mean of the trues).  The ground truth is an elliptic cylinder
+# (activity 1) with hot and cold spherical inserts.
 
-# setup an arbitrary 5x4 matrix
-mat = xp.asarray(
-    [
-        [2.5, 1.2, 0.3, 0.1],
-        [0.4, 3.1, 0.7, 0.2],
-        [0.1, 0.3, 4.1, 2.5],
-        [0.2, 0.5, 0.2, 0.9],
-        [0.3, 0.1, 0.7, 0.2],
-    ],
-    dtype=xp.float64,
-    device=dev,
+scanner = parallelproj.pet_scanners.RegularPolygonPETScannerGeometry(
+    xp,
+    dev,
+    radius=65.0,
+    num_sides=16,
+    num_lor_endpoints_per_side=12,
+    lor_spacing=2.3,
+    ring_positions=xp.linspace(-10, 10, 5, device=dev),
+    symmetry_axis=2,
+)
+img_shape = (55, 55, 8)
+voxel_size = (2.0, 2.0, 2.0)
+lor_desc = parallelproj.pet_lors.RegularPolygonPETLORDescriptor(
+    scanner,
+    parallelproj.pet_lors.Michelogram(scanner.num_rings, max_ring_difference=2, span=1),
+    radial_trim=10,
+    sinogram_order=parallelproj.pet_lors.SinogramSpatialAxisOrder.RVP,
+)
+proj = parallelproj.projectors.RegularPolygonPETProjector(
+    lor_desc, img_shape=img_shape, voxel_size=voxel_size
 )
 
-op_A = parallelproj.operators.MatrixOperator(mat)
-# setup an arbitrary contamination vector that has shape op_A.out_shape
-contamination = xp.asarray([0.3, 0.2, 0.1, 0.4, 0.1], dtype=xp.float64, device=dev)
+x_true = elliptic_cylinder_phantom(xp, dev, image_shape=img_shape, voxel_size=voxel_size)
+att_sino = xp.exp(-proj(0.01 * xp.astype(x_true > 0, xp.float32)))
+res_model = parallelproj.operators.GaussianFilterOperator(
+    img_shape, sigma=[2.0 / (2.3548 * vs) for vs in voxel_size]
+)
+A = parallelproj.operators.CompositeLinearOperator(
+    (parallelproj.operators.ElementwiseMultiplicationOperator(att_sino), proj, res_model)
+)
 
-# %%
-# 3. Ground truth and data simulation
-# -----------------------------------
-#
-# We set up an arbitrary ground truth :math:`x_{true}` and simulate
-# noise-free and noisy data :math:`y` by adding Poisson noise.
-
-# ground truth
-x_true = xp.asarray([5.5, 10.7, 8.2, 7.9], dtype=xp.float64, device=dev)
-
-# simulated noise-free data
-noise_free_data = op_A(x_true) + contamination
-
-# add Poisson noise
+trues = A(x_true)
+s = xp.full(trues.shape, 0.5 * float(xp.mean(trues)), dtype=xp.float32, device=dev)
 np.random.seed(1)
-y = xp.asarray(
-    np.random.poisson(to_numpy_array(noise_free_data)),
-    device=dev,
-    dtype=xp.float64,
-)
+y = xp.asarray(np.random.poisson(to_numpy_array(trues + s)), dtype=xp.float32, device=dev)
+print(f"{float(xp.sum(y)):.3g} counts")
+
+S = A.adjoint(xp.ones(A.out_shape, dtype=xp.float32, device=dev))  # sensitivity image
+fov = S > 0
+data_fidelity = NegPoissonLogL(y)  # evaluated on ybar = A x + s
 
 # %%
-# 4. Prior and cost function
-# --------------------------
+# 2. Starting image and :math:`\kappa` weights
+# --------------------------------------------
 #
-# The prior image :math:`z` (``x_prior``) is constant and equal to the
-# smallest value of the ground truth; :math:`\beta` sets the strength of the
-# prior.  The cost function :math:`f(x)` returns the largest float64 value
-# for infeasible :math:`x` (negative values or negative expected data).
-
-x_prior = xp.full(op_A.in_shape, xp.min(x_true), dtype=xp.float64, device=dev)
-beta = 0.3
-num_iter = 50
+# All reconstructions start from 5 MLEM iterations.  The spatially variant
+# pair weights :math:`\kappa_j \kappa_k` :footcite:p:`Tsai2020`, with
+# :math:`\kappa_j = \sqrt{[A^T (y / \bar y^2 \odot A 1)]_j}`, balance prior
+# and data locally; :math:`\bar y` is computed from the **heavily smoothed**
+# starting image, so that its noise does not enter the weights.
 
 
-def cost_function(x):
-    exp = op_A(x) + contamination
-    if (xp.min(exp) < 0) or (xp.min(x) < 0):
-        res = xp.finfo(xp.float64).max
-    else:
-        res = (xp.sum(exp - y * xp.log(exp))) + 0.5 * beta * xp.sum((x - x_prior) ** 2)
-    return res
+def mlem(x: Array, num: int) -> Array:
+    for _ in range(num):
+        x = xp.where(fov, x * A.adjoint(y / (A(x) + s)) / xp.where(fov, S, 1.0), 0.0)
+    return x
 
+
+x0 = mlem(xp.astype(fov, xp.float32), 5)
+
+x_smooth = xp.asarray(gaussian_filter(to_numpy_array(x0), 3.0), dtype=xp.float32, device=dev)
+kappa = xp.sqrt(A.adjoint(y / (A(x_smooth) + s) ** 2 * A(xp.ones_like(x_smooth))))
+kappa = kappa / float(xp.sqrt(xp.mean(kappa[x_true > 0] ** 2)))
 
 # %%
-# 5. DePierro iterations
-# ----------------------
+# 3. Pairwise priors
+# ------------------
 #
-# Starting from a uniform image, we apply the DePierro update
+# A :class:`.PairwisePrior` sums a **pair potential** :math:`\psi` over all
+# pairs of neighbouring voxels,
 #
 # .. math::
-#     b = A^T 1 - \beta z
-# .. math::
-#     t = x A^T \frac{y}{A x + s}
-# .. math::
-#     x^+ = \frac{2 t}{\sqrt{b^2 + 4 \beta t} + b}
 #
-# (all operations element-wise) to calculate the minimizer of :math:`f(x)`
-# iteratively.  :math:`x^+` is the positive root of
-# :math:`\beta x^2 + b x - t = 0`, the minimizer of the separable surrogate.
-# For :math:`\beta = 0` it reduces to the MLEM update :math:`x^+ = t / A^T 1`.
+#     R(x) = \sum_{(j, k)} w_{jk}\, \psi(x_k, x_j).
 #
-# See :footcite:p:`DePierro1995` for more details.
+# The neighbourhood is the full 3 x 3 x 3 neighbourhood (26 neighbours, every
+# pair counted once), with the neighbours weighted by their inverse distance
+# (:class:`.NeighbourDifference`); the pair weights are the distance weights
+# times :math:`\kappa_j \kappa_k`.  The potentials
+# (:doc:`/theory/problem`):
+#
+# - **quadratic** :math:`\tfrac12 (x_k - x_j)^2`: smooths everything,
+#   including edges,
+# - **log-cosh** :math:`\delta \log\cosh((x_k - x_j)/\delta)`: quadratic for
+#   differences below :math:`\delta` (here 0.2, in units of the activity),
+#   linear above (edge preserving),
+# - **relative difference (RDP)** :footcite:p:`Nuyts2002`
+#   :math:`(x_k - x_j)^2 / (x_k + x_j + \gamma |x_k - x_j| + \varepsilon)`:
+#   penalises *relative* differences, :math:`\gamma = 4` (edge preserving),
+#   :math:`\varepsilon = 10^{-3}` of the background activity.
+#
+# The prior weights :math:`\beta` were chosen so that the three
+# reconstructions have about the same noise in the background (section 6).
 
-# initialize x
-x = xp.ones(op_A.in_shape, dtype=xp.float64, device=dev)
+neighbours = NeighbourDifference(img_shape, "full", voxel_size=voxel_size, distance_weighting="inverse")
 
-cost = xp.zeros(num_iter, dtype=xp.float64, device=dev)
 
-# "b" - modified sensitivity image
-mod_adjoint_ones = (
-    op_A.adjoint(xp.ones(op_A.out_shape, dtype=xp.float64, device=dev)) - beta * x_prior
-)
+def make_prior(potential, beta: float) -> PairwisePrior:
+    return PairwisePrior(potential, neighbourhood=neighbours, kappa=kappa, beta=beta)
 
-for i in range(num_iter):
-    # evaluate the forward model
-    exp = op_A(x) + contamination
-    ratio = y / exp
-    t = x * op_A.adjoint(ratio)
-    x = 2 * t / (xp.sqrt(mod_adjoint_ones**2 + 4 * beta * t) + mod_adjoint_ones)
-    cost[i] = cost_function(x)
 
-print(f"Solution after {num_iter} DePierro iterations:")
-print(x)
-print(f"cost: {cost[-1]:.6e}")
+priors = {
+    "quadratic": make_prior(QuadraticPotential(), beta=3.0),
+    "log-cosh": make_prior(LogCoshPotential(delta=0.2), beta=1.0),
+    "RDP": make_prior(RelativeDifferencePotential(gamma=4.0, eps=1e-3), beta=3.0),
+}
 
 # %%
-# 6. Reference solution with Powell's method
-# ------------------------------------------
+# 4. MAP-EM
+# ---------
 #
-# To check the result, we minimize the same cost function with Powell's
-# derivative-free method from SciPy, started at the DePierro solution.
-# Since :math:`f` is convex, Powell's method finding no better point supports
-# that the DePierro solution is the minimizer.  SciPy works with NumPy arrays,
-# so the cost function is wrapped.
+# De Pierro's update (:doc:`/theory/mm`) combines the EM surrogate of the
+# data term, with the **EM statistic** :math:`e = x \odot A^T (y / \bar y)`,
+# and a separable quadratic majorizer of the prior with the curvature
+# :math:`c(x)` (``prior.separable_majorizer_curvature(x)``, including
+# :math:`\beta`).  The new value of every voxel is the positive root of
+#
+# .. math::
+#
+#     c_j z_j^2 + b_j z_j - e_j = 0, \qquad b = S + \beta \nabla R(x) - c \odot x,
+#
+# computed in the numerically stable form for each sign of :math:`b_j`.  For
+# :math:`\beta = 0` it is the MLEM update :math:`z = e / S`.  The objective is
+# recorded with the expected data :math:`\bar y` of every iteration (no extra
+# projection).
 
 
-def cost_function_numpy(x_np):
-    return float(cost_function(xp.asarray(x_np, dtype=xp.float64, device=dev)))
+def map_em(prior: PairwisePrior, x: Array, num: int):
+    objective = []
+    for _ in range(num):
+        ybar = A(x) + s
+        objective.append(data_fidelity(ybar) + prior(x))
+        e = x * A.adjoint(y / ybar)
+        c = prior.separable_majorizer_curvature(x)
+        b = S + prior.gradient(x) - c * x
+        sq = xp.sqrt(b * b + 4 * c * e)
+        z = xp.where(b > 0, 2 * e / (b + sq), (sq - b) / (2 * xp.where(c > 0, c, 1.0)))
+        x = xp.where(fov, z, 0.0)
+    objective.append(data_fidelity(A(x) + s) + prior(x))
+    return x, np.asarray(objective)
 
 
-x_ref = xp.asarray(
-    fmin_powell(cost_function_numpy, to_numpy_array(x), xtol=1e-6, ftol=1e-6),
-    dtype=xp.float64,
-    device=dev,
-)
-rel_dist = float(xp.sum((x - x_ref) ** 2)) / float(xp.sum(x_ref**2))
-cost_ref = float(cost_function(x_ref))
-
-print("\nReference solution using Powell optimizer:")
-print(x_ref)
-print(f"rel. distance to DePierro solution: {rel_dist:.2e}")
-print(f"cost: {cost_ref:.6e}")
+results = {}
+for name, prior in priors.items():
+    results[name] = map_em(prior, x0, num_iter)
+    print(f"{name:9s}: MAP-EM done")
+x_mlem = mlem(x0, num_iter)
 
 # %%
-# 7. Convergence
-# --------------
+# 5. Monotone convergence
+# -----------------------
 #
-# The left panel shows the cost function after every DePierro iteration and
-# the cost of the reference solution, the right panel the difference between
-# the two on a logarithmic scale.
+# The objective decreases in every iteration (the curvature majorizes the
+# prior).  The plot shows the decrease per iteration,
+# :math:`\Phi(x^k) - \Phi(x^{k+1}) > 0`, relative to :math:`|\Phi(x^0)|`:
+# monotone, but slower and slower -- MAP-EM needs many iterations.
 
-iterations = np.arange(1, num_iter + 1)
-cost_np = to_numpy_array(cost)
-
-fig, axes = plt.subplots(1, 2, figsize=(9, 3.8), layout="constrained")
-axes[0].plot(iterations, cost_np, label="DePierro")
-axes[0].axhline(cost_ref, color="k", linestyle="--", label="Powell reference")
-axes[0].set_ylabel("cost function f(x)")
-axes[0].set_title("Cost function")
-axes[0].legend()
-axes[1].semilogy(iterations, np.abs(cost_np - cost_ref))
-axes[1].set_ylabel(r"$|f(x) - f(x_\mathrm{ref})|$")
-axes[1].set_title("Distance to the reference cost")
-for ax in axes:
-    ax.set_xlabel("iteration")
-    ax.grid(ls=":")
+fig, ax = plt.subplots(figsize=(6, 4), layout="constrained")
+for (name, (_, obj)), col in zip(results.items(), EXAMPLE_COLORS):
+    increases = int(np.sum(np.diff(obj) > 1e-12 * np.abs(obj[1:])))
+    print(f"{name:9s}: objective increased in {increases} of {num_iter} iterations")
+    ax.semilogy(np.maximum(-np.diff(obj) / abs(obj[0]), 1e-16), color=col, label=name)
+ax.set_xlabel("MAP-EM iteration k")
+ax.set_ylabel(r"$(\Phi(x^k) - \Phi(x^{k+1})) / |\Phi(x^0)|$")
+ax.legend()
 fig.show()
 
 # %%
-# The cost decreases monotonically, as guaranteed by the surrogate
-# construction.  The distance to the reference cost decreases linearly on the
-# logarithmic scale (linear convergence) until it reaches the float64
-# precision of the cost (about :math:`10^{-13}`) after roughly 30 iterations;
-# gaps in the curve are iterations where the difference is exactly zero.
+# 6. The three priors at the same noise level
+# -------------------------------------------
+#
+# Central slice of the reconstructions, and a profile through the hottest
+# insert.  The background noise (coefficient of variation in a region of
+# activity 1, at least 3 voxels away from any insert) is about the same; the
+# **edge-preserving priors keep more contrast**, the RDP the most.
+
+xt = to_numpy_array(x_true)
+bg = binary_erosion(xt == 1.0, iterations=3)
+hot = xt == xt.max()
+sl = img_shape[2] // 2
+images = {"truth": xt, f"MLEM ({num_iter + 5} it.)": to_numpy_array(x_mlem)}
+images.update({name: to_numpy_array(x) for name, (x, _) in results.items()})
+
+print(f"{'':16s} {'background CoV':>15s} {'hot insert mean':>16s} (truth {xt.max():.1f})")
+for name, img in images.items():
+    if name != "truth":
+        print(f"{name:16s} {img[bg].std() / img[bg].mean():15.3f} {img[hot].mean():16.2f}")
+
+i_hot = np.argwhere(hot[..., sl])[0]
+fig, ax = plt.subplots(1, 6, figsize=(17, 3.4), layout="constrained")
+for a, (name, img) in zip(ax[:5], images.items()):
+    im = a.imshow(img[..., sl].T, cmap="Greys", vmin=0, vmax=1.1 * xt.max(), origin="lower")
+    a.set_title(name)
+    a.set_axis_off()
+fig.colorbar(im, ax=ax[:5], fraction=0.02)
+for (name, img), col in zip(images.items(), ["k"] + list(EXAMPLE_COLORS)):
+    ax[5].plot(img[:, i_hot[1], sl], color=col, lw=1.5 if name != "truth" else 1.0, label=name)
+ax[5].set_title("profile through the hot insert")
+ax[5].legend(fontsize=7)
+fig.show()
+
+# %%
+# 7. The prior weight
+# -------------------
+#
+# The RDP for increasing :math:`\beta`: less noise, but also less contrast in
+# small structures.  :math:`\beta` has to be chosen for the task; for a
+# comparable effect across count levels, scale it with the counts.
+
+betas = (1.0, 3.0, 10.0, 30.0)
+fig, ax = plt.subplots(1, len(betas), figsize=(13, 3.4), layout="constrained")
+for a, beta in zip(ax, betas):
+    if beta == 3.0:
+        img = images["RDP"]
+    else:
+        img = to_numpy_array(map_em(make_prior(RelativeDifferencePotential(gamma=4.0, eps=1e-3), beta), x0, num_iter)[0])
+    a.imshow(img[..., sl].T, cmap="Greys", vmin=0, vmax=1.1 * xt.max(), origin="lower")
+    a.set_title(f"RDP, β = {beta:g}: hot insert {img[hot].mean():.2f}", fontsize=9)
+    a.set_axis_off()
+fig.show()
 
 # %%
 # Summary
 # -------
 #
-# - DePierro's algorithm minimizes the Poisson negative log-likelihood plus a
-#   quadratic prior :math:`\frac{\beta}{2}\|x - z\|^2` with an MLEM-like,
-#   closed-form update that keeps the image non-negative.
-# - It only needs forward and back projections, so it works with any
-#   :class:`.LinearOperator`.
-# - A general-purpose optimizer (Powell's method) confirms the solution on this
-#   small problem.
+# - :class:`.PairwisePrior` builds all smooth priors from a pair potential, a
+#   neighbourhood (:class:`.NeighbourDifference`, with distance weights) and
+#   :math:`\kappa` weights.
+# - De Pierro's MAP-EM is MLEM plus the separable majorizer of the prior: a
+#   closed-form, positive update per voxel, no step size, monotone.
+# - At the same noise level, the edge-preserving priors (log-cosh, RDP) keep
+#   more contrast than the quadratic prior.
+# - MAP-EM uses all data in every iteration and converges slowly; subset
+#   methods that converge are shown in
+#   :ref:`sphx_glr_auto_examples_03_algorithms_10_run_rdp_svrg_saga.py`.
 #
 # .. seealso::
 #
-#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_05_run_tof_variance.py`
-#    -- how TOF information reduces the noise of reconstructed images.
+#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_09_run_rdp_majorizer.py`
+#    -- why the curvature in the update must be a majorizer (and what goes
+#    wrong with twice the Hessian diagonal).
 #
-# .. rubric:: References
+# References
+# ----------
 #
 # .. footbibliography::
 
-# sphinx_gallery_thumbnail_number = 1
+# sphinx_gallery_thumbnail_number = 2
