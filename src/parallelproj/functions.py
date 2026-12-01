@@ -652,7 +652,7 @@ class NegPoissonLogL(C2FunctionWithConjProx):
     supports it).  Both together make the value usable for convergence
     monitoring and line searches also for float32 data with 10^7 - 10^9 bins,
     where the textbook form summed in float32 loses all significant digits
-    of the change between iterations.  *Changed in 2.1:* earlier versions
+    of the change between iterations.  *Changed in 3.0:* earlier versions
     returned the textbook form, so values differ from those of 2.0 by the
     constant above.
 
@@ -1958,7 +1958,7 @@ class NegPoissonLogLListmode(C2Function):
     TOF listmode data); otherwise it cannot be computed from the event list
     alone.  All sums are accumulated in float64 (where the backend
     supports it), so that the value is usable for convergence monitoring
-    also for 10^8 - 10^9 events in float32.  *Changed in 2.1:* earlier
+    also for 10^8 - 10^9 events in float32.  *Changed in 3.0:* earlier
     versions did not subtract :math:`N_{\\text{ev}}` and summed in the input
     precision.
 
