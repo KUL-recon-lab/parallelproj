@@ -658,7 +658,7 @@ fig.show()
 # .. seealso::
 #
 #    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_01_run_sgd_svrg.py`
-#    -- SGD and SVRG for a regularised objective (logcosh prior).
+#    -- SVRG and SAGA-EM with the relative difference prior (subset methods that converge).
 #
 # .. rubric:: References
 #

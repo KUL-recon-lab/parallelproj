@@ -866,6 +866,6 @@ for img, title in recons:
 # .. seealso::
 #
 #    **Next:** :ref:`sphx_glr_auto_examples_04_listmode_algorithms_01_run_listmode_sgd_svrg.py`
-#    -- listmode SGD and SVRG for a regularised objective (logcosh prior).
+#    -- listmode SVRG and SAGA-EM with the relative difference prior.
 
 # sphinx_gallery_thumbnail_number = 3
