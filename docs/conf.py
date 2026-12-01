@@ -86,7 +86,8 @@ def _available_cpus() -> int:
     return max(1, n)
 
 
-_num_workers = _available_cpus()
+# ``SPHINX_GALLERY_PARALLEL`` overrides the number of example workers
+_num_workers = int(os.environ.get("SPHINX_GALLERY_PARALLEL", 0)) or _available_cpus()
 if not _build_no_examples:
     # one thread per example worker: the workers already use all CPUs
     for _var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):

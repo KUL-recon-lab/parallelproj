@@ -52,4 +52,4 @@ build:
         # RTD's 15 min limit (counted from the creation of the build) kills
         # the whole build: RTD then keeps the build log (with the start / end
         # time of every example), which it does not for a killed build.
-        - BUILD_NO_EXAMPLES=1 pixi run -e docs timeout -k 10 420 sphinx-build -T -W --keep-going -b html -d docs/_build/doctrees -D language=en docs $READTHEDOCS_OUTPUT/html
+        - SPHINX_GALLERY_PARALLEL=1 pixi run -e docs timeout -k 10 420 sphinx-build -T -W --keep-going -b html -d docs/_build/doctrees -D language=en docs $READTHEDOCS_OUTPUT/html
