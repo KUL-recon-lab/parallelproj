@@ -1,7 +1,7 @@
 Changelog
 =========
 
-2.x
+3.x
 ---
 
 3.0.0 (unreleased)
@@ -313,6 +313,9 @@ Documentation
 - **Axis labels ``x0``, ``x1``, ``x2``** (the world axes of parallelproj) in
   ``show_tof_bins`` (previously x / y / z) and as the default labels of the
   examples' ``show_vol_cuts``.
+
+2.x
+---
 
 2.0.2 (Jul 29, 2026)
 ^^^^^^^^^^^^^^^^^^^^
