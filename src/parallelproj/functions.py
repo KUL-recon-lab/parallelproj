@@ -11,6 +11,7 @@ import math
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
+from types import ModuleType
 
 from array_api_compat import get_namespace
 
@@ -1178,7 +1179,532 @@ class LogCosh(C2Function):
         return w if self._delta is None else w / self._delta
 
 
-class RelativeDifferencePrior(C2Function):
+class PairPotential(ABC):
+    """Pair potential :math:`\\psi(a, b)` of a :class:`PairwisePrior`.
+
+    :math:`a` is the value of the neighbour :math:`x_{j + o_k}` and :math:`b`
+    the value of the voxel :math:`x_j` (arrays of equal shape, evaluated
+    element-wise).  Subclasses implement the value, the first and second
+    derivatives and the curvature :math:`c^*(a, b)` of an **isotropic
+    quadratic majorizer** of the pair term,
+
+    .. math::
+
+        \\psi(z) \\leq \\psi(\\bar z) + \\nabla \\psi(\\bar z)^T (z - \\bar z)
+        + \\tfrac12\\, c^*(\\bar z)\\, \\| z - \\bar z \\|^2 \\quad \\text{for all } z,
+        \\qquad \\bar z = (a, b),
+
+    which gives the separable majorizer of the prior.
+    """
+
+    @abstractmethod
+    def value(self, xp: ModuleType, a: Array, b: Array) -> Array:
+        """:math:`\\psi(a, b)`"""
+
+    @abstractmethod
+    def derivatives(self, xp: ModuleType, a: Array, b: Array) -> tuple[Array, Array]:
+        """:math:`(\\partial_a \\psi, \\partial_b \\psi)`"""
+
+    @abstractmethod
+    def second_derivatives(self, xp: ModuleType, a: Array, b: Array) -> tuple[Array, Array, Array]:
+        """:math:`(\\partial_{aa} \\psi, \\partial_{ab} \\psi, \\partial_{bb} \\psi)`"""
+
+    @abstractmethod
+    def majorizer_curvature(self, xp: ModuleType, a: Array, b: Array) -> Array:
+        """curvature :math:`c^*(a, b)` of an isotropic quadratic majorizer"""
+
+    def value_and_derivatives(self, xp: ModuleType, a: Array, b: Array) -> tuple[Array, Array, Array]:
+        """value and first derivatives (subclasses may share work)"""
+        fa, fb = self.derivatives(xp, a, b)
+        return self.value(xp, a, b), fa, fb
+
+
+class DifferencePotential(PairPotential):
+    """Pair potential of the difference, :math:`\\psi(a, b) = \\phi(a - b)`.
+
+    Subclasses implement :math:`\\phi`, :math:`\\phi'`, :math:`\\phi''` and
+    Huber's curvature :math:`\\omega(t) = \\phi'(t) / t` (for even, convex
+    :math:`\\phi` with non-increasing :math:`\\phi'(t)/t`).  With De Pierro's
+    decoupling :math:`(d_a - d_b)^2 \\leq 2 d_a^2 + 2 d_b^2`, the isotropic
+    majorizer curvature of the pair term is :math:`2\\, \\omega(a - b)`.
+    """
+
+    @abstractmethod
+    def phi(self, xp: ModuleType, t: Array) -> Array:
+        """:math:`\\phi(t)`"""
+
+    @abstractmethod
+    def dphi(self, xp: ModuleType, t: Array) -> Array:
+        """:math:`\\phi'(t)`"""
+
+    @abstractmethod
+    def d2phi(self, xp: ModuleType, t: Array) -> Array:
+        """:math:`\\phi''(t)`"""
+
+    @abstractmethod
+    def omega(self, xp: ModuleType, t: Array) -> Array:
+        """Huber's curvature :math:`\\omega(t) = \\phi'(t) / t`"""
+
+    def value(self, xp, a, b):
+        return self.phi(xp, a - b)
+
+    def derivatives(self, xp, a, b):
+        d = self.dphi(xp, a - b)
+        return d, -d
+
+    def second_derivatives(self, xp, a, b):
+        h = self.d2phi(xp, a - b)
+        return h, -h, h
+
+    def majorizer_curvature(self, xp, a, b):
+        return 2 * self.omega(xp, a - b)
+
+
+class QuadraticPotential(DifferencePotential):
+    """:math:`\\psi(a, b) = \\tfrac12 (a - b)^2` (quadratic prior)."""
+
+    def phi(self, xp, t):
+        return 0.5 * t * t
+
+    def dphi(self, xp, t):
+        return t
+
+    def d2phi(self, xp, t):
+        return xp.ones_like(t)
+
+    def omega(self, xp, t):
+        return xp.ones_like(t)
+
+
+class LogCoshPotential(DifferencePotential):
+    """:math:`\\psi(a, b) = \\delta \\log\\cosh((a - b) / \\delta)` (log-cosh prior).
+
+    Quadratic for differences much smaller than :math:`\\delta`, like
+    :math:`|a - b|` (edge preserving) for larger ones.
+
+    Parameters
+    ----------
+    delta : float
+        Transition scale :math:`\\delta > 0` (in units of the image).
+    """
+
+    def __init__(self, delta: float):
+        if delta <= 0:
+            raise ValueError("delta must be > 0")
+        self._delta = float(delta)
+        self._log2 = math.log(2)
+
+    @property
+    def delta(self) -> float:
+        """Transition scale :math:`\\delta`."""
+        return self._delta
+
+    def phi(self, xp, t):
+        az = xp.abs(t / self._delta)
+        return self._delta * (az + xp.log1p(xp.exp(-2 * az)) - self._log2)
+
+    def dphi(self, xp, t):
+        return xp.tanh(t / self._delta)
+
+    def d2phi(self, xp, t):
+        return (1 - xp.tanh(t / self._delta) ** 2) / self._delta
+
+    def omega(self, xp, t):
+        u = t / self._delta
+        small = xp.abs(u) < 1e-4
+        safe = xp.where(small, xp.ones_like(u), u)
+        return xp.where(small, 1 - u**2 / 3, xp.tanh(safe) / safe) / self._delta
+
+
+class RelativeDifferencePotential(PairPotential):
+    """Relative difference potential :math:`\\psi(a, b) = \\dfrac{(a - b)^2}{a + b + \\gamma |a - b| + \\varepsilon}` (RDP).
+
+    Defined for :math:`a, b \\geq 0`.  The majorizer curvature is the optimal
+    one, :math:`c^* = H(r, t; \\gamma) / (a + b + \\varepsilon)` with
+    :math:`r = \\min(a, b) / \\max(a, b)` and :math:`t = \\varepsilon / (a + b)`;
+    :math:`H` is computed numerically and tabulated once per :math:`\\gamma`
+    (``lut_nodes`` x ``lut_nodes`` nodes in :math:`r` and
+    :math:`\\log_{10} t`, about 15 s, cached in memory and on disk in
+    ``$PARALLELPROJ_CACHE_DIR`` or ``~/.cache/parallelproj``), interpolated
+    bilinearly and multiplied by a safety margin (at least 1.5 %).
+
+    Parameters
+    ----------
+    gamma : float
+        Edge-preservation parameter :math:`\\gamma \\geq 0`.
+    eps : float
+        :math:`\\varepsilon > 0`, in units of the image.
+    lut_nodes : int, optional
+        Nodes per axis of the table of :math:`H` (default 33).
+    """
+
+    def __init__(self, gamma: float, eps: float, lut_nodes: int = 33):
+        from . import _rdp_lut
+
+        if eps <= 0:
+            raise ValueError("eps must be > 0")
+        if gamma < 0:
+            raise ValueError("gamma must be >= 0")
+        self._gamma = float(gamma)
+        self._eps = float(eps)
+        self._lut_np, self._lut_margin = _rdp_lut.build_table(self._gamma, int(lut_nodes))
+        self._lt_range = _rdp_lut.LT_RANGE
+        self._luts: dict = {}
+
+    @property
+    def gamma(self) -> float:
+        """Edge-preservation parameter :math:`\\gamma`."""
+        return self._gamma
+
+    @property
+    def eps(self) -> float:
+        """Smoothing parameter :math:`\\varepsilon`."""
+        return self._eps
+
+    @property
+    def lut_margin(self) -> float:
+        """Relative safety margin included in the table of :math:`H`."""
+        return self._lut_margin
+
+    def _denominator(self, xp, a, b):
+        return a + b + self._gamma * xp.abs(a - b) + self._eps
+
+    def value(self, xp, a, b):
+        u = a - b
+        return u * u / self._denominator(xp, a, b)
+
+    def derivatives(self, xp, a, b):
+        u = a - b
+        D2 = self._denominator(xp, a, b) ** 2
+        g = self._gamma * xp.abs(u) + 2 * self._eps
+        return u * (a + 3 * b + g) / D2, -u * (3 * a + b + g) / D2
+
+    def value_and_derivatives(self, xp, a, b):
+        u = a - b
+        D = self._denominator(xp, a, b)
+        g = self._gamma * xp.abs(u) + 2 * self._eps
+        D2 = D * D
+        return u * u / D, u * (a + 3 * b + g) / D2, -u * (3 * a + b + g) / D2
+
+    def second_derivatives(self, xp, a, b):
+        D3 = self._denominator(xp, a, b) ** 3
+        ea = 2 * a + self._eps
+        eb = 2 * b + self._eps
+        return 2 * eb * eb / D3, -2 * ea * eb / D3, 2 * ea * ea / D3
+
+    def _lut(self, xp, like: Array) -> Array:
+        dev = getattr(like, "device", None)
+        key = (xp.__name__, str(dev), str(like.dtype))
+        if key not in self._luts:
+            self._luts[key] = xp.asarray(self._lut_np.ravel(), dtype=like.dtype, device=dev)
+        return self._luts[key]
+
+    def majorizer_curvature(self, xp, a, b):
+        # written to keep few temporaries alive at a time (#196)
+        lut = self._lut(xp, a)
+        n = self._lut_np.shape[0]
+        lt_lo, lt_hi = self._lt_range
+        # r = min / max (1 if both are 0)
+        hi = xp.maximum(a, b)
+        pos = hi > 0
+        r = xp.where(pos, xp.minimum(a, b) / xp.where(pos, hi, xp.ones_like(hi)), xp.ones_like(hi))
+        del hi, pos
+        fx = xp.clip(r, 0.0, 1.0) * (n - 1)
+        del r
+        i0 = xp.clip(xp.floor(fx), 0, n - 2)
+        dx = fx - i0
+        del fx
+        # log10 t = log10(eps / (a + b)), clamped to the table range
+        s = a + b
+        pos = s > 0
+        lt = xp.where(pos, math.log10(self._eps) - xp.log10(xp.where(pos, s, xp.ones_like(s))), lt_hi * xp.ones_like(s))
+        del pos
+        fy = (xp.clip(lt, lt_lo, lt_hi) - lt_lo) * ((n - 1) / (lt_hi - lt_lo))
+        del lt
+        j0 = xp.clip(xp.floor(fy), 0, n - 2)
+        dy = fy - j0
+        del fy
+        shape = s.shape
+        lin = xp.reshape(xp.astype(i0, xp.int32) * n + xp.astype(j0, xp.int32), (-1,))
+        del i0, j0
+
+        def node(offset: int) -> Array:
+            return xp.reshape(xp.take(lut, lin + offset), shape)
+
+        H = node(0) * ((1 - dx) * (1 - dy))
+        H = H + node(n) * (dx * (1 - dy))
+        H = H + node(1) * ((1 - dx) * dy)
+        H = H + node(n + 1) * (dx * dy)
+        del lin, dx, dy
+        return H / (s + self._eps)
+
+
+class PairwisePrior(C2Function):
+    """Smooth prior of neighbouring voxel pairs.
+
+    .. math::
+
+        R(x) = \\sum_{(j, k)} w_{jk}\\, \\psi(x_k, x_j),
+
+    summed over all pairs of neighbouring voxels, **every unordered pair
+    counted once** (the same value as STIR's
+    :math:`\\tfrac{1}{2} \\sum_j \\sum_{k \\in N_j}` with symmetric weights),
+    with a pair potential :math:`\\psi`:
+
+    - :class:`QuadraticPotential`: :math:`\\tfrac12 (x_k - x_j)^2`,
+    - :class:`LogCoshPotential`: :math:`\\delta \\log\\cosh((x_k - x_j)/\\delta)`,
+    - :class:`RelativeDifferencePotential`: the relative difference prior,
+      also available as :class:`RelativeDifferencePrior`,
+
+    or any other :class:`PairPotential`.  Like every :class:`C2Function`, the
+    value and all derivatives are scaled by the global weight :attr:`beta`.
+
+    **Neighbours.**  The pairs come from a :class:`.NeighbourDifference`
+    (``neighbourhood``): e.g. the nearest neighbours along the axes (default),
+    or the full 3 x 3 x 3 neighbourhood with inverse-distance weights for
+    (non-isotropic) voxels, ``NeighbourDifference(shape, "full",
+    voxel_size=vs, distance_weighting="inverse")``.  A
+    :class:`.FiniteForwardDifference` is accepted and replaced by the
+    equivalent axis neighbourhood.
+
+    **Weights.**  The weight of a pair is the product of
+
+    - the distance weight of its offset (``neighbourhood.offset_weights``),
+    - :math:`\\kappa_j \\kappa_k` for a voxel map :math:`\\kappa` (``kappa``,
+      e.g. the spatially variant penalty strength of :footcite:t:`Tsai2020`,
+      best computed from a smooth image),
+    - optional per-pair ``weights`` (shape of :math:`Dx`, e.g. anatomical
+      Bowsher-like weights).
+
+    The weights are pair weights; they do not scale the differences, which
+    would change the shape of non-quadratic potentials.
+
+    **Curvatures.**  :meth:`hessian_diag` and :meth:`hessian_vec_prod` are
+    exact; :meth:`separable_majorizer_curvature` is
+    :math:`c_j = \\sum_k w_{jk}\\, c^*(x_k, x_j)` with the curvature
+    :math:`c^*` of an isotropic quadratic majorizer of every pair term (Huber's
+    curvature for potentials of differences, the tabulated optimal curvature
+    for the RDP).  Unlike :math:`2\\,\\operatorname{diag}(\\nabla^2 R)`, it
+    majorizes the prior for steps of any size; use it for MAP-EM and for
+    preconditioners (:func:`diagonal_em_preconditioner`).
+
+    **Memory.**  All methods loop over the neighbour offsets and accumulate
+    into one image; the peak memory is a few images, independent of the size
+    of the neighbourhood.
+
+    Parameters
+    ----------
+    potential : PairPotential
+        Pair potential :math:`\\psi`.
+    in_shape : tuple[int, ...] or None, optional
+        Image shape; builds the axis neighbourhood if ``neighbourhood`` is not
+        given.
+    neighbourhood : NeighbourDifference or FiniteForwardDifference, optional
+        Neighbour pairs (unit scale).
+    weights : Array or None, optional
+        Per-pair weights with the shape of :math:`Dx` (default: all 1).
+    kappa : Array or None, optional
+        Voxel map :math:`\\kappa` for the pair weights :math:`\\kappa_j
+        \\kappa_k` (default: all 1).
+    beta : float, optional
+        Global weight :math:`\\beta` (default 1).
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from parallelproj.functions import PairwisePrior, LogCoshPotential
+    >>> from parallelproj.operators import NeighbourDifference
+    >>> D = NeighbourDifference((8, 8, 4), "full", voxel_size=(2., 2., 3.), distance_weighting="inverse")
+    >>> prior = PairwisePrior(LogCoshPotential(delta=0.1), neighbourhood=D, beta=2.0)
+    >>> x = np.random.rand(8, 8, 4).astype(np.float32)
+    >>> g = prior.gradient(x)
+    >>> c = prior.separable_majorizer_curvature(x)
+
+    References
+    ----------
+    .. footbibliography::
+    """
+
+    def __init__(
+        self,
+        potential: PairPotential,
+        in_shape: tuple[int, ...] | None = None,
+        *,
+        neighbourhood: LinearOperator | None = None,
+        weights: Array | None = None,
+        kappa: Array | None = None,
+        beta: float = 1.0,
+    ):
+        from .operators import FiniteForwardDifference, NeighbourDifference
+
+        if not isinstance(potential, PairPotential):
+            raise TypeError("potential must be a PairPotential")
+        if neighbourhood is None:
+            if in_shape is None:
+                raise ValueError("either in_shape or neighbourhood must be given")
+            neighbourhood = NeighbourDifference(tuple(in_shape), "axis")
+        elif in_shape is not None and tuple(in_shape) != tuple(neighbourhood.in_shape):
+            raise ValueError("in_shape does not match neighbourhood.in_shape")
+        if isinstance(neighbourhood, FiniteForwardDifference):
+            if neighbourhood.scale != 1.0:
+                raise ValueError("the difference operator must have scale 1")
+            neighbourhood = NeighbourDifference(tuple(neighbourhood.in_shape), "axis")
+        if not isinstance(neighbourhood, NeighbourDifference):
+            raise TypeError("neighbourhood must be a NeighbourDifference (or FiniteForwardDifference)")
+        if neighbourhood.scale != 1.0:
+            raise ValueError("the difference operator must have scale 1")
+
+        self._potential = potential
+        self._D = neighbourhood
+        self._pairs = neighbourhood.pair_slices()
+        self._weights = None
+        self._kappa = None
+        self._cache: dict = {}
+        self.weights = weights
+        self.kappa = kappa
+        super().__init__(beta)
+
+    # ------------------------------------------------------------ properties
+    @property
+    def potential(self) -> PairPotential:
+        """Pair potential :math:`\\psi`."""
+        return self._potential
+
+    @property
+    def neighbourhood(self):
+        """Neighbour pairs (:class:`.NeighbourDifference`)."""
+        return self._D
+
+    @property
+    def in_shape(self) -> tuple[int, ...]:
+        """Image shape."""
+        return self._D.in_shape
+
+    @property
+    def weights(self) -> Array | None:
+        """Per-pair weights (shape of :math:`Dx`, ``None``: all 1)."""
+        return self._weights
+
+    @weights.setter
+    def weights(self, value: Array | None) -> None:
+        if value is not None and tuple(value.shape) != tuple(self._D.out_shape):
+            raise ValueError(f"weights must have shape {self._D.out_shape}")
+        self._weights = value
+        self._cache = {}
+
+    @property
+    def kappa(self) -> Array | None:
+        """Voxel map :math:`\\kappa` of the pair weights :math:`\\kappa_j \\kappa_k` (``None``: all 1)."""
+        return self._kappa
+
+    @kappa.setter
+    def kappa(self, value: Array | None) -> None:
+        if value is not None and tuple(value.shape) != tuple(self._D.in_shape):
+            raise ValueError(f"kappa must have shape {self._D.in_shape}")
+        self._kappa = value
+        self._cache = {}
+
+    def kappa_weights(self, kappa: Array) -> Array:
+        """Per-pair weights :math:`\\kappa_j \\kappa_k` as an array with the shape of :math:`Dx`.
+
+        Equivalent to setting :attr:`kappa`, which needs less memory (one
+        image instead of one per offset).
+        """
+        xp = get_namespace(kappa)
+        w = xp.zeros(self._D.out_shape, dtype=kappa.dtype, device=getattr(kappa, "device", None))
+        for k, (ce, nb) in enumerate(self._pairs):
+            w[(k,) + ce] = kappa[ce] * kappa[nb]
+        return w
+
+    # --------------------------------------------------------------- helpers
+    def _consts(self, x: Array):
+        """weights and kappa on the namespace / device / dtype of x (cached)"""
+        xp = get_namespace(x)
+        dev = getattr(x, "device", None)
+        key = (xp.__name__, str(dev), str(x.dtype))
+        if key not in self._cache:
+            w = None if self._weights is None else xp.asarray(self._weights, dtype=x.dtype, device=dev)
+            kap = None if self._kappa is None else xp.asarray(self._kappa, dtype=x.dtype, device=dev)
+            self._cache[key] = (w, kap)
+        return self._cache[key]
+
+    def _offsets(self, x: Array):
+        """yield (center slices, neighbour slices, pair weight) for every offset"""
+        w_arr, kap = self._consts(x)
+        for k, ((ce, nb), wk) in enumerate(zip(self._pairs, self._D.offset_weights)):
+            w = wk
+            if kap is not None:
+                w = w * (kap[ce] * kap[nb])
+            if w_arr is not None:
+                w = w * w_arr[(k,) + ce]
+            yield ce, nb, w
+
+    # ------------------------------------------------------------- interface
+    def _call(self, x: Array) -> float:
+        xp = get_namespace(x)
+        return sum(_sum_float64(w * self._potential.value(xp, x[nb], x[ce])) for ce, nb, w in self._offsets(x))
+
+    def _gradient(self, x: Array) -> Array:
+        xp = get_namespace(x)
+        g = xp.zeros_like(x)
+        for ce, nb, w in self._offsets(x):
+            fa, fb = self._potential.derivatives(xp, x[nb], x[ce])
+            g[nb] += w * fa
+            g[ce] += w * fb
+        return g
+
+    def _call_and_gradient(self, x: Array) -> tuple[float, Array]:
+        xp = get_namespace(x)
+        g = xp.zeros_like(x)
+        val = 0.0
+        for ce, nb, w in self._offsets(x):
+            f, fa, fb = self._potential.value_and_derivatives(xp, x[nb], x[ce])
+            val += _sum_float64(w * f)
+            g[nb] += w * fa
+            g[ce] += w * fb
+        return val, g
+
+    def _hessian_vec_prod(self, x: Array, v: Array) -> Array:
+        xp = get_namespace(x)
+        h = xp.zeros_like(x)
+        for ce, nb, w in self._offsets(x):
+            faa, fab, fbb = self._potential.second_derivatives(xp, x[nb], x[ce])
+            va, vb = v[nb], v[ce]
+            h[nb] += w * (faa * va + fab * vb)
+            h[ce] += w * (fab * va + fbb * vb)
+        return h
+
+    def _hessian_diag(self, x: Array) -> Array:
+        xp = get_namespace(x)
+        d = xp.zeros_like(x)
+        for ce, nb, w in self._offsets(x):
+            faa, _, fbb = self._potential.second_derivatives(xp, x[nb], x[ce])
+            d[nb] += w * faa
+            d[ce] += w * fbb
+        return d
+
+    def _separable_majorizer_curvature(self, x: Array) -> Array:
+        xp = get_namespace(x)
+        c = xp.zeros_like(x)
+        for ce, nb, w in self._offsets(x):
+            wc = w * self._potential.majorizer_curvature(xp, x[nb], x[ce])
+            c[nb] += wc
+            c[ce] += wc
+        return c
+
+    def pair_majorizer_curvature(self, x: Array) -> Array:
+        """Majorizer curvature :math:`c^*` of every pair term (unweighted, unscaled), shape of :math:`Dx`.
+
+        A diagnostic; it needs one image per offset.
+        """
+        xp = get_namespace(x)
+        out = xp.zeros(self._D.out_shape, dtype=x.dtype, device=getattr(x, "device", None))
+        for k, (ce, nb) in enumerate(self._pairs):
+            out[(k,) + ce] = self._potential.majorizer_curvature(xp, x[nb], x[ce])
+        return out
+
+
+class RelativeDifferencePrior(PairwisePrior):
     """Relative difference prior (RDP) with a separable quadratic majorizer.
 
     .. math::
@@ -1187,14 +1713,13 @@ class RelativeDifferencePrior(C2Function):
         \\frac{(x_j - x_k)^2}{x_j + x_k + \\gamma\\, |x_j - x_k| + \\varepsilon},
         \\qquad x \\geq 0,
 
-    where the sum runs over all pairs of neighbouring voxels, **every unordered
-    pair counted once** (the same value as STIR's
-    :math:`\\tfrac{1}{2} \\sum_j \\sum_{k \\in N_j}` with symmetric weights)
-    :footcite:p:`Nuyts2002`.  :math:`\\gamma \\geq 0` controls the edge
-    preservation (larger: more edge preserving) and :math:`\\varepsilon > 0`
-    keeps the prior twice differentiable where both voxels are 0.  Like every
-    :class:`C2Function`, the value and all derivatives are scaled by the global
-    weight :attr:`beta`.
+    a :class:`PairwisePrior` with the :class:`RelativeDifferencePotential`
+    :footcite:p:`Nuyts2002`: every unordered pair of neighbours counted once
+    (as in STIR), :math:`\\gamma \\geq 0` controls the edge preservation
+    (larger: more edge preserving), :math:`\\varepsilon > 0` keeps the prior
+    twice differentiable where both voxels are 0.  Neighbourhoods, distance
+    weights, :math:`\\kappa` weights and per-pair weights as in
+    :class:`PairwisePrior`.
 
     **Domain.**  The prior is only defined for **non-negative images**
     :math:`x \\geq 0`.  For negative values the denominator can vanish or
@@ -1202,82 +1727,42 @@ class RelativeDifferencePrior(C2Function):
     use it with algorithms that keep :math:`x \\geq 0` (EM-type updates,
     projected gradient steps).  It has no closed-form proximal operator.
 
-    **Neighbours.**  The pairs are given by a *difference operator* :math:`D`
-    with output shape ``(n_offsets, *in_shape)`` and
-    :math:`(Dx)_{k, j} = x_{j + o_k} - x_j` (0 if :math:`j + o_k` is outside
-    the image).  The default, :class:`.FiniteForwardDifference`, gives the
-    nearest neighbours along the axes (2 per voxel and dimension, i.e. 6 in
-    3D).  :class:`.NeighbourDifference` gives other neighbourhoods, e.g. the
-    full 3 x 3 x 3 neighbourhood (26 neighbours in 3D) with the neighbours
-    weighted by their inverse distance (non-isotropic voxels included):
-    ``RelativeDifferencePrior(diff_op=NeighbourDifference(shape, "full",
-    voxel_size=vs, distance_weighting="inverse"), eps=...)``.  The distance
-    weights of the operator (``diff_op.pair_weights``) are multiplied into the
-    pair weights automatically.
+    **Curvatures.**  :meth:`separable_majorizer_curvature` uses the optimal
+    curvature of the isotropic quadratic majorizer of every pair term,
 
-    **Weights.**  ``weights`` (shape of :math:`Dx`) are per-pair weights
-    :math:`w_{jk} \\geq 0`, e.g. the inverse distance of the neighbours, the
-    spatially variant :math:`\\kappa_j \\kappa_k` weights of
-    :footcite:t:`Tsai2020` (see :meth:`kappa_weights`), or anatomical weights
-    (Bowsher-like: 1 for the most similar neighbours, 0 otherwise).  Entries
-    of pairs outside the image are ignored.
+    .. math::
 
-    **Curvatures.**
+        c^*_{jk} = \\frac{H(r, t; \\gamma)}{x_j + x_k + \\varepsilon},
+        \\qquad r = \\frac{\\min(x_j, x_k)}{\\max(x_j, x_k)},
+        \\qquad t = \\frac{\\varepsilon}{x_j + x_k},
 
-    - :meth:`hessian_diag` / :meth:`hessian_vec_prod`: the exact Hessian (the
-      Hessian of one pair is the rank-1 matrix
-      :math:`\\tfrac{2}{D^3} (2 x_k + \\varepsilon, -(2 x_j + \\varepsilon))^T
-      (2 x_k + \\varepsilon, -(2 x_j + \\varepsilon))` with
-      :math:`D = x_j + x_k + \\gamma |x_j - x_k| + \\varepsilon`).
-    - :meth:`separable_majorizer_curvature`: :math:`c_j = \\sum_{k}
-      w_{jk}\\, c^*_{jk}` with the optimal curvature of the isotropic
-      quadratic majorizer of each pair term,
-
-      .. math::
-
-          c^*_{jk} = \\frac{H(r, t; \\gamma)}{x_j + x_k + \\varepsilon},
-          \\qquad r = \\frac{\\min(x_j, x_k)}{\\max(x_j, x_k)},
-          \\qquad t = \\frac{\\varepsilon}{x_j + x_k}.
-
-      :math:`H` (between :math:`8/9` and :math:`4` for :math:`\\gamma = 2`,
-      it does not depend on :math:`\\varepsilon`) is the solution of a small
-      optimization problem.  It is tabulated once per :math:`\\gamma` on
-      ``lut_nodes`` x ``lut_nodes`` nodes in (:math:`r`,
-      :math:`\\log_{10} t`), interpolated bilinearly and multiplied by a
-      safety margin (at least 1.5 %, measured on a 2x refined grid when the
-      table is built).  Building a table takes about 15 s; tables are cached
-      in memory and on disk (``$PARALLELPROJ_CACHE_DIR`` or
-      ``~/.cache/parallelproj``).
-
-      Unlike :math:`2\\,\\operatorname{diag}(H)`, which is the usual
-      approximation, this is a majorizer everywhere: :math:`2\\,
-      \\partial^2 f / \\partial x_j^2 \\propto (2 x_k + \\varepsilon)^2 / D^3`
-      vanishes for a voxel next to a much colder neighbour, which makes
-      preconditioned gradient methods and MAP-EM unstable for edge-preserving
-      settings (large :math:`\\gamma`, small :math:`\\varepsilon`, noisy
-      images), see
-      :ref:`sphx_glr_auto_examples_03_algorithms_09_run_rdp_majorizer.py`.
+    with :math:`H` (between :math:`8/9` and :math:`4` for :math:`\\gamma = 2`,
+    independent of :math:`\\varepsilon`) tabulated once per :math:`\\gamma`
+    (see :class:`RelativeDifferencePotential`).  Unlike
+    :math:`2\\,\\operatorname{diag}(\\nabla^2 R)`, which vanishes for a voxel
+    next to a much colder neighbour, this is a majorizer everywhere, see
+    :ref:`sphx_glr_auto_examples_03_algorithms_09_run_rdp_majorizer.py`.
 
     Parameters
     ----------
     in_shape : tuple[int, ...] or None
-        Image shape.  Builds ``FiniteForwardDifference(in_shape)`` if
-        ``diff_op`` is not given.
-    gamma : float, optional
-        Edge-preservation parameter :math:`\\gamma \\geq 0` (default 2).
+        Image shape (axis neighbours if ``diff_op`` is not given).
     eps : float
         :math:`\\varepsilon > 0`, in units of the image.  A small fraction
         (e.g. :math:`10^{-3}`) of a typical (background) activity.
+    gamma : float, optional
+        Edge-preservation parameter :math:`\\gamma \\geq 0` (default 2).
     weights : Array or None, optional
-        Per-pair weights :math:`w_{jk} \\geq 0` with the shape of
-        :math:`Dx`; ``None`` (default): all 1.  Multiplied with the distance
-        weights of ``diff_op``, if it has any.
+        Per-pair weights with the shape of :math:`Dx` (default: all 1).
     beta : float, optional
         Global weight :math:`\\beta` (default 1).
-    diff_op : LinearOperator or None, optional
-        Difference operator :math:`D` defining the pairs (unit scale).
+    diff_op : NeighbourDifference or FiniteForwardDifference, optional
+        Neighbour pairs, e.g. ``NeighbourDifference(shape, "full",
+        voxel_size=vs, distance_weighting="inverse")``.
     lut_nodes : int, optional
         Nodes per axis of the table of :math:`H` (default 33).
+    kappa : Array or None, optional
+        Voxel map :math:`\\kappa` for the pair weights :math:`\\kappa_j \\kappa_k`.
 
     Examples
     --------
@@ -1303,221 +1788,36 @@ class RelativeDifferencePrior(C2Function):
         beta: float = 1.0,
         diff_op: LinearOperator | None = None,
         lut_nodes: int = 33,
+        kappa: Array | None = None,
     ):
-        from . import _rdp_lut
-        from .operators import FiniteForwardDifference
+        super().__init__(
+            RelativeDifferencePotential(gamma, eps, lut_nodes),
+            in_shape,
+            neighbourhood=diff_op,
+            weights=weights,
+            kappa=kappa,
+            beta=beta,
+        )
 
-        if eps <= 0:
-            raise ValueError("eps must be > 0")
-        if gamma < 0:
-            raise ValueError("gamma must be >= 0")
-        if diff_op is None:
-            if in_shape is None:
-                raise ValueError("either in_shape or diff_op must be given")
-            diff_op = FiniteForwardDifference(tuple(in_shape))
-        elif in_shape is not None and tuple(in_shape) != tuple(diff_op.in_shape):
-            raise ValueError("in_shape does not match diff_op.in_shape")
-        if diff_op.scale != 1.0:
-            raise ValueError("diff_op must have scale 1")
-        if tuple(diff_op.out_shape[1:]) != tuple(diff_op.in_shape):
-            raise ValueError("diff_op.out_shape must be (n_offsets, *in_shape)")
-        if weights is not None and tuple(weights.shape) != tuple(diff_op.out_shape):
-            raise ValueError(f"weights must have shape {diff_op.out_shape}")
-
-        self._D = diff_op
-        self._gamma = float(gamma)
-        self._eps = float(eps)
-        self._weights = weights
-        self._lut_nodes = int(lut_nodes)
-        self._lut_np, self._lut_margin = _rdp_lut.build_table(self._gamma, self._lut_nodes)
-        self._lt_range = _rdp_lut.LT_RANGE
-        self._consts: dict = {}
-        super().__init__(beta)
-
-    # ------------------------------------------------------------ properties
     @property
     def gamma(self) -> float:
         """Edge-preservation parameter :math:`\\gamma`."""
-        return self._gamma
+        return self._potential.gamma
 
     @property
     def eps(self) -> float:
         """Smoothing parameter :math:`\\varepsilon`."""
-        return self._eps
-
-    @property
-    def weights(self) -> Array | None:
-        """Per-pair weights :math:`w_{jk}` (``None``: all 1)."""
-        return self._weights
-
-    @weights.setter
-    def weights(self, value: Array | None) -> None:
-        if value is not None and tuple(value.shape) != tuple(self._D.out_shape):
-            raise ValueError(f"weights must have shape {self._D.out_shape}")
-        self._weights = value
-        self._consts = {}
-
-    @property
-    def diff_op(self) -> LinearOperator:
-        """Difference operator :math:`D` defining the neighbour pairs."""
-        return self._D
-
-    @property
-    def in_shape(self) -> tuple[int, ...]:
-        """Image shape."""
-        return self._D.in_shape
+        return self._potential.eps
 
     @property
     def lut_margin(self) -> float:
         """Relative safety margin included in the table of :math:`H`."""
-        return self._lut_margin
+        return self._potential.lut_margin
 
-    def kappa_weights(self, kappa: Array) -> Array:
-        """Pair weights :math:`w_{jk} = \\kappa_j \\kappa_k` for a voxel map :math:`\\kappa`.
-
-        E.g. the spatially variant penalty strength of :footcite:t:`Tsai2020`,
-        :math:`\\kappa_j = \\sqrt{[A^T (y / \\bar y^2 \\odot A 1)]_j}`, which is
-        best computed from a smooth image (e.g. a heavily smoothed MLEM
-        reconstruction) to keep the noise of the image out of the weights.
-        Set the result with ``rdp.weights = rdp.kappa_weights(kappa)``.
-
-        .. footbibliography::
-        """
-        # the neighbour value is kappa + D kappa
-        k = kappa[None, ...]
-        return self._mask(kappa) * k * (k + self._D(kappa))
-
-    # --------------------------------------------------------------- helpers
-    def _mask(self, x: Array) -> Array:
-        """1 for pairs inside the image, 0 otherwise (cached per backend/device/dtype)"""
-        return self._weighted_mask(x, weighted=False)
-
-    def _weighted_mask(self, x: Array, weighted: bool = True) -> Array:
-        xp = get_namespace(x)
-        dev = getattr(x, "device", None)
-        key = (xp.__name__, str(dev), str(x.dtype), weighted)
-        if key not in self._consts:
-            ones = xp.ones(tuple(self._D.in_shape), dtype=x.dtype, device=dev)
-            m = self._D._abs_apply(ones)
-            m = xp.where(m > 0, xp.ones_like(m), xp.zeros_like(m))
-            if weighted and hasattr(self._D, "pair_weights"):
-                # distance weights of the difference operator (e.g. NeighbourDifference)
-                m = m * self._D.pair_weights(ones)
-            if weighted and self._weights is not None:
-                m = m * xp.asarray(self._weights, dtype=x.dtype, device=dev)
-            self._consts[key] = m
-        return self._consts[key]
-
-    def _lut(self, x: Array) -> Array:
-        xp = get_namespace(x)
-        dev = getattr(x, "device", None)
-        key = (xp.__name__, str(dev), str(x.dtype), "lut")
-        if key not in self._consts:
-            self._consts[key] = xp.asarray(self._lut_np.ravel(), dtype=x.dtype, device=dev)
-        return self._consts[key]
-
-    def _pairs(self, x: Array) -> tuple[Array, Array, Array]:
-        """(a, b, u): neighbour value, voxel value, difference a - b"""
-        u = self._D(x)
-        b = x[None, ...]
-        return b + u, b, u
-
-    def _scatter(self, xp, wa: Array, wb: Array) -> Array:
-        """sum over pairs of wa at the neighbour voxel and wb at the voxel itself
-
-        (wa must vanish for pairs outside the image; then D^T wa + wa moves
-        every entry of wa to the neighbour voxel)
-        """
-        return self._D.adjoint(wa) + xp.sum(wa + wb, axis=0)
-
-    def _denominator(self, xp, a: Array, b: Array, u: Array) -> Array:
-        return a + b + self._gamma * xp.abs(u) + self._eps
-
-    # ------------------------------------------------------------- interface
-    def _call(self, x: Array) -> float:
-        xp = get_namespace(x)
-        a, b, u = self._pairs(x)
-        return _sum_float64(self._weighted_mask(x) * u * u / self._denominator(xp, a, b, u))
-
-    def _gradient(self, x: Array) -> Array:
-        xp = get_namespace(x)
-        w = self._weighted_mask(x)
-        a, b, u = self._pairs(x)
-        D2 = self._denominator(xp, a, b, u) ** 2
-        g = self._gamma * xp.abs(u) + 2 * self._eps
-        fa = u * (a + 3 * b + g) / D2
-        fb = -u * (3 * a + b + g) / D2
-        return self._scatter(xp, w * fa, w * fb)
-
-    def _call_and_gradient(self, x: Array) -> tuple[float, Array]:
-        xp = get_namespace(x)
-        w = self._weighted_mask(x)
-        a, b, u = self._pairs(x)
-        D = self._denominator(xp, a, b, u)
-        g = self._gamma * xp.abs(u) + 2 * self._eps
-        val = _sum_float64(w * u * u / D)
-        fa = u * (a + 3 * b + g) / D**2
-        fb = -u * (3 * a + b + g) / D**2
-        return val, self._scatter(xp, w * fa, w * fb)
-
-    def _second_derivatives(self, xp, a: Array, b: Array, u: Array) -> tuple[Array, Array, Array]:
-        D3 = self._denominator(xp, a, b, u) ** 3
-        ea = 2 * a + self._eps
-        eb = 2 * b + self._eps
-        return 2 * eb * eb / D3, -2 * ea * eb / D3, 2 * ea * ea / D3
-
-    def _hessian_vec_prod(self, x: Array, v: Array) -> Array:
-        xp = get_namespace(x)
-        w = self._weighted_mask(x)
-        a, b, u = self._pairs(x)
-        faa, fab, fbb = self._second_derivatives(xp, a, b, u)
-        vb = v[None, ...]
-        va = vb + self._D(v)
-        return self._scatter(xp, w * (faa * va + fab * vb), w * (fab * va + fbb * vb))
-
-    def _hessian_diag(self, x: Array) -> Array:
-        xp = get_namespace(x)
-        w = self._weighted_mask(x)
-        faa, _, fbb = self._second_derivatives(xp, *self._pairs(x))
-        return self._scatter(xp, w * faa, w * fbb)
-
-    def pair_majorizer_curvature(self, x: Array) -> Array:
-        """Optimal majorizer curvature :math:`c^*_{jk}` of every pair term (unweighted, unscaled).
-
-        Bilinear interpolation of the table of :math:`H(r, t; \\gamma)`
-        (including its safety margin) divided by
-        :math:`x_j + x_k + \\varepsilon`; shape of :math:`Dx`.
-        """
-        xp = get_namespace(x)
-        lut = self._lut(x)
-        a, b, _ = self._pairs(x)
-        hi = xp.maximum(a, b)
-        lo = xp.minimum(a, b)
-        s = a + b
-        one = xp.ones_like(s)
-        r = xp.where(hi > 0, lo / xp.where(hi > 0, hi, one), one)
-        lt_lo, lt_hi = self._lt_range
-        lt = xp.where(s > 0, xp.log10(self._eps / xp.where(s > 0, s, one)), lt_hi * one)
-        n = self._lut_np.shape[0]
-        fx = xp.clip(r, 0.0, 1.0) * (n - 1)
-        fy = (xp.clip(lt, lt_lo, lt_hi) - lt_lo) * ((n - 1) / (lt_hi - lt_lo))
-        i0 = xp.clip(xp.floor(fx), 0, n - 2)
-        j0 = xp.clip(xp.floor(fy), 0, n - 2)
-        dx = fx - i0
-        dy = fy - j0
-        lin = xp.reshape(xp.astype(i0, xp.int64) * n + xp.astype(j0, xp.int64), (-1,))
-
-        def node(offset: int) -> Array:
-            return xp.reshape(xp.take(lut, lin + offset), s.shape)
-
-        H = ((node(0) * (1 - dx) + node(n) * dx) * (1 - dy)
-             + (node(1) * (1 - dx) + node(n + 1) * dx) * dy)
-        return H / (s + self._eps)
-
-    def _separable_majorizer_curvature(self, x: Array) -> Array:
-        xp = get_namespace(x)
-        wc = self._weighted_mask(x) * self.pair_majorizer_curvature(x)
-        return self._scatter(xp, wc, wc)
+    @property
+    def diff_op(self):
+        """Neighbour pairs (alias of :attr:`neighbourhood`)."""
+        return self._D
 
 
 class SumC1Function(C1Function):

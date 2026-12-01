@@ -27,6 +27,31 @@ New features
     Gaussian by < 1e-6 (relative to the maximum). The listmode forward
     projection uses 256 CUDA threads per block (faster with the table, #165).
 
+- **PairwisePrior: one class for the quadratic, log-cosh and relative
+  difference priors.** (`#198
+  <https://github.com/KUL-recon-lab/parallelproj/issues/198>`_, `#196
+  <https://github.com/KUL-recon-lab/parallelproj/issues/196>`_)
+
+  - new :class:`.PairwisePrior`: :math:`\sum_{(j,k)} w_{jk} \psi(x_k,
+    x_j)` over the pairs of a :class:`.NeighbourDifference`, with the pair
+    potentials :class:`.QuadraticPotential`, :class:`.LogCoshPotential` and
+    :class:`.RelativeDifferencePotential` (or any :class:`.PairPotential`:
+    value, derivatives and the curvature of an isotropic quadratic majorizer);
+    value, gradient, Hessian-vector product, Hessian diagonal and separable
+    majorizer are implemented once;
+  - pair weights: distance weights of the neighbourhood x
+    :math:`\kappa_j \kappa_k` (new ``kappa`` voxel map, formed on the fly)
+    x optional per-pair ``weights``;
+  - all methods loop over the neighbour offsets: the **peak memory is a few
+    images, independent of the neighbourhood** (RDP, 3D, full 3 x 3 x 3
+    neighbourhood: majorizer 273 -> 12 images, gradient 119 -> 10 images,
+    also about 2x faster); benchmark ``benchmarks/04_pairwise_prior_memory.py``;
+  - :class:`.RelativeDifferencePrior` is a :class:`.PairwisePrior` with the
+    :class:`.RelativeDifferencePotential` (same constructor, new ``kappa``
+    argument); its ``diff_op`` must be a :class:`.NeighbourDifference` or a
+    :class:`.FiniteForwardDifference`;
+  - new :meth:`.NeighbourDifference.pair_slices`.
+
 - **Neighbourhoods with distance weighting for the priors.** (`#194
   <https://github.com/KUL-recon-lab/parallelproj/issues/194>`_)
 

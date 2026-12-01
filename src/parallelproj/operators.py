@@ -1383,6 +1383,17 @@ class NeighbourDifference(LinearOperator):
         """voxel size used for the distances"""
         return self._voxel_size
 
+    def pair_slices(self) -> list[tuple[tuple[slice, ...], tuple[slice, ...]]]:
+        """Aligned slices ``(center, neighbour)`` of every offset.
+
+        For offset :math:`k`, ``x[neighbour]`` are the neighbours
+        :math:`x_{j + o_k}` of the voxels ``x[center]`` (the pairs inside the
+        image); :math:`(Dx)_k` is ``x[neighbour] - x[center]`` there and 0
+        elsewhere.  Used to loop over the offsets without materialising
+        :math:`Dx`.
+        """
+        return list(self._slices)
+
     def pair_weights(self, x: Array) -> Array:
         """:attr:`offset_weights` broadcast to :attr:`out_shape`.
 
