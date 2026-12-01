@@ -23,7 +23,7 @@ with a converged sinogram PDHG reconstruction.
 **Prerequisites:**
 :ref:`sphx_glr_auto_examples_03_algorithms_05_run_pdhg_spdhg_dtv.py`
 (PDHG and SPDHG with sinograms) and
-:ref:`sphx_glr_auto_examples_04_listmode_algorithms_00_run_listmode_mlem_osem_svrg.py`
+:ref:`sphx_glr_auto_examples_04_listmode_algorithms_00_run_listmode_svrg_saga_em.py`
 (listmode data and projectors).
 
 .. note::

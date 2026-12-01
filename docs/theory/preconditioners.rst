@@ -95,4 +95,4 @@ Examples
 
 - :ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`
 - :ref:`sphx_glr_auto_examples_03_algorithms_03_run_majorizer_curvature.py`
-- :ref:`sphx_glr_auto_examples_04_listmode_algorithms_01_run_listmode_svrg_saga_em.py`
+- :ref:`sphx_glr_auto_examples_04_listmode_algorithms_00_run_listmode_svrg_saga_em.py`

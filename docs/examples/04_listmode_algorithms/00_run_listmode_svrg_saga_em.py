@@ -21,15 +21,21 @@ the (sinogram) forward model of all possible LORs.
 
 **You will learn**
 
+- how to convert a sinogram into an event list and set up the listmode
+  forward model,
+- that the listmode negative log-likelihood :class:`.NegPoissonLogLListmode`
+  has the same gradient as the sinogram one (the values differ by a
+  constant),
 - how to set up listmode subsets and their ratio back projections,
 - how to compute :math:`\\kappa` and the objective from listmode data,
-- that OS-MAP-EM, SVRG and SAGA-EM need no change for listmode data.
+- that OS-MAP-EM, SVRG and SAGA-EM need no change for listmode data, and
+  that listmode SVRG converges like sinogram SVRG.
 
 **Prerequisites:**
-:ref:`sphx_glr_auto_examples_04_listmode_algorithms_00_run_listmode_mlem_osem_svrg.py`
-(listmode data, objective and subsets) and
 :ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`
-(the algorithms, for sinograms).
+(the algorithms, for sinograms) and
+:ref:`sphx_glr_auto_examples_02_pet_sinogram_projections_04_run_pet_listmode_projector.py`
+(the listmode projector).
 
 .. note::
 
@@ -48,6 +54,8 @@ the (sinogram) forward model of all possible LORs.
 # GPU if available, otherwise the best available backend on the CPU.  The
 # same code runs unchanged on all of them.
 
+from copy import copy
+
 import matplotlib.pyplot as plt
 import numpy as np
 from scipy.ndimage import gaussian_filter
@@ -65,6 +73,8 @@ from parallelproj._examples_utils import (
     suggest_array_backend_and_device,
 )
 from parallelproj.functions import (
+    C2AffineObjective,
+    NegPoissonLogL,
     NegPoissonLogLListmode,
     PairwisePrior,
     RelativeDifferencePotential,
@@ -82,8 +92,9 @@ xp, dev = suggest_array_backend_and_device()
 # As in the sinogram example: ``num_subsets`` subsets, RDP with ``gamma``,
 # ``eps`` (relative to the background activity) and ``beta``.
 # ``count_factor`` scales the activity, and with it the number of events.
-# Since the data term and the RDP both scale like the activity, the same
-# ``beta`` gives the same relative smoothing at a lower count level.
+# The data term and the RDP both scale like the activity, so ``beta`` needs
+# no count scaling; with 15 % of the counts of the sinogram example, we use
+# twice its ``beta`` for a smoother image.
 
 num_subsets = 12
 num_epochs = iterations_for_device(dev, cpu=4, gpu=30, what="epochs")
@@ -93,7 +104,7 @@ count_factor = 0.15
 
 gamma = 4.0
 eps = 1e-3
-beta = 3.0  # as for the sinogram: the RDP is 1-homogeneous, no count scaling
+beta = 6.0  # smoother than the sinogram example (fewer counts)
 
 # %%
 # 2. Scanner, forward model and data
@@ -205,6 +216,32 @@ def ratio_backprojection(k: int, x: Array) -> Array:
 
 
 # %%
+# For comparison, the **sinogram** subsets of the same data (views
+# distributed over the subsets, as in the sinogram example) and their ratio
+# back projections :math:`A_k^T (y_k / \bar y_k)`.
+
+y_sino = xp.astype(y, xp.float32)
+views, slices = lor_desc.get_distributed_views_and_slices(num_subsets, len(proj.out_shape))
+_, slices_att = lor_desc.get_distributed_views_and_slices(num_subsets, 3)
+proj.clear_cached_lor_endpoints()
+A_sino_k = []
+for k in range(num_subsets):
+    p_k = copy(proj)
+    p_k.views = views[k]
+    att_k = xp.broadcast_to(xp.expand_dims(att_sino[slices_att[k]], axis=-1), p_k.out_shape)
+    A_sino_k.append(
+        parallelproj.operators.CompositeLinearOperator(
+            (parallelproj.operators.ElementwiseMultiplicationOperator(att_k), p_k, res_model)
+        )
+    )
+
+
+def ratio_backprojection_sino(k: int, x: Array) -> Array:
+    """r^(k)(x) = A_k^T (y_k / ybar_k(x)) for sinogram subset k"""
+    return A_sino_k[k].adjoint(y_sino[slices[k]] / (A_sino_k[k](x) + s_bin))
+
+
+# %%
 # 4. Warm start and :math:`\kappa`
 # --------------------------------
 #
@@ -245,6 +282,23 @@ data_fidelity = NegPoissonLogLListmode(
     lm_proj_all, S, xp.full(lm_proj_all.out_shape, s_bin, dtype=xp.float32, device=dev), s_sum
 )
 
+# %%
+# **Sinogram and listmode log-likelihood.**  Every event from bin :math:`i`
+# contributes :math:`\log \bar y_i`, and there are :math:`y_i` such events, so
+# :math:`\sum_e \log \bar y_{i_e} = \sum_i y_i \log \bar y_i`: the listmode
+# and the sinogram negative log-likelihood (:class:`.NegPoissonLogL`, which
+# returns the deviance) differ by a constant that depends only on the data,
+# and their gradients are equal.  We check this at two different images.
+
+sino_fidelity = C2AffineObjective(NegPoissonLogL(y_sino, exact=True), A, xp.full(A.out_shape, s_bin, dtype=xp.float32, device=dev))
+for x_test, name in ((x_init, "warm start"), (x_smooth, "smoothed warm start")):
+    g_sino, g_lm = sino_fidelity.gradient(x_test), data_fidelity.gradient(x_test)
+    rel = float(xp.max(xp.abs(g_sino - g_lm))) / float(xp.max(xp.abs(g_sino)))
+    print(
+        f"{name:20s}: D_sino - D_LM = {sino_fidelity(x_test) - data_fidelity(x_test):.6e}, "
+        f"max. relative gradient difference {rel:.1e}"
+    )
+
 
 def objective(x: Array) -> float:
     return data_fidelity(x) + prior(x)
@@ -267,7 +321,8 @@ rng = np.random.default_rng(0)
 #
 # Identical to the sinogram example, with the listmode
 # ``ratio_backprojection``; the subset sensitivity of OS-MAP-EM is
-# :math:`m S_k = S`.
+# :math:`m S_k = S`.  ``svrg`` takes the ratio back projection as an
+# argument, so that it also runs with the sinogram subsets.
 
 
 def os_map_em(x: Array):
@@ -280,7 +335,7 @@ def os_map_em(x: Array):
     return x, passes, obj
 
 
-def svrg(x: Array, epochs: int):
+def svrg(x: Array, epochs: int, ratio_backprojection=ratio_backprojection):
     passes, obj = [0], [objective(x)]
     for epoch in range(epochs):
         if epoch % 2 == 0:  # anchor: all subset back projections, full step
@@ -320,27 +375,42 @@ def saga_em(x: Array, epochs: int):
 # ----------------------------------
 #
 # All start from the warm-start image; the reference optimum :math:`\Phi^*`
-# comes from a twice as long SVRG run.  A data pass is now one forward
-# and one back projection of all events.
+# comes from a twice as long SVRG run.  A data pass is one forward and one
+# back projection of all events (listmode) or of all sinogram bins
+# (sinogram SVRG, dashed).  The objective of all runs is the same function
+# of the image.
 
 results = {
     "OS-MAP-EM": os_map_em(x_init),
     "SVRG": svrg(x_init, num_epochs),
     "SAGA-EM": saga_em(x_init, num_epochs),
+    "SVRG (sinogram)": svrg(x_init, num_epochs, ratio_backprojection_sino),
 }
 x_ref, _, obj_ref = svrg(x_init, num_epochs_ref)
 f_star = min(min(obj_ref), *(min(r[2]) for r in results.values()))
 
-colors = {"OS-MAP-EM": EXAMPLE_COLORS[3], "SVRG": EXAMPLE_COLORS[0], "SAGA-EM": EXAMPLE_COLORS[7]}
+colors = {
+    "OS-MAP-EM": EXAMPLE_COLORS[3],
+    "SVRG": EXAMPLE_COLORS[0],
+    "SAGA-EM": EXAMPLE_COLORS[7],
+    "SVRG (sinogram)": EXAMPLE_COLORS[0],
+}
 fig, ax = plt.subplots(figsize=(7, 4.5), layout="constrained")
 for name, (_, passes, obj) in results.items():
     gap = np.maximum((np.asarray(obj) - f_star) / (obj[0] - f_star), 1e-12)
-    ax.semilogy(passes, gap, "-o", ms=3, color=colors[name], label=name)
-ax.set_xlabel("data passes (listmode)")
+    ls = "--" if "sinogram" in name else "-"
+    ax.semilogy(passes, gap, ls, marker="o", ms=3, color=colors[name], label=name)
+ax.set_xlabel("data passes")
 ax.set_ylabel(r"$(\Phi - \Phi^*) / (\Phi_0 - \Phi^*)$")
 ax.grid(True, which="both", alpha=0.3)
 ax.legend()
 fig.show()
+
+# %%
+# Listmode and sinogram SVRG nearly coincide: their subsets differ (every
+# :math:`m`-th event versus every :math:`m`-th view), but after variance
+# reduction the subset choice hardly matters.  OS-MAP-EM levels off, SVRG and
+# SAGA-EM keep converging.
 
 # %%
 # 8. Images
@@ -351,7 +421,7 @@ sl = img_shape[2] // 2
 images = {"reference": to_numpy_array(x_ref), "warm start (LM-OSEM, 1 epoch)": to_numpy_array(x_init)}
 images.update({name: to_numpy_array(r[0]) for name, r in results.items()})
 
-fig, ax = plt.subplots(1, 5, figsize=(15, 3.4), layout="constrained")
+fig, ax = plt.subplots(1, 6, figsize=(18, 3.4), layout="constrained")
 vmax = 1.1 * float(xt.max())
 for a, (name, img) in zip(ax, images.items()):
     im = a.imshow(img[..., sl].T, cmap="Greys", vmin=0, vmax=vmax, origin="lower")
@@ -368,14 +438,18 @@ fig.show()
 #   :math:`r^{(k)}`; for listmode data these are back projections of
 #   :math:`1 / \bar y` over the events of the subset, with the sensitivity
 #   image from the full forward model.
+# - The listmode and the sinogram negative log-likelihood differ by a
+#   constant and have the same gradient.
 # - The convergence per data pass is the same as for sinograms: OS-MAP-EM
-#   stalls, SVRG and SAGA-EM converge.
+#   stalls, SVRG and SAGA-EM converge, and listmode SVRG follows sinogram
+#   SVRG.  (A listmode data pass is cheaper than a sinogram pass when there
+#   are fewer events than sinogram bins, as for TOF data at clinical counts.)
 # - SVRG and SAGA-EM store one image per subset; the event list itself
 #   dominates the memory.
 #
 # .. seealso::
 #
-#    **Next:** :ref:`sphx_glr_auto_examples_04_listmode_algorithms_02_lm_spdhg.py`
+#    **Next:** :ref:`sphx_glr_auto_examples_04_listmode_algorithms_01_lm_spdhg.py`
 #    -- listmode SPDHG with a non-smooth total variation prior.
 
 # sphinx_gallery_thumbnail_number = 1

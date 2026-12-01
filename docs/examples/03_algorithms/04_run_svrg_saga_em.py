@@ -428,7 +428,7 @@ fig.show()
 #   iterates positive and needs no step size and no anchor passes.
 # - Both store one image per subset; the memory is dominated by the data.
 #   The same algorithms with listmode data:
-#   :ref:`sphx_glr_auto_examples_04_listmode_algorithms_01_run_listmode_svrg_saga_em.py`.
+#   :ref:`sphx_glr_auto_examples_04_listmode_algorithms_00_run_listmode_svrg_saga_em.py`.
 #
 # .. seealso::
 #

@@ -120,7 +120,7 @@ passes and SAGA-EM after about 15 passes; both reached a relative objective
 gap of :math:`10^{-3}` in about 40 - 50 data passes, where OS-MAP-EM stalled
 at about :math:`5 \cdot 10^{-3}`.  sEM-VR behaved like SVRG.  In 3D TOF tests with sinogram and listmode data
 (:ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`,
-:ref:`sphx_glr_auto_examples_04_listmode_algorithms_01_run_listmode_svrg_saga_em.py`;
+:ref:`sphx_glr_auto_examples_04_listmode_algorithms_00_run_listmode_svrg_saga_em.py`;
 RDP with :math:`\gamma = 4`, :math:`\kappa`, 12 subsets), SVRG was ahead
 of SAGA-EM by one to two data passes, and both left OS-MAP-EM behind after
 about 4 data passes.
@@ -190,7 +190,7 @@ Examples
   MLEM and OSEM: why OSEM does not converge.
 - :ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py` --
   OS-MAP-EM, SVRG and SAGA-EM with sinogram data.
-- :ref:`sphx_glr_auto_examples_04_listmode_algorithms_01_run_listmode_svrg_saga_em.py` --
+- :ref:`sphx_glr_auto_examples_04_listmode_algorithms_00_run_listmode_svrg_saga_em.py` --
   the same with listmode data.
 
 References

@@ -77,10 +77,16 @@ New features
     converge (SVRG and SAGA-EM against OS-MAP-EM, RDP with
     :math:`\gamma` = 4, 3D TOF), 05 PDHG / SPDHG with DTV, 06 TOF variance,
     07 memory-mapped OSEM, 08 NegPoissonLogL modes;
-  - listmode 01: listmode SVRG and SAGA-EM with the RDP (replaces SGD / SVRG
-    with log-cosh);
+  - listmode: 00 listmode SVRG and SAGA-EM with the RDP, compared with
+    sinogram SVRG, with a check that the listmode and sinogram
+    log-likelihoods differ by a constant and have the same gradient (replaces
+    the listmode MLEM / OSEM / SVRG and the listmode SGD / SVRG examples);
+    01 listmode SPDHG (renamed);
   - transmission (MAPTR, MLAA): log-cosh via
     ``PairwisePrior(LogCoshPotential(delta), ...)``;
+  - shorter documentation build: the RDP majorizer tables are built once
+    before the examples run, and the CPU budgets of the reconstruction
+    examples are smaller;
   - removed: the SVRG preconditioner comparison (its core, the majorizer
     and the floor, is in example 03) and the 2D RDP subset example (replaced
     by example 04); example files were renamed, so links to the old example
