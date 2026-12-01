@@ -54,7 +54,14 @@ Smooth priors
 -------------
 
 All priors here are sums over pairs of neighbouring voxels :math:`(j, k)`
-(each pair counted once) with weights :math:`w_{jk} \geq 0`:
+(each pair counted once) with weights :math:`w_{jk} \geq 0` and a **pair
+potential** :math:`\psi`,
+
+.. math::
+
+    R(x) = \sum_{(j, k)} w_{jk}\, \psi(x_k, x_j),
+
+implemented by :class:`.PairwisePrior` with one of the potentials:
 
 .. list-table::
    :header-rows: 1
@@ -65,20 +72,28 @@ All priors here are sums over pairs of neighbouring voxels :math:`(j, k)`
      - in parallelproj
    * - quadratic
      - :math:`\tfrac12 (x_j - x_k)^2`
-     - :class:`.HalfSquaredL2Deviation` of :math:`Gx`
+     - :class:`.QuadraticPotential`
    * - log-cosh
      - :math:`\delta \log\cosh\bigl((x_j - x_k)/\delta\bigr)`
-     - :class:`.LogCosh` of :math:`Gx`
+     - :class:`.LogCoshPotential`
    * - relative difference (RDP) :footcite:p:`Nuyts2002`
      - :math:`\dfrac{(x_j - x_k)^2}{x_j + x_k + \gamma |x_j - x_k| + \varepsilon}`
-     - :class:`.RelativeDifferencePrior`
+     - :class:`.RelativeDifferencePotential`, or :class:`.RelativeDifferencePrior`
 
-:math:`G` is a difference operator, :math:`(Gx)_{jk} = x_k - x_j` for every
-pair of neighbours: :class:`.FiniteForwardDifference` for the neighbours
-along the axes, :class:`.NeighbourDifference` for other neighbourhoods (e.g.
-the full 3 x 3 x 3 neighbourhood).  The quadratic and log-cosh priors are
-functions of :math:`Gx` only and are built as ``C2AffineObjective(prior,
-G)``; the RDP takes the operator as ``diff_op``.
+The pairs come from a :class:`.NeighbourDifference` operator :math:`G`,
+:math:`(Gx)_{jk} = x_k - x_j` for every pair of neighbours (the nearest
+neighbours along the axes, or e.g. the full 3 x 3 x 3 neighbourhood), passed
+as ``neighbourhood``::
+
+    D = NeighbourDifference(shape, "full", voxel_size=vs, distance_weighting="inverse")
+    prior = PairwisePrior(LogCoshPotential(delta), neighbourhood=D, kappa=kappa, beta=beta)
+
+:class:`.PairwisePrior` loops over the neighbour offsets, so its memory does
+not grow with the size of the neighbourhood.  The quadratic and log-cosh
+priors are functions of :math:`Gx` only and can equivalently be built as
+``C2AffineObjective(potential, G)`` with :class:`.HalfSquaredL2Deviation` or
+:class:`.LogCosh` (with ``weights=G.pair_weights(x)``), which needs one image
+per offset.
 
 **Neighbourhood and distance weights.**  The nearest neighbours along the
 axes are the simplest choice; the full neighbourhood (8 neighbours in 2D, 26
@@ -88,8 +103,8 @@ pair the weight :math:`d_0 / d_{jk}`, where :math:`d_{jk}` is the distance of
 the voxel centres (non-isotropic voxels included) and :math:`d_0` the smallest
 voxel size.  These weights multiply the pair terms (they are *pair weights*
 :math:`w_{jk}`, not a scaling of the differences, which would change the
-shape of non-quadratic potentials): the RDP uses them automatically, the
-log-cosh and quadratic priors get them as ``weights=G.pair_weights(x)``.
+shape of non-quadratic potentials); :class:`.PairwisePrior` uses them
+automatically.
 
 - The **quadratic** prior smooths everything, including edges.
 - **Log-cosh** behaves quadratically for differences much smaller than
@@ -123,8 +138,9 @@ Prior weights and parameters
   balance prior and data locally and give a more uniform resolution
   :footcite:p:`Tsai2020`.  Compute :math:`\bar y` from a **heavily smoothed**
   image (e.g. an early OSEM image smoothed by a few voxels) so that the noise
-  of the image does not enter the weights
-  (:meth:`.RelativeDifferencePrior.kappa_weights`).
+  of the image does not enter the weights.  Pass :math:`\kappa` as a voxel
+  map, ``PairwisePrior(..., kappa=kappa)``; :math:`\kappa_j \kappa_k` is
+  formed on the fly.
 - Other weights: the distance weights of the neighbourhood (see above), or
   anatomical (Bowsher-type) weights that only keep the most similar
   neighbours in an MR or CT image.  All weights multiply.

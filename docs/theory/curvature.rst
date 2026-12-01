@@ -216,6 +216,11 @@ Summary
      - :math:`\sum_k w_{jk} H(r, t; \gamma) / (x_j + x_k + \varepsilon)`
      - no, at hot/cold edges; MAP-EM ok for :math:`\gamma \lesssim 2`
 
+All three are :class:`.PairwisePrior` potentials, and
+:meth:`.PairwisePrior.separable_majorizer_curvature` returns the majorizer
+curvature of the column "separable majorizer" (times :math:`\beta`), for any
+neighbourhood and weights.
+
 Use the majorizer: it costs about the same and it is never too small.  Where
 :math:`2 \operatorname{diag}(\nabla^2 R)` happens to work, the majorizer is
 more conservative, which in the examples cost at most a factor of about 2 in

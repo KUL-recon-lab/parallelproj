@@ -8,6 +8,10 @@ Things to remember
   s`, :math:`s > 0`; :math:`\nabla D = S - A^T (y / \bar y)`.
 - :math:`\Phi` is convex for the quadratic, log-cosh and relative difference
   priors (RDP for :math:`x \geq 0` only).
+- Priors: :class:`.PairwisePrior` with a quadratic, log-cosh or relative
+  difference potential, a :class:`.NeighbourDifference` neighbourhood
+  (distance weights) and :math:`\kappa`; memory independent of the
+  neighbourhood.
 - RDP parameters: :math:`\gamma = 2` (larger: more edge preserving),
   :math:`\varepsilon \approx 10^{-3}` of a typical activity;
   :math:`\kappa_j \kappa_k` weights from a heavily smoothed image.
