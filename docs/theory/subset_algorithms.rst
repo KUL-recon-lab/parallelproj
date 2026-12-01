@@ -74,8 +74,8 @@ an update of subset :math:`k`
 
 followed by the MAP-EM update of :doc:`mm` with the statistic :math:`\hat e`
 and the full sensitivity :math:`S`.  This is SAGA's gradient estimate,
-turned into an EM-type step.  Cost: **1 data pass per epoch**; the store can
-be filled during the OSEM warm start.
+turned into an EM-type step.  Cost: **1 data pass per epoch**, plus one to fill
+the store at the start image.
 
 .. warning::
 
@@ -119,6 +119,12 @@ In a 2D test (:ref:`sphx_glr_auto_examples_03_algorithms_10_run_rdp_svrg_saga.py
 SVRG was fastest in the first data passes and SAGA-EM after about 15 passes;
 both reached a relative objective gap of :math:`10^{-3}` in about 40 - 50
 data passes, where OS-MAP-EM stalled at about :math:`5 \cdot 10^{-3}`.
+In 3D TOF tests with sinogram and listmode data
+(:ref:`sphx_glr_auto_examples_03_algorithms_01_run_sgd_svrg.py`,
+:ref:`sphx_glr_auto_examples_04_listmode_algorithms_01_run_listmode_sgd_svrg.py`;
+RDP with :math:`\gamma = 4`, :math:`\kappa`, 12 subsets), SVRG was ahead
+of SAGA-EM by one to two data passes, and both left OS-MAP-EM behind after
+about 4 data passes.
 
 Costs and memory
 ----------------
@@ -143,7 +149,7 @@ pass and :math:`J` the number of voxels:
      - :math:`m + 3` (subset gradients, full gradient, anchor, :math:`p`)
      - prior gradient
    * - SAGA-EM
-     - 1 (+1 once, or free in the warm start)
+     - 1 (+1 once to fill the store)
      - :math:`m + 1` (stored ratios and their sum)
      - prior gradient + curvature
    * - sEM-VR (anchor every 2nd epoch)
@@ -172,8 +178,10 @@ Practical recipe
    image.
 3. SVRG with the preconditioner :math:`\tilde x / (S + c(\tilde x)\,\tilde x)`
    (majorizer :math:`c`, floor), step size 1, anchor every second epoch --
-   or SAGA-EM with the majorizer and the stored ratios filled in the warm
-   start.
+   or SAGA-EM with the majorizer and the stored ratios computed at the
+   start image.  (Filling the store during the OSEM warm start saves one
+   data pass, but the stored ratios then belong to very different images,
+   and SAGA-EM was slower and erratic in its first epochs.)
 4. Monitor the objective (float64 sums) against data passes.
 
 References

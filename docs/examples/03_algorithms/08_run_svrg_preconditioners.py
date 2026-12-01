@@ -24,8 +24,8 @@ built from the separable majorizer of the prior as reference.
   monotone algorithm for an edge-preserving (non-quadratic) prior.
 
 **Prerequisites:**
-:ref:`sphx_glr_auto_examples_03_algorithms_01_run_sgd_svrg.py` (SVRG with a
-logcosh prior) and :ref:`sphx_glr_auto_examples_03_algorithms_04_run_depierro.py`
+:ref:`sphx_glr_auto_examples_03_algorithms_01_run_sgd_svrg.py` (SVRG with
+the RDP) and :ref:`sphx_glr_auto_examples_03_algorithms_04_run_depierro.py`
 (De Pierro's MAP-EM with a quadratic prior).
 
 .. note::
