@@ -1,9 +1,9 @@
 """Functions and proximal operators.
 
 Provides a hierarchy of differentiable and non-differentiable scalar functions
--- including the negative Poisson log-likelihood, quadratic penalties, and the
-mixed L2-L1 norm -- together with their gradients, Hessian-diagonal-vector
-products, and closed-form proximal operators where available.  All classes are
+-- including the negative Poisson log-likelihood, quadratic penalties, the relative
+difference prior and the mixed L2-L1 norm -- together with their gradients, Hessian-vector products,
+Hessian diagonals, and closed-form proximal operators where available.  All classes are
 array-API compatible and work with NumPy, CuPy, and PyTorch.
 """
 
@@ -11,6 +11,7 @@ import math
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
+from types import ModuleType
 
 from array_api_compat import get_namespace
 
@@ -446,36 +447,152 @@ class C2Function(C1Function):
     """Abstract base class for twice continuously differentiable (C2) scalar
     functions with an optional scalar scale factor :math:`\\beta`.
 
-    Extends :class:`C1Function` with curvature information.  The public
-    :meth:`hessian_diag_vec_prod` returns
-    :math:`\\beta \\operatorname{diag}(H_f(x))\\, v`.
-    Subclasses implement the unscaled :meth:`_hessian_diag_vec_prod`.
+    Extends :class:`C1Function` with curvature information:
+
+    - :meth:`hessian_vec_prod` returns the Hessian-vector product
+      :math:`\\beta H_f(x)\\, v`,
+    - :meth:`hessian_diag` returns the Hessian diagonal
+      :math:`\\beta \\operatorname{diag}(H_f(x))`.
+
+    For separable functions (:math:`H_f(x)` diagonal) both coincide in the
+    sense :math:`H_f(x)\\, v = \\operatorname{diag}(H_f(x)) \\odot v`; for
+    non-separable functions (e.g. :class:`C2AffineObjective`) they do not.
+    Subclasses implement the unscaled :meth:`_hessian_vec_prod` and
+    :meth:`_hessian_diag`.
     """
 
-    @abstractmethod
-    def _hessian_diag_vec_prod(self, x: Array, v: Array) -> Array:
-        """Unscaled diagonal Hessian-vector product (implemented by subclasses)."""
+    def _hessian_vec_prod(self, x: Array, v: Array) -> Array:
+        """Unscaled Hessian-vector product (implemented by subclasses)."""
+        legacy = getattr(type(self), "_hessian_diag_vec_prod", None)
+        if legacy is not None:
+            warnings.warn(
+                f"{type(self).__name__} implements the deprecated "
+                "_hessian_diag_vec_prod; implement _hessian_vec_prod (and "
+                "_hessian_diag) instead",
+                DeprecationWarning,
+                stacklevel=3,
+            )
+            return legacy(self, x, v)
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement _hessian_vec_prod"
+        )
 
-    def hessian_diag_vec_prod(self, x: Array, v: Array) -> Array:
-        """Scaled diagonal Hessian-vector product:
-        :math:`\\beta \\operatorname{diag}(H_f(x))\\, v`.
+    def _hessian_diag(self, x: Array) -> Array:
+        """Unscaled Hessian diagonal (implemented by subclasses)."""
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement _hessian_diag"
+        )
+
+    def hessian_vec_prod(self, x: Array, v: Array) -> Array:
+        """Scaled Hessian-vector product :math:`\\beta H_f(x)\\, v`.
 
         Parameters
         ----------
         x : Array
-            Point at which to evaluate the Hessian diagonal.
+            Point at which the Hessian is evaluated.
         v : Array
-            Vector to multiply with the Hessian diagonal, same shape as x.
+            Vector multiplied with the Hessian, same shape as x.
 
         Returns
         -------
         Array
-            Array of the same shape as x containing
-            :math:`\\beta \\operatorname{diag}(H_f(x)) \\odot v`
-            (elementwise).
+            :math:`\\beta H_f(x)\\, v`, same shape as x.
         """
-        h = self._hessian_diag_vec_prod(x, v)
+        h = self._hessian_vec_prod(x, v)
         return h if self._beta == 1.0 else self._beta * h
+
+    def hessian_diag(self, x: Array) -> Array:
+        """Scaled Hessian diagonal :math:`\\beta \\operatorname{diag}(H_f(x))`.
+
+        For a convex function all diagonal elements are non-negative.
+
+        Parameters
+        ----------
+        x : Array
+            Point at which the Hessian is evaluated.
+
+        Returns
+        -------
+        Array
+            :math:`\\beta \\operatorname{diag}(H_f(x))`, same shape as x.
+
+        Raises
+        ------
+        NotImplementedError
+            If the diagonal is not available, e.g. for a
+            :class:`C2AffineObjective` whose operator does not implement
+            :meth:`.LinearOperator.abs_sq_adjoint`.
+        """
+        h = self._hessian_diag(x)
+        return h if self._beta == 1.0 else self._beta * h
+
+    def _separable_majorizer_curvature(self, x: Array) -> Array:
+        """Unscaled separable majorizer curvature (implemented by subclasses)."""
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement separable_majorizer_curvature"
+        )
+
+    def separable_majorizer_curvature(self, x: Array) -> Array:
+        """Curvature of a separable quadratic majorizer of :math:`f` at
+        :math:`x`.
+
+        Returns :math:`c(x) \\geq 0` (scaled by :math:`\\beta`) such that for
+        all :math:`z`
+
+        .. math::
+
+            f(z) \\leq f(x) + \\nabla f(x)^T (z - x)
+            + \\tfrac{1}{2} \\sum_j c_j(x)\\, (z_j - x_j)^2 .
+
+        Unlike the Hessian diagonal (:meth:`hessian_diag`), this is an upper
+        bound everywhere, so e.g. :math:`z = x - \\nabla f(x) / c(x)` never
+        increases :math:`f` (a majorize-minimize step) and :math:`x / c(x)`
+        is a safe diagonal preconditioner.
+
+        - separable functions: Huber's optimal curvature
+          :math:`\\omega(t) = \\psi'(t) / t` for even convex :math:`\\psi`
+          with non-increasing :math:`\\psi'(t)/t` (:class:`LogCosh`), the
+          exact curvature for quadratics (:class:`HalfSquaredL2Deviation`),
+        - :class:`C2AffineObjective` :math:`f(x) = g(Ax + s)`: De Pierro's
+          separable surrogate :math:`|A|^T (c_g(Ax + s) \\odot |A| 1)`,
+        - :class:`SumC2Function`: the sum of the curvatures of the terms,
+        - :class:`RelativeDifferencePrior`: the tabulated optimal curvature
+          of every pair term, summed over the pairs of a voxel.
+
+        Other functions (e.g. :class:`NegPoissonLogL`) raise
+        :exc:`NotImplementedError`.
+
+        Parameters
+        ----------
+        x : Array
+            Point of expansion.
+
+        Returns
+        -------
+        Array
+            Curvature :math:`c(x)`, same shape as x, non-negative.
+        """
+        c = self._separable_majorizer_curvature(x)
+        return c if self._beta == 1.0 else self._beta * c
+
+    def hessian_diag_vec_prod(self, x: Array, v: Array) -> Array:
+        """Deprecated alias of :meth:`hessian_vec_prod`.
+
+        .. deprecated:: 2.1
+            The name suggested :math:`\\operatorname{diag}(H_f(x)) \\odot v`,
+            but for non-separable functions (e.g. :class:`C2AffineObjective`)
+            the full Hessian-vector product :math:`\\beta H_f(x)\\, v` was and
+            is returned.  Use :meth:`hessian_vec_prod`, or
+            ``hessian_diag(x) * v`` for the diagonal product.
+        """
+        warnings.warn(
+            "hessian_diag_vec_prod is deprecated and returns the Hessian-vector "
+            "product H(x) v; use hessian_vec_prod(x, v), or hessian_diag(x) * v "
+            "for the diagonal product",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.hessian_vec_prod(x, v)
 
 
 class C1FunctionWithConjProx(C1Function, FunctionWithConjProx):
@@ -497,10 +614,11 @@ class C2FunctionWithConjProx(C2Function, C1FunctionWithConjProx):
     """Abstract base class for C2 functions that also admit a closed-form
     proximal operator of their convex conjugate.
 
-    Combines :class:`C2Function` (Hessian diagonal) with
+    Combines :class:`C2Function` (Hessian-vector product and diagonal) with
     :class:`C1FunctionWithConjProx` (gradient, call, dual prox).
     Subclasses must implement :meth:`_call`, :meth:`_gradient`,
-    :meth:`_hessian_diag_vec_prod`, and :meth:`_prox_convex_conj`.
+    :meth:`_hessian_vec_prod`, :meth:`_hessian_diag` and
+    :meth:`_prox_convex_conj`.
 
     MRO: ``C2FunctionWithConjProx -> C2Function -> C1FunctionWithConjProx -> C1Function -> FunctionWithConjProx -> ABC``
     """
@@ -534,7 +652,7 @@ class NegPoissonLogL(C2FunctionWithConjProx):
     supports it).  Both together make the value usable for convergence
     monitoring and line searches also for float32 data with 10^7 - 10^9 bins,
     where the textbook form summed in float32 loses all significant digits
-    of the change between iterations.  *Changed in 2.1:* earlier versions
+    of the change between iterations.  *Changed in 3.0:* earlier versions
     returned the textbook form, so values differ from those of 2.0 by the
     constant above.
 
@@ -743,13 +861,17 @@ class NegPoissonLogL(C2FunctionWithConjProx):
             )
         return (x - self._data) / (x + self._eps)
 
-    def _hessian_diag_vec_prod(self, x: Array, v: Array) -> Array:
+    def _hessian_diag(self, x: Array) -> Array:
         xp = get_namespace(x)
         self._check_x(x)
         if self._exact:
             safe_x = xp.where(self._data_is_zero, xp.ones_like(x), x)
-            return self._data / (safe_x**2) * v
-        return (self._data + self._eps) / ((x + self._eps) ** 2) * v
+            return self._data / (safe_x**2)
+        return (self._data + self._eps) / ((x + self._eps) ** 2)
+
+    def _hessian_vec_prod(self, x: Array, v: Array) -> Array:
+        # separable: the Hessian is diagonal
+        return self._hessian_diag(x) * v
 
     def _prox_convex_conj(self, y: Array, sigma: float | Array) -> Array:
         """Proximal operator of the convex conjugate of the negative Poisson log-likelihood.
@@ -816,11 +938,12 @@ class HalfSquaredL2Deviation(C2FunctionWithConjProx):
 
         \\nabla f(x) = w \\odot (x - d)
 
-    Diagonal Hessian-vector product:
+    Hessian (diagonal, the function is separable) and Hessian-vector
+    product:
 
     .. math::
 
-        \\operatorname{diag}(H_f(x)) \\odot v = w \\odot v
+        \\operatorname{diag}(H_f(x)) = w, \\qquad H_f(x)\\, v = w \\odot v
 
     The :math:`\\tfrac{1}{2}` prefactor is chosen so that the gradient
     contains no factor of 2, keeping expressions clean when :math:`\\beta = 1`.
@@ -870,10 +993,19 @@ class HalfSquaredL2Deviation(C2FunctionWithConjProx):
         wdiff = self._weights * diff
         return float(0.5 * xp.sum(self._weights * diff**2)), wdiff
 
-    def _hessian_diag_vec_prod(self, x: Array, v: Array) -> Array:
+    def _hessian_diag(self, x: Array) -> Array:
+        if self._weights is None:
+            return get_namespace(x).ones_like(x)
+        return self._weights * get_namespace(x).ones_like(x)
+
+    def _hessian_vec_prod(self, x: Array, v: Array) -> Array:
         if self._weights is None:
             return v
         return self._weights * v
+
+    def _separable_majorizer_curvature(self, x: Array) -> Array:
+        # a separable quadratic is its own majorizer
+        return self._hessian_diag(x)
 
     def _prox_convex_conj(self, y: Array, sigma: float | Array) -> Array:
         """Proximal operator of the convex conjugate of the half squared L2 deviation.
@@ -920,7 +1052,7 @@ class LogCosh(C2Function):
 
     .. math::
 
-        f(x) = \\delta \\sum_i \\log\\!\\left(\\cosh\\!\\left(\\frac{x_i}{\\delta}\\right)\\right)
+        f(x) = \\delta \\sum_i w_i \\log\\!\\left(\\cosh\\!\\left(\\frac{x_i}{\\delta}\\right)\\right)
 
     where :math:`\\delta > 0` is a transition scale parameter (default 1).
     The function satisfies :math:`f(0) = 0` and has two limiting regimes:
@@ -941,7 +1073,8 @@ class LogCosh(C2Function):
 
         \\nabla f(x)_i = \\tanh\\!\\left(\\frac{x_i}{\\delta}\\right)
 
-    Diagonal Hessian-vector product:
+    Hessian (diagonal, the function is separable), applied to a vector
+    :math:`v`:
 
     .. math::
 
@@ -966,6 +1099,12 @@ class LogCosh(C2Function):
         equivalent to :math:`\\delta = 1` but skips the division entirely.
     beta : float, optional
         Multiplicative scale factor :math:`\\beta`.  Defaults to ``1.0``.
+    weights : Array or None, optional
+        Element-wise weights :math:`w_i \\geq 0` (default ``None``: all 1),
+        e.g. the distance weights of a :class:`.NeighbourDifference`
+        operator ``D.pair_weights(x)`` for a log-cosh prior of
+        neighbour differences.  All derivatives and the majorizer curvature
+        are weighted in the same way.
 
     Notes
     -----
@@ -976,10 +1115,24 @@ class LogCosh(C2Function):
     frameworks with symbolic or lazy shapes.
     """
 
-    def __init__(self, delta: float | None = None, beta: float = 1.0):
+    def __init__(self, delta: float | None = None, beta: float = 1.0, weights: Array | None = None):
         self._delta = delta
         self._log2 = math.log(2)
+        self._weights = weights
         super().__init__(beta)
+
+    @property
+    def weights(self) -> Array | None:
+        """Element-wise weights :math:`w_i` (``None``: all 1)."""
+        return self._weights
+
+    def _w(self, a: Array) -> Array:
+        return a if self._weights is None else self._weights * a
+
+    def _raw_value(self, xp, az: Array) -> float:
+        if self._weights is None:
+            return float(xp.sum(az + xp.log(1 + xp.exp(-2 * az)))) - math.prod(az.shape) * self._log2
+        return _sum_float64(self._weights * (az + xp.log(1 + xp.exp(-2 * az)) - self._log2))
 
     @property
     def delta(self) -> float | None:
@@ -990,33 +1143,681 @@ class LogCosh(C2Function):
         xp = get_namespace(x)
         z = x if self._delta is None else x / self._delta
         az = xp.abs(z)
-        raw = (
-            float(xp.sum(az + xp.log(1 + xp.exp(-2 * az))))
-            - math.prod(x.shape) * self._log2
-        )
+        raw = self._raw_value(xp, az)
         return raw if self._delta is None else self._delta * raw
 
     def _gradient(self, x: Array) -> Array:
         xp = get_namespace(x)
         z = x if self._delta is None else x / self._delta
-        return xp.tanh(z)
+        return self._w(xp.tanh(z))
 
     def _call_and_gradient(self, x: Array) -> tuple[float, Array]:
         xp = get_namespace(x)
         z = x if self._delta is None else x / self._delta
         az = xp.abs(z)
-        raw = (
-            float(xp.sum(az + xp.log(1 + xp.exp(-2 * az))))
-            - math.prod(x.shape) * self._log2
-        )
-        return (raw if self._delta is None else self._delta * raw), xp.tanh(z)
+        raw = self._raw_value(xp, az)
+        return (raw if self._delta is None else self._delta * raw), self._w(xp.tanh(z))
 
-    def _hessian_diag_vec_prod(self, x: Array, v: Array) -> Array:
+    def _hessian_diag(self, x: Array) -> Array:
         xp = get_namespace(x)
         z = x if self._delta is None else x / self._delta
-        t = xp.tanh(z)
-        h = 1 - t**2
-        return h * v if self._delta is None else h * v / self._delta
+        h = self._w(1 - xp.tanh(z) ** 2)
+        return h if self._delta is None else h / self._delta
+
+    def _hessian_vec_prod(self, x: Array, v: Array) -> Array:
+        # separable: the Hessian is diagonal
+        return self._hessian_diag(x) * v
+
+    def _separable_majorizer_curvature(self, x: Array) -> Array:
+        # Huber's optimal curvature omega(t) = psi'(t) / t = tanh(t/d) / t
+        # (>= psi''(t)); tanh(u)/u -> 1 - u^2/3 for u -> 0
+        xp = get_namespace(x)
+        u = x if self._delta is None else x / self._delta
+        small = xp.abs(u) < 1e-4
+        safe_u = xp.where(small, xp.ones_like(u), u)
+        w = self._w(xp.where(small, 1 - u**2 / 3, xp.tanh(safe_u) / safe_u))
+        return w if self._delta is None else w / self._delta
+
+
+class PairPotential(ABC):
+    """Pair potential :math:`\\psi(a, b)` of a :class:`PairwisePrior`.
+
+    :math:`a` is the value of the neighbour :math:`x_{j + o_k}` and :math:`b`
+    the value of the voxel :math:`x_j` (arrays of equal shape, evaluated
+    element-wise).  Subclasses implement the value, the first and second
+    derivatives and the curvature :math:`c^*(a, b)` of an **isotropic
+    quadratic majorizer** of the pair term,
+
+    .. math::
+
+        \\psi(z) \\leq \\psi(\\bar z) + \\nabla \\psi(\\bar z)^T (z - \\bar z)
+        + \\tfrac12\\, c^*(\\bar z)\\, \\| z - \\bar z \\|^2 \\quad \\text{for all } z,
+        \\qquad \\bar z = (a, b),
+
+    which gives the separable majorizer of the prior.
+    """
+
+    @abstractmethod
+    def value(self, xp: ModuleType, a: Array, b: Array) -> Array:
+        """:math:`\\psi(a, b)`"""
+
+    @abstractmethod
+    def derivatives(self, xp: ModuleType, a: Array, b: Array) -> tuple[Array, Array]:
+        """:math:`(\\partial_a \\psi, \\partial_b \\psi)`"""
+
+    @abstractmethod
+    def second_derivatives(self, xp: ModuleType, a: Array, b: Array) -> tuple[Array, Array, Array]:
+        """:math:`(\\partial_{aa} \\psi, \\partial_{ab} \\psi, \\partial_{bb} \\psi)`"""
+
+    @abstractmethod
+    def majorizer_curvature(self, xp: ModuleType, a: Array, b: Array) -> Array:
+        """curvature :math:`c^*(a, b)` of an isotropic quadratic majorizer"""
+
+    def value_and_derivatives(self, xp: ModuleType, a: Array, b: Array) -> tuple[Array, Array, Array]:
+        """value and first derivatives (subclasses may share work)"""
+        fa, fb = self.derivatives(xp, a, b)
+        return self.value(xp, a, b), fa, fb
+
+
+class DifferencePotential(PairPotential):
+    """Pair potential of the difference, :math:`\\psi(a, b) = \\phi(a - b)`.
+
+    Subclasses implement :math:`\\phi`, :math:`\\phi'`, :math:`\\phi''` and
+    Huber's curvature :math:`\\omega(t) = \\phi'(t) / t` (for even, convex
+    :math:`\\phi` with non-increasing :math:`\\phi'(t)/t`).  With De Pierro's
+    decoupling :math:`(d_a - d_b)^2 \\leq 2 d_a^2 + 2 d_b^2`, the isotropic
+    majorizer curvature of the pair term is :math:`2\\, \\omega(a - b)`.
+    """
+
+    @abstractmethod
+    def phi(self, xp: ModuleType, t: Array) -> Array:
+        """:math:`\\phi(t)`"""
+
+    @abstractmethod
+    def dphi(self, xp: ModuleType, t: Array) -> Array:
+        """:math:`\\phi'(t)`"""
+
+    @abstractmethod
+    def d2phi(self, xp: ModuleType, t: Array) -> Array:
+        """:math:`\\phi''(t)`"""
+
+    @abstractmethod
+    def omega(self, xp: ModuleType, t: Array) -> Array:
+        """Huber's curvature :math:`\\omega(t) = \\phi'(t) / t`"""
+
+    def value(self, xp, a, b):
+        return self.phi(xp, a - b)
+
+    def derivatives(self, xp, a, b):
+        d = self.dphi(xp, a - b)
+        return d, -d
+
+    def second_derivatives(self, xp, a, b):
+        h = self.d2phi(xp, a - b)
+        return h, -h, h
+
+    def majorizer_curvature(self, xp, a, b):
+        return 2 * self.omega(xp, a - b)
+
+
+class QuadraticPotential(DifferencePotential):
+    """:math:`\\psi(a, b) = \\tfrac12 (a - b)^2` (quadratic prior)."""
+
+    def phi(self, xp, t):
+        return 0.5 * t * t
+
+    def dphi(self, xp, t):
+        return t
+
+    def d2phi(self, xp, t):
+        return xp.ones_like(t)
+
+    def omega(self, xp, t):
+        return xp.ones_like(t)
+
+
+class LogCoshPotential(DifferencePotential):
+    """:math:`\\psi(a, b) = \\delta \\log\\cosh((a - b) / \\delta)` (log-cosh prior).
+
+    Quadratic for differences much smaller than :math:`\\delta`, like
+    :math:`|a - b|` (edge preserving) for larger ones.
+
+    Parameters
+    ----------
+    delta : float
+        Transition scale :math:`\\delta > 0` (in units of the image).
+    """
+
+    def __init__(self, delta: float):
+        if delta <= 0:
+            raise ValueError("delta must be > 0")
+        self._delta = float(delta)
+        self._log2 = math.log(2)
+
+    @property
+    def delta(self) -> float:
+        """Transition scale :math:`\\delta`."""
+        return self._delta
+
+    def phi(self, xp, t):
+        az = xp.abs(t / self._delta)
+        return self._delta * (az + xp.log1p(xp.exp(-2 * az)) - self._log2)
+
+    def dphi(self, xp, t):
+        return xp.tanh(t / self._delta)
+
+    def d2phi(self, xp, t):
+        return (1 - xp.tanh(t / self._delta) ** 2) / self._delta
+
+    def omega(self, xp, t):
+        u = t / self._delta
+        small = xp.abs(u) < 1e-4
+        safe = xp.where(small, xp.ones_like(u), u)
+        return xp.where(small, 1 - u**2 / 3, xp.tanh(safe) / safe) / self._delta
+
+
+class RelativeDifferencePotential(PairPotential):
+    """Relative difference potential :math:`\\psi(a, b) = \\dfrac{(a - b)^2}{a + b + \\gamma |a - b| + \\varepsilon}` (RDP).
+
+    Defined for :math:`a, b \\geq 0`.  The majorizer curvature is the optimal
+    one, :math:`c^* = H(r, t; \\gamma) / (a + b + \\varepsilon)` with
+    :math:`r = \\min(a, b) / \\max(a, b)` and :math:`t = \\varepsilon / (a + b)`;
+    :math:`H` is computed numerically and tabulated once per :math:`\\gamma`
+    (``lut_nodes`` x ``lut_nodes`` nodes in :math:`r` and
+    :math:`\\log_{10} t`, about 15 s, cached in memory and on disk in
+    ``$PARALLELPROJ_CACHE_DIR`` or ``~/.cache/parallelproj``), interpolated
+    bilinearly and multiplied by a safety margin (at least 1.5 %).
+
+    Parameters
+    ----------
+    gamma : float
+        Edge-preservation parameter :math:`\\gamma \\geq 0`.
+    eps : float
+        :math:`\\varepsilon > 0`, in units of the image.
+    lut_nodes : int, optional
+        Nodes per axis of the table of :math:`H` (default 33).
+    """
+
+    def __init__(self, gamma: float, eps: float, lut_nodes: int = 33):
+        from . import _rdp_lut
+
+        if eps <= 0:
+            raise ValueError("eps must be > 0")
+        if gamma < 0:
+            raise ValueError("gamma must be >= 0")
+        self._gamma = float(gamma)
+        self._eps = float(eps)
+        self._lut_np, self._lut_margin = _rdp_lut.build_table(self._gamma, int(lut_nodes))
+        self._lt_range = _rdp_lut.LT_RANGE
+        self._luts: dict = {}
+
+    @property
+    def gamma(self) -> float:
+        """Edge-preservation parameter :math:`\\gamma`."""
+        return self._gamma
+
+    @property
+    def eps(self) -> float:
+        """Smoothing parameter :math:`\\varepsilon`."""
+        return self._eps
+
+    @property
+    def lut_margin(self) -> float:
+        """Relative safety margin included in the table of :math:`H`."""
+        return self._lut_margin
+
+    def _denominator(self, xp, a, b):
+        return a + b + self._gamma * xp.abs(a - b) + self._eps
+
+    def value(self, xp, a, b):
+        u = a - b
+        return u * u / self._denominator(xp, a, b)
+
+    def derivatives(self, xp, a, b):
+        u = a - b
+        D2 = self._denominator(xp, a, b) ** 2
+        g = self._gamma * xp.abs(u) + 2 * self._eps
+        return u * (a + 3 * b + g) / D2, -u * (3 * a + b + g) / D2
+
+    def value_and_derivatives(self, xp, a, b):
+        u = a - b
+        D = self._denominator(xp, a, b)
+        g = self._gamma * xp.abs(u) + 2 * self._eps
+        D2 = D * D
+        return u * u / D, u * (a + 3 * b + g) / D2, -u * (3 * a + b + g) / D2
+
+    def second_derivatives(self, xp, a, b):
+        D3 = self._denominator(xp, a, b) ** 3
+        ea = 2 * a + self._eps
+        eb = 2 * b + self._eps
+        return 2 * eb * eb / D3, -2 * ea * eb / D3, 2 * ea * ea / D3
+
+    def _lut(self, xp, like: Array) -> Array:
+        dev = getattr(like, "device", None)
+        key = (xp.__name__, str(dev), str(like.dtype))
+        if key not in self._luts:
+            self._luts[key] = xp.asarray(self._lut_np.ravel(), dtype=like.dtype, device=dev)
+        return self._luts[key]
+
+    def majorizer_curvature(self, xp, a, b):
+        # written to keep few temporaries alive at a time (#196)
+        lut = self._lut(xp, a)
+        n = self._lut_np.shape[0]
+        lt_lo, lt_hi = self._lt_range
+        # r = min / max (1 if both are 0)
+        hi = xp.maximum(a, b)
+        pos = hi > 0
+        r = xp.where(pos, xp.minimum(a, b) / xp.where(pos, hi, xp.ones_like(hi)), xp.ones_like(hi))
+        del hi, pos
+        fx = xp.clip(r, 0.0, 1.0) * (n - 1)
+        del r
+        i0 = xp.clip(xp.floor(fx), 0, n - 2)
+        dx = fx - i0
+        del fx
+        # log10 t = log10(eps / (a + b)), clamped to the table range
+        s = a + b
+        pos = s > 0
+        lt = xp.where(pos, math.log10(self._eps) - xp.log10(xp.where(pos, s, xp.ones_like(s))), lt_hi * xp.ones_like(s))
+        del pos
+        fy = (xp.clip(lt, lt_lo, lt_hi) - lt_lo) * ((n - 1) / (lt_hi - lt_lo))
+        del lt
+        j0 = xp.clip(xp.floor(fy), 0, n - 2)
+        dy = fy - j0
+        del fy
+        shape = s.shape
+        lin = xp.reshape(xp.astype(i0, xp.int32) * n + xp.astype(j0, xp.int32), (-1,))
+        del i0, j0
+
+        def node(offset: int) -> Array:
+            return xp.reshape(xp.take(lut, lin + offset), shape)
+
+        H = node(0) * ((1 - dx) * (1 - dy))
+        H = H + node(n) * (dx * (1 - dy))
+        H = H + node(1) * ((1 - dx) * dy)
+        H = H + node(n + 1) * (dx * dy)
+        del lin, dx, dy
+        return H / (s + self._eps)
+
+
+class PairwisePrior(C2Function):
+    """Smooth prior of neighbouring voxel pairs.
+
+    .. math::
+
+        R(x) = \\sum_{(j, k)} w_{jk}\\, \\psi(x_k, x_j),
+
+    summed over all pairs of neighbouring voxels, **every unordered pair
+    counted once** (the same value as STIR's
+    :math:`\\tfrac{1}{2} \\sum_j \\sum_{k \\in N_j}` with symmetric weights),
+    with a pair potential :math:`\\psi`:
+
+    - :class:`QuadraticPotential`: :math:`\\tfrac12 (x_k - x_j)^2`,
+    - :class:`LogCoshPotential`: :math:`\\delta \\log\\cosh((x_k - x_j)/\\delta)`,
+    - :class:`RelativeDifferencePotential`: the relative difference prior,
+      also available as :class:`RelativeDifferencePrior`,
+
+    or any other :class:`PairPotential`.  Like every :class:`C2Function`, the
+    value and all derivatives are scaled by the global weight :attr:`beta`.
+
+    **Neighbours.**  The pairs come from a :class:`.NeighbourDifference`
+    (``neighbourhood``): e.g. the nearest neighbours along the axes (default),
+    or the full 3 x 3 x 3 neighbourhood with inverse-distance weights for
+    (non-isotropic) voxels, ``NeighbourDifference(shape, "full",
+    voxel_size=vs, distance_weighting="inverse")``.  A
+    :class:`.FiniteForwardDifference` is accepted and replaced by the
+    equivalent axis neighbourhood.
+
+    **Weights.**  The weight of a pair is the product of
+
+    - the distance weight of its offset (``neighbourhood.offset_weights``),
+    - :math:`\\kappa_j \\kappa_k` for a voxel map :math:`\\kappa` (``kappa``,
+      e.g. the spatially variant penalty strength of :footcite:t:`Tsai2020`,
+      best computed from a smooth image),
+    - optional per-pair ``weights`` (shape of :math:`Dx`, e.g. anatomical
+      Bowsher-like weights).
+
+    The weights are pair weights; they do not scale the differences, which
+    would change the shape of non-quadratic potentials.
+
+    **Curvatures.**  :meth:`hessian_diag` and :meth:`hessian_vec_prod` are
+    exact; :meth:`separable_majorizer_curvature` is
+    :math:`c_j = \\sum_k w_{jk}\\, c^*(x_k, x_j)` with the curvature
+    :math:`c^*` of an isotropic quadratic majorizer of every pair term (Huber's
+    curvature for potentials of differences, the tabulated optimal curvature
+    for the RDP).  Unlike :math:`2\\,\\operatorname{diag}(\\nabla^2 R)`, it
+    majorizes the prior for steps of any size; use it for MAP-EM and for
+    preconditioners (:func:`diagonal_em_preconditioner`).
+
+    **Memory.**  All methods loop over the neighbour offsets and accumulate
+    into one image; the peak memory is a few images, independent of the size
+    of the neighbourhood.
+
+    Parameters
+    ----------
+    potential : PairPotential
+        Pair potential :math:`\\psi`.
+    in_shape : tuple[int, ...] or None, optional
+        Image shape; builds the axis neighbourhood if ``neighbourhood`` is not
+        given.
+    neighbourhood : NeighbourDifference or FiniteForwardDifference, optional
+        Neighbour pairs (unit scale).
+    weights : Array or None, optional
+        Per-pair weights with the shape of :math:`Dx` (default: all 1).
+    kappa : Array or None, optional
+        Voxel map :math:`\\kappa` for the pair weights :math:`\\kappa_j
+        \\kappa_k` (default: all 1).
+    beta : float, optional
+        Global weight :math:`\\beta` (default 1).
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from parallelproj.functions import PairwisePrior, LogCoshPotential
+    >>> from parallelproj.operators import NeighbourDifference
+    >>> D = NeighbourDifference((8, 8, 4), "full", voxel_size=(2., 2., 3.), distance_weighting="inverse")
+    >>> prior = PairwisePrior(LogCoshPotential(delta=0.1), neighbourhood=D, beta=2.0)
+    >>> x = np.random.rand(8, 8, 4).astype(np.float32)
+    >>> g = prior.gradient(x)
+    >>> c = prior.separable_majorizer_curvature(x)
+
+    References
+    ----------
+    .. footbibliography::
+    """
+
+    def __init__(
+        self,
+        potential: PairPotential,
+        in_shape: tuple[int, ...] | None = None,
+        *,
+        neighbourhood: LinearOperator | None = None,
+        weights: Array | None = None,
+        kappa: Array | None = None,
+        beta: float = 1.0,
+    ):
+        from .operators import FiniteForwardDifference, NeighbourDifference
+
+        if not isinstance(potential, PairPotential):
+            raise TypeError("potential must be a PairPotential")
+        if neighbourhood is None:
+            if in_shape is None:
+                raise ValueError("either in_shape or neighbourhood must be given")
+            neighbourhood = NeighbourDifference(tuple(in_shape), "axis")
+        elif in_shape is not None and tuple(in_shape) != tuple(neighbourhood.in_shape):
+            raise ValueError("in_shape does not match neighbourhood.in_shape")
+        if isinstance(neighbourhood, FiniteForwardDifference):
+            if neighbourhood.scale != 1.0:
+                raise ValueError("the difference operator must have scale 1")
+            neighbourhood = NeighbourDifference(tuple(neighbourhood.in_shape), "axis")
+        if not isinstance(neighbourhood, NeighbourDifference):
+            raise TypeError("neighbourhood must be a NeighbourDifference (or FiniteForwardDifference)")
+        if neighbourhood.scale != 1.0:
+            raise ValueError("the difference operator must have scale 1")
+
+        self._potential = potential
+        self._D = neighbourhood
+        self._pairs = neighbourhood.pair_slices()
+        self._weights = None
+        self._kappa = None
+        self._cache: dict = {}
+        self.weights = weights
+        self.kappa = kappa
+        super().__init__(beta)
+
+    # ------------------------------------------------------------ properties
+    @property
+    def potential(self) -> PairPotential:
+        """Pair potential :math:`\\psi`."""
+        return self._potential
+
+    @property
+    def neighbourhood(self):
+        """Neighbour pairs (:class:`.NeighbourDifference`)."""
+        return self._D
+
+    @property
+    def in_shape(self) -> tuple[int, ...]:
+        """Image shape."""
+        return self._D.in_shape
+
+    @property
+    def weights(self) -> Array | None:
+        """Per-pair weights (shape of :math:`Dx`, ``None``: all 1)."""
+        return self._weights
+
+    @weights.setter
+    def weights(self, value: Array | None) -> None:
+        if value is not None and tuple(value.shape) != tuple(self._D.out_shape):
+            raise ValueError(f"weights must have shape {self._D.out_shape}")
+        self._weights = value
+        self._cache = {}
+
+    @property
+    def kappa(self) -> Array | None:
+        """Voxel map :math:`\\kappa` of the pair weights :math:`\\kappa_j \\kappa_k` (``None``: all 1)."""
+        return self._kappa
+
+    @kappa.setter
+    def kappa(self, value: Array | None) -> None:
+        if value is not None and tuple(value.shape) != tuple(self._D.in_shape):
+            raise ValueError(f"kappa must have shape {self._D.in_shape}")
+        self._kappa = value
+        self._cache = {}
+
+    def kappa_weights(self, kappa: Array) -> Array:
+        """Per-pair weights :math:`\\kappa_j \\kappa_k` as an array with the shape of :math:`Dx`.
+
+        Equivalent to setting :attr:`kappa`, which needs less memory (one
+        image instead of one per offset).
+        """
+        xp = get_namespace(kappa)
+        w = xp.zeros(self._D.out_shape, dtype=kappa.dtype, device=getattr(kappa, "device", None))
+        for k, (ce, nb) in enumerate(self._pairs):
+            w[(k,) + ce] = kappa[ce] * kappa[nb]
+        return w
+
+    # --------------------------------------------------------------- helpers
+    def _consts(self, x: Array):
+        """weights and kappa on the namespace / device / dtype of x (cached)"""
+        xp = get_namespace(x)
+        dev = getattr(x, "device", None)
+        key = (xp.__name__, str(dev), str(x.dtype))
+        if key not in self._cache:
+            w = None if self._weights is None else xp.asarray(self._weights, dtype=x.dtype, device=dev)
+            kap = None if self._kappa is None else xp.asarray(self._kappa, dtype=x.dtype, device=dev)
+            self._cache[key] = (w, kap)
+        return self._cache[key]
+
+    def _offsets(self, x: Array):
+        """yield (center slices, neighbour slices, pair weight) for every offset"""
+        w_arr, kap = self._consts(x)
+        for k, ((ce, nb), wk) in enumerate(zip(self._pairs, self._D.offset_weights)):
+            w = wk
+            if kap is not None:
+                w = w * (kap[ce] * kap[nb])
+            if w_arr is not None:
+                w = w * w_arr[(k,) + ce]
+            yield ce, nb, w
+
+    # ------------------------------------------------------------- interface
+    def _call(self, x: Array) -> float:
+        xp = get_namespace(x)
+        return sum(_sum_float64(w * self._potential.value(xp, x[nb], x[ce])) for ce, nb, w in self._offsets(x))
+
+    def _gradient(self, x: Array) -> Array:
+        xp = get_namespace(x)
+        g = xp.zeros_like(x)
+        for ce, nb, w in self._offsets(x):
+            fa, fb = self._potential.derivatives(xp, x[nb], x[ce])
+            g[nb] += w * fa
+            g[ce] += w * fb
+        return g
+
+    def _call_and_gradient(self, x: Array) -> tuple[float, Array]:
+        xp = get_namespace(x)
+        g = xp.zeros_like(x)
+        val = 0.0
+        for ce, nb, w in self._offsets(x):
+            f, fa, fb = self._potential.value_and_derivatives(xp, x[nb], x[ce])
+            val += _sum_float64(w * f)
+            g[nb] += w * fa
+            g[ce] += w * fb
+        return val, g
+
+    def _hessian_vec_prod(self, x: Array, v: Array) -> Array:
+        xp = get_namespace(x)
+        h = xp.zeros_like(x)
+        for ce, nb, w in self._offsets(x):
+            faa, fab, fbb = self._potential.second_derivatives(xp, x[nb], x[ce])
+            va, vb = v[nb], v[ce]
+            h[nb] += w * (faa * va + fab * vb)
+            h[ce] += w * (fab * va + fbb * vb)
+        return h
+
+    def _hessian_diag(self, x: Array) -> Array:
+        xp = get_namespace(x)
+        d = xp.zeros_like(x)
+        for ce, nb, w in self._offsets(x):
+            faa, _, fbb = self._potential.second_derivatives(xp, x[nb], x[ce])
+            d[nb] += w * faa
+            d[ce] += w * fbb
+        return d
+
+    def _separable_majorizer_curvature(self, x: Array) -> Array:
+        xp = get_namespace(x)
+        c = xp.zeros_like(x)
+        for ce, nb, w in self._offsets(x):
+            wc = w * self._potential.majorizer_curvature(xp, x[nb], x[ce])
+            c[nb] += wc
+            c[ce] += wc
+        return c
+
+    def pair_majorizer_curvature(self, x: Array) -> Array:
+        """Majorizer curvature :math:`c^*` of every pair term (unweighted, unscaled), shape of :math:`Dx`.
+
+        A diagnostic; it needs one image per offset.
+        """
+        xp = get_namespace(x)
+        out = xp.zeros(self._D.out_shape, dtype=x.dtype, device=getattr(x, "device", None))
+        for k, (ce, nb) in enumerate(self._pairs):
+            out[(k,) + ce] = self._potential.majorizer_curvature(xp, x[nb], x[ce])
+        return out
+
+
+class RelativeDifferencePrior(PairwisePrior):
+    """Relative difference prior (RDP) with a separable quadratic majorizer.
+
+    .. math::
+
+        R(x) = \\sum_{(j, k)} w_{jk}\\,
+        \\frac{(x_j - x_k)^2}{x_j + x_k + \\gamma\\, |x_j - x_k| + \\varepsilon},
+        \\qquad x \\geq 0,
+
+    a :class:`PairwisePrior` with the :class:`RelativeDifferencePotential`
+    :footcite:p:`Nuyts2002`: every unordered pair of neighbours counted once
+    (as in STIR), :math:`\\gamma \\geq 0` controls the edge preservation
+    (larger: more edge preserving), :math:`\\varepsilon > 0` keeps the prior
+    twice differentiable where both voxels are 0.  Neighbourhoods, distance
+    weights, :math:`\\kappa` weights and per-pair weights as in
+    :class:`PairwisePrior`.
+
+    **Domain.**  The prior is only defined for **non-negative images**
+    :math:`x \\geq 0`.  For negative values the denominator can vanish or
+    become negative (values, gradients and curvatures are then meaningless);
+    use it with algorithms that keep :math:`x \\geq 0` (EM-type updates,
+    projected gradient steps).  It has no closed-form proximal operator.
+
+    **Curvatures.**  :meth:`separable_majorizer_curvature` uses the optimal
+    curvature of the isotropic quadratic majorizer of every pair term,
+
+    .. math::
+
+        c^*_{jk} = \\frac{H(r, t; \\gamma)}{x_j + x_k + \\varepsilon},
+        \\qquad r = \\frac{\\min(x_j, x_k)}{\\max(x_j, x_k)},
+        \\qquad t = \\frac{\\varepsilon}{x_j + x_k},
+
+    with :math:`H` (between :math:`8/9` and :math:`4` for :math:`\\gamma = 2`,
+    independent of :math:`\\varepsilon`) tabulated once per :math:`\\gamma`
+    (see :class:`RelativeDifferencePotential`).  Unlike
+    :math:`2\\,\\operatorname{diag}(\\nabla^2 R)`, which vanishes for a voxel
+    next to a much colder neighbour, this is a majorizer everywhere, see
+    :ref:`sphx_glr_auto_examples_03_algorithms_09_run_rdp_majorizer.py`.
+
+    Parameters
+    ----------
+    in_shape : tuple[int, ...] or None
+        Image shape (axis neighbours if ``diff_op`` is not given).
+    eps : float
+        :math:`\\varepsilon > 0`, in units of the image.  A small fraction
+        (e.g. :math:`10^{-3}`) of a typical (background) activity.
+    gamma : float, optional
+        Edge-preservation parameter :math:`\\gamma \\geq 0` (default 2).
+    weights : Array or None, optional
+        Per-pair weights with the shape of :math:`Dx` (default: all 1).
+    beta : float, optional
+        Global weight :math:`\\beta` (default 1).
+    diff_op : NeighbourDifference or FiniteForwardDifference, optional
+        Neighbour pairs, e.g. ``NeighbourDifference(shape, "full",
+        voxel_size=vs, distance_weighting="inverse")``.
+    lut_nodes : int, optional
+        Nodes per axis of the table of :math:`H` (default 33).
+    kappa : Array or None, optional
+        Voxel map :math:`\\kappa` for the pair weights :math:`\\kappa_j \\kappa_k`.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from parallelproj.functions import RelativeDifferencePrior
+    >>> rdp = RelativeDifferencePrior((4, 5), gamma=2.0, eps=1e-3, beta=0.5)  # doctest: +SKIP
+    >>> x = np.random.rand(4, 5)                                               # doctest: +SKIP
+    >>> rdp(x), rdp.gradient(x).shape                                          # doctest: +SKIP
+    >>> c = rdp.separable_majorizer_curvature(x)                               # doctest: +SKIP
+
+    References
+    ----------
+    .. footbibliography::
+    """
+
+    def __init__(
+        self,
+        in_shape: tuple[int, ...] | None = None,
+        *,
+        eps: float,
+        gamma: float = 2.0,
+        weights: Array | None = None,
+        beta: float = 1.0,
+        diff_op: LinearOperator | None = None,
+        lut_nodes: int = 33,
+        kappa: Array | None = None,
+    ):
+        super().__init__(
+            RelativeDifferencePotential(gamma, eps, lut_nodes),
+            in_shape,
+            neighbourhood=diff_op,
+            weights=weights,
+            kappa=kappa,
+            beta=beta,
+        )
+
+    @property
+    def gamma(self) -> float:
+        """Edge-preservation parameter :math:`\\gamma`."""
+        return self._potential.gamma
+
+    @property
+    def eps(self) -> float:
+        """Smoothing parameter :math:`\\varepsilon`."""
+        return self._potential.eps
+
+    @property
+    def lut_margin(self) -> float:
+        """Relative safety margin included in the table of :math:`H`."""
+        return self._potential.lut_margin
+
+    @property
+    def diff_op(self):
+        """Neighbour pairs (alias of :attr:`neighbourhood`)."""
+        return self._D
 
 
 class SumC1Function(C1Function):
@@ -1085,12 +1886,14 @@ class SumC2Function(C2Function, SumC1Function):
     """Sum of an arbitrary number of :class:`C2Function` objects.
 
     Extends :class:`SumC1Function` with second-order information.  The
-    diagonal Hessian-vector product is:
+    Hessian-vector product and the Hessian diagonal are the sums of those of
+    the terms:
 
     .. math::
 
-        \\operatorname{diag}\\!\\left(H_h(x)\\right) \\odot v
-        = \\sum_{k} \\operatorname{diag}\\!\\left(H_{f_k}(x)\\right) \\odot v.
+        H_h(x)\\, v = \\sum_{k} H_{f_k}(x)\\, v, \\qquad
+        \\operatorname{diag}\\!\\left(H_h(x)\\right)
+        = \\sum_{k} \\operatorname{diag}\\!\\left(H_{f_k}(x)\\right).
 
     Parameters
     ----------
@@ -1102,10 +1905,22 @@ class SumC2Function(C2Function, SumC1Function):
         self._functions: Sequence[C2Function]
         super().__init__(functions)
 
-    def _hessian_diag_vec_prod(self, x: Array, v: Array) -> Array:
-        result = self._functions[0].hessian_diag_vec_prod(x, v)
+    def _hessian_vec_prod(self, x: Array, v: Array) -> Array:
+        result = self._functions[0].hessian_vec_prod(x, v)
         for f in self._functions[1:]:
-            result = result + f.hessian_diag_vec_prod(x, v)
+            result = result + f.hessian_vec_prod(x, v)
+        return result
+
+    def _hessian_diag(self, x: Array) -> Array:
+        result = self._functions[0].hessian_diag(x)
+        for f in self._functions[1:]:
+            result = result + f.hessian_diag(x)
+        return result
+
+    def _separable_majorizer_curvature(self, x: Array) -> Array:
+        result = self._functions[0].separable_majorizer_curvature(x)
+        for f in self._functions[1:]:
+            result = result + f.separable_majorizer_curvature(x)
         return result
 
 
@@ -1143,7 +1958,7 @@ class NegPoissonLogLListmode(C2Function):
     TOF listmode data); otherwise it cannot be computed from the event list
     alone.  All sums are accumulated in float64 (where the backend
     supports it), so that the value is usable for convergence monitoring
-    also for 10^8 - 10^9 events in float32.  *Changed in 2.1:* earlier
+    also for 10^8 - 10^9 events in float32.  *Changed in 3.0:* earlier
     versions did not subtract :math:`N_{\\text{ev}}` and summed in the input
     precision.
 
@@ -1154,14 +1969,22 @@ class NegPoissonLogLListmode(C2Function):
         \\nabla_x f(x) = \\text{sens}
             - A_{\\text{LM}}^T \\!\\left(\\frac{1}{A_{\\text{LM}}\\,x + s_{\\text{LM}}}\\right)
 
-    and the diagonal Hessian-vector product is
+    and the Hessian-vector product and the Hessian diagonal are
 
     .. math::
 
-        \\operatorname{diag}(H_f(x)) \\odot v
+        H_f(x)\\, v
             = A_{\\text{LM}}^T \\!\\left(
                 \\frac{A_{\\text{LM}}\\, v}{(A_{\\text{LM}}\\,x + s_{\\text{LM}})^2}
-              \\right).
+              \\right), \\qquad
+        \\operatorname{diag}(H_f(x))
+            = |A_{\\text{LM}}|^{2\\,T} \\!\\left(
+                \\frac{1}{(A_{\\text{LM}}\\,x + s_{\\text{LM}})^2}
+              \\right),
+
+    where :math:`|A|^2` is the element-wise squared operator
+    (:meth:`.LinearOperator.abs_sq_adjoint`, not available for the listmode
+    projectors).
 
     .. note::
 
@@ -1181,7 +2004,7 @@ class NegPoissonLogLListmode(C2Function):
         :math:`\\bar{y}_i = 0` in sinogram space), which is a genuine model
         violation.  With the default ``eps = 0``, every call to
         :meth:`__call__`, :meth:`gradient`, or
-        :meth:`hessian_diag_vec_prod` therefore requires that all per-event
+        :meth:`hessian_vec_prod` therefore requires that all per-event
         predicted counts :math:`(A_{\\text{LM}}\\,x)_e + s_e` are **strictly
         positive** -- guaranteed by a strictly positive
         ``contamination_list``, which is the normal situation in practice.
@@ -1311,9 +2134,13 @@ class NegPoissonLogLListmode(C2Function):
         grad = self._sensitivity_image - self._lm_op.adjoint(1.0 / pred)
         return value, grad
 
-    def _hessian_diag_vec_prod(self, x: Array, v: Array) -> Array:
+    def _hessian_vec_prod(self, x: Array, v: Array) -> Array:
         pred = self._pred(x)
         return self._lm_op.adjoint(self._lm_op(v) / pred**2)
+
+    def _hessian_diag(self, x: Array) -> Array:
+        pred = self._pred(x)
+        return self._lm_op.abs_sq_adjoint(1.0 / pred**2)
 
 
 class C1AffineObjective(C1Function):
@@ -1369,11 +2196,20 @@ class C2AffineObjective(C2Function, C1AffineObjective):
     """Composes a prediction-space :class:`C2Function` with an affine forward model.
 
     Extends :class:`C1AffineObjective` with second-order information. For
-    :math:`f(x) = g(A x + s)` the Hessian-vector product is:
+    :math:`f(x) = g(A x + s)` with a separable :math:`g` the Hessian-vector
+    product and the Hessian diagonal are:
 
     .. math::
 
-        H_f(x)\\, v = A^H \\bigl(\\operatorname{diag}(H_g(\\bar{y})) \\odot (A v)\\bigr)
+        H_f(x)\\, v = A^H \\bigl(\\operatorname{diag}(H_g(\\bar{y})) \\odot (A v)\\bigr),
+        \\qquad
+        \\operatorname{diag}(H_f(x)) = |A|^{2\\,T} \\operatorname{diag}(H_g(\\bar{y})),
+
+    where :math:`|A|^{2\\,T}` applies the transpose of the element-wise squared
+    absolute values of :math:`A` (:meth:`.LinearOperator.abs_sq_adjoint`).
+    The diagonal is therefore only available for operators that implement it
+    (e.g. :class:`.MatrixOperator`, :class:`.FiniteForwardDifference`); the
+    Hessian-vector product is available for all operators.
 
     where :math:`\\bar{y} = A x + s` (or :math:`\\bar{y} = A x` when
     :math:`s` is ``None``) and :math:`\\odot` denotes elementwise
@@ -1409,7 +2245,8 @@ class C2AffineObjective(C2Function, C1AffineObjective):
     >>>
     >>> fx = aff_obj(x)                           # scalar value, scaled by beta=0.5
     >>> grad = aff_obj.gradient(x)                          # shape (4,), scaled by beta=0.5
-    >>> hv   = aff_obj.hessian_diag_vec_prod(x, v)          # shape (4,), scaled by beta=0.5
+    >>> hv   = aff_obj.hessian_vec_prod(x, v)               # shape (4,), scaled by beta=0.5
+    >>> hd   = aff_obj.hessian_diag(x)                      # shape (4,), scaled by beta=0.5
 
     Pure linear forward model with virtual bins (zero rows in :math:`A`),
     handled by :class:`NegPoissonLogL` -- the default ("safe epsilon") mode
@@ -1426,7 +2263,7 @@ class C2AffineObjective(C2Function, C1AffineObjective):
     >>>
     >>> fx2   = aff_obj2(x)                                 # scalar function value, no nan
     >>> grad2 = aff_obj2.gradient(x)                        # shape (4,), no nan
-    >>> hv2   = aff_obj2.hessian_diag_vec_prod(x, v)        # shape (4,), no nan
+    >>> hv2   = aff_obj2.hessian_vec_prod(x, v)             # shape (4,), no nan
 
     A regularised objective combining a data fidelity term and a roughness
     penalty via :class:`SumC2Function`:
@@ -1449,18 +2286,35 @@ class C2AffineObjective(C2Function, C1AffineObjective):
     >>> obj_fun = data_fidelity + reg                     # SumC2Function
     >>> obj_val = obj_fun(x)                              # scalar function value
     >>> grad = obj_fun.gradient(x)                        # shape (4,)
-    >>> hv   = obj_fun.hessian_diag_vec_prod(x, v)        # shape (4,)
+    >>> hv   = obj_fun.hessian_vec_prod(x, v)             # shape (4,)
+    >>> hd   = obj_fun.hessian_diag(x)                    # shape (4,), >= 0
     """
 
     def __init__(self, loss: C2Function, op: LinearOperator, s: Array | None = None):
         self._loss: C2Function
         super().__init__(loss, op, s)
 
-    def _hessian_diag_vec_prod(self, x: Array, v: Array) -> Array:
+    def _pred(self, x: Array) -> Array:
         pred = self._op(x)
-        if self._s is not None:
-            pred = pred + self._s
-        return self._op.adjoint(self._loss.hessian_diag_vec_prod(pred, self._op(v)))
+        return pred if self._s is None else pred + self._s
+
+    def _hessian_vec_prod(self, x: Array, v: Array) -> Array:
+        return self._op.adjoint(
+            self._loss.hessian_vec_prod(self._pred(x), self._op(v))
+        )
+
+    def _hessian_diag(self, x: Array) -> Array:
+        return self._op.abs_sq_adjoint(self._loss.hessian_diag(self._pred(x)))
+
+    def _separable_majorizer_curvature(self, x: Array) -> Array:
+        # De Pierro: (a_i^T dz)^2 <= (sum_k |a_ik|) sum_j |a_ij| dz_j^2, so the
+        # separable curvature is |A|^T (c_g(Ax + s) * |A| 1)
+        xp = get_namespace(x)
+        if getattr(self, "_abs_row_sums", None) is None:
+            # |A| 1 without the operator scale (cached)
+            self._abs_row_sums = self._op._abs_apply(xp.ones_like(x))
+        c_g = self._loss.separable_majorizer_curvature(self._pred(x))
+        return self._op.abs_adjoint(c_g * (abs(self._op.scale) * self._abs_row_sums))
 
 
 class NonNegativeIndicator(FunctionWithProx):
@@ -1556,3 +2410,83 @@ class MixedL21Norm(FunctionWithConjProx):
         norm = xp.linalg.vector_norm(y, axis=0)  # shape: spatial_shape
         denom = xp.where(norm < 1, xp.ones_like(norm), norm)
         return y / xp.expand_dims(denom, axis=0)
+
+
+def diagonal_em_preconditioner(
+    x: Array,
+    adjoint_ones: Array,
+    curvature=None,
+    *,
+    rel_floor: float = 1e-3,
+    mask: Array | None = None,
+) -> Array:
+    """Diagonal "EM" preconditioner for emission reconstruction with a prior.
+
+    .. math::
+
+        D = \\frac{\\tilde x}{A^T 1 + c(\\tilde x)\\, \\tilde x},
+        \\qquad \\tilde x = \\max(x, \\delta\\, \\bar x),
+
+    where :math:`A^T 1` is the sensitivity image, :math:`c` the curvature of
+    the (scaled) prior, :math:`\\bar x` the mean of :math:`x` over the voxels
+    with data, and :math:`\\delta` = ``rel_floor``.  Without a prior
+    (``curvature=None``) this is the EM preconditioner
+    :math:`\\tilde x / A^T 1`.
+
+    **Floor.**  Without the floor, :math:`D_j \\propto x_j`: a voxel that a
+    projected gradient step :math:`x \\leftarrow [x - D \\nabla \\Phi]_+` sets
+    to 0 can never leave 0 again, even if the solution there is positive.
+    This happens for overshooting steps, e.g. in low-sensitivity regions
+    (axial ends of the scanner) at low counts.  The floor (default
+    :math:`10^{-3}` of the mean) keeps every voxel movable; it is in the
+    spirit of EM-type algorithms with positive contamination, whose iterates
+    stay positive.  ``rel_floor=0`` disables it.
+
+    **Curvature.**  For a stable step size of 1, :math:`c` should majorize
+    the prior: :meth:`.C2Function.separable_majorizer_curvature` (e.g. of
+    :class:`RelativeDifferencePrior` or a :class:`C2AffineObjective` of
+    :class:`LogCosh`).  :math:`2\\,\\operatorname{diag}(H)` is not a majorizer
+    and can be orders of magnitude too small at edges, see
+    :ref:`sphx_glr_auto_examples_03_algorithms_09_run_rdp_majorizer.py`.
+
+    Parameters
+    ----------
+    x : Array
+        Current (non-negative) image.
+    adjoint_ones : Array
+        Sensitivity image :math:`A^T 1`.
+    curvature : C2Function, callable or None, optional
+        Prior: a :class:`C2Function` (its
+        :meth:`~C2Function.separable_majorizer_curvature` is used) or a
+        callable returning the curvature for an image (e.g.
+        ``lambda x: 2 * prior.hessian_diag(x)``).  ``None``: no prior.
+    rel_floor : float, optional
+        :math:`\\delta \\geq 0` (default :math:`10^{-3}`).
+    mask : Array or None, optional
+        Boolean mask of the voxels to update (e.g. the field of view).
+        Default: voxels with :math:`A^T 1 > 0`.  :math:`D` is 0 outside.
+
+    Returns
+    -------
+    Array
+        :math:`D`, same shape as ``x``.
+    """
+    xp = get_namespace(x)
+    if rel_floor < 0:
+        raise ValueError("rel_floor must be >= 0")
+    if mask is None:
+        mask = adjoint_ones > 0
+    zero = xp.zeros_like(x)
+    if rel_floor > 0:
+        num = xp.sum(xp.where(mask, xp.ones_like(x), zero))
+        mean = xp.sum(xp.where(mask, x, zero)) / xp.maximum(num, xp.ones_like(num))
+        xf = xp.maximum(x, rel_floor * mean)
+    else:
+        xf = x
+    if curvature is None:
+        denom = adjoint_ones
+    else:
+        c_fun = curvature.separable_majorizer_curvature if isinstance(curvature, C2Function) else curvature
+        denom = adjoint_ones + c_fun(xf) * xf
+    ok = mask & (denom > 0)
+    return xp.where(ok, xf / xp.where(ok, denom, xp.ones_like(denom)), zero)

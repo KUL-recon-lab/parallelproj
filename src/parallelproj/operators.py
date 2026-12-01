@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from types import ModuleType
 import abc
+import itertools
 
 import numpy as np
 import array_api_compat
@@ -126,6 +127,116 @@ class LinearOperator(abc.ABC):
             return self._adjoint(y)
         else:
             return self._scale.conjugate() * self._adjoint(y)
+
+    @property
+    def nonnegative(self) -> bool:
+        """``True`` if all matrix elements are known to be :math:`\\geq 0`.
+
+        Then :math:`|A| = A`, and :meth:`abs_apply` / :meth:`abs_adjoint` fall
+        back to :meth:`apply` / :meth:`adjoint` (without the sign of the
+        scale).  ``False`` (default) means unknown.  The PET projectors and
+        :class:`GaussianFilterOperator` are non-negative, a
+        :class:`CompositeLinearOperator` is non-negative if all its operators
+        are.
+        """
+        return False
+
+    def _abs_apply(self, x: Array) -> Array:
+        """:math:`|A| x` without the scale (implemented by subclasses)."""
+        if self.nonnegative:
+            return self._apply(x)
+        raise NotImplementedError(f"{type(self).__name__} does not implement abs_apply")
+
+    def _abs_adjoint(self, y: Array) -> Array:
+        """:math:`|A|^T y` without the scale (implemented by subclasses)."""
+        if self.nonnegative:
+            return self._adjoint(y)
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement abs_adjoint"
+        )
+
+    def abs_apply(self, x: Array) -> Array:
+        """Apply the element-wise absolute operator, :math:`|\\alpha A|\\, x`.
+
+        :math:`|A|` is the matrix of the absolute values of the elements of
+        :math:`A`.  Together with :meth:`abs_adjoint` this is used for
+        separable quadratic majorizers of composite functions (see
+        :meth:`.C2Function.separable_majorizer_curvature`).
+
+        Implemented for non-negative operators (:attr:`nonnegative`, e.g. the
+        PET projectors, where :math:`|A| = A`), :class:`MatrixOperator`,
+        :class:`ElementwiseMultiplicationOperator`,
+        :class:`FiniteForwardDifference`, :class:`VstackOperator` and
+        :class:`AdjointLinearOperator` of such operators; other operators
+        raise :exc:`NotImplementedError`.
+
+        Parameters
+        ----------
+        x : Array
+            Array of shape :attr:`in_shape`.
+
+        Returns
+        -------
+        Array
+            Array of shape :attr:`out_shape`.
+        """
+        y = self._abs_apply(x)
+        s = abs(self.scale)
+        return y if s == 1.0 else s * y
+
+    def abs_adjoint(self, y: Array) -> Array:
+        """Apply the transpose of the element-wise absolute operator,
+        :math:`|\\alpha A|^T y` (see :meth:`abs_apply`).
+
+        Parameters
+        ----------
+        y : Array
+            Array of shape :attr:`out_shape`.
+
+        Returns
+        -------
+        Array
+            Array of shape :attr:`in_shape`.
+        """
+        x = self._abs_adjoint(y)
+        s = abs(self.scale)
+        return x if s == 1.0 else s * x
+
+    def _abs_sq_adjoint(self, y: Array) -> Array:
+        """:math:`(|A|^2)^T y` without the scale (implemented by subclasses)."""
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement abs_sq_adjoint"
+        )
+
+    def abs_sq_adjoint(self, y: Array) -> Array:
+        """Adjoint of the element-wise squared absolute operator.
+
+        Computes :math:`x_j = \\sum_i |\\alpha a_{ij}|^2 \\, y_i`, i.e. the
+        transpose of the matrix :math:`|\\alpha A|^2` (element-wise squared
+        absolute values of the scaled operator) applied to :math:`y`.  This
+        is needed for exact Hessian diagonals of composite functions,
+        :math:`\\operatorname{diag}(A^H \\operatorname{diag}(h) A) =
+        (|A|^2)^T h` (see :meth:`.C2Function.hessian_diag`).
+
+        Only implemented where it is cheap (e.g. :class:`MatrixOperator`,
+        :class:`ElementwiseMultiplicationOperator`,
+        :class:`FiniteForwardDifference`, :class:`VstackOperator` of such
+        operators); other operators (e.g. the PET projectors) raise
+        :exc:`NotImplementedError`.
+
+        Parameters
+        ----------
+        y : Array
+            Array of shape :attr:`out_shape`.
+
+        Returns
+        -------
+        Array
+            Array of shape :attr:`in_shape`.
+        """
+        x = self._abs_sq_adjoint(y)
+        s = abs(self.scale) ** 2
+        return x if s == 1.0 else s * x
 
     def _resolve_namespace_device(
         self, xp: ModuleType | None, dev: str | None
@@ -350,6 +461,17 @@ class AdjointLinearOperator(LinearOperator):
     def _adjoint(self, y: Array) -> Array:
         return self._operator._apply(y)
 
+    @property
+    def nonnegative(self) -> bool:
+        """Same as the wrapped operator."""
+        return self._operator.nonnegative
+
+    def _abs_apply(self, x: Array) -> Array:
+        return self._operator._abs_adjoint(x)
+
+    def _abs_adjoint(self, y: Array) -> Array:
+        return self._operator._abs_apply(y)
+
     def apply(self, x: Array) -> Array:
         """(scaled) forward step :math:`y = \\overline{\\alpha} A^H x`.
 
@@ -437,6 +559,15 @@ class MatrixOperator(LinearOperator):
         else:
             return self.xp.matmul(self._A.T, y)
 
+    def _abs_apply(self, x: Array) -> Array:
+        return self.xp.matmul(self.xp.abs(self._A), x)
+
+    def _abs_adjoint(self, y: Array) -> Array:
+        return self.xp.matmul(self.xp.abs(self._A).T, y)
+
+    def _abs_sq_adjoint(self, y: Array) -> Array:
+        return self.xp.matmul((self.xp.abs(self._A) ** 2).T, y)
+
 
 class CompositeLinearOperator(LinearOperator):
     """Composite Linear Operator defined by a sequence of Linear Operators
@@ -494,6 +625,15 @@ class CompositeLinearOperator(LinearOperator):
         """get the i-th operator :math:`A_i`"""
         return self._operators[i]
 
+    @property
+    def nonnegative(self) -> bool:
+        """``True`` if all operators are non-negative and have a non-negative
+        real scale (then :math:`|A| = A`)."""
+        return all(
+            op.nonnegative and not isinstance(op.scale, complex) and op.scale >= 0
+            for op in self._operators
+        )
+
 
 class ElementwiseMultiplicationOperator(LinearOperator):
     """Element-wise multiplication operator (multiplication with a diagonal matrix)"""
@@ -537,6 +677,15 @@ class ElementwiseMultiplicationOperator(LinearOperator):
             return self.xp.conj(self._values) * y
         else:
             return self._values * y
+
+    def _abs_apply(self, x: Array) -> Array:
+        return self.xp.abs(self._values) * x
+
+    def _abs_adjoint(self, y: Array) -> Array:
+        return self.xp.abs(self._values) * y
+
+    def _abs_sq_adjoint(self, y: Array) -> Array:
+        return self.xp.abs(self._values) ** 2 * y
 
     @property
     def iscomplex(self) -> bool:
@@ -613,6 +762,11 @@ class GaussianFilterOperator(LinearOperator):
     def out_shape(self) -> tuple[int, ...]:
         """Shape of the output (and input) array (operator is square)."""
         return self._in_shape
+
+    @property
+    def nonnegative(self) -> bool:
+        """The Gaussian kernel is non-negative (:math:`|A| = A`)."""
+        return True
 
     def _apply(self, x: Array) -> Array:
         xp = array_api_compat.get_namespace(x)
@@ -718,6 +872,35 @@ class VstackOperator(LinearOperator):
 
         for i, op in enumerate(self._operators):
             x += op.adjoint(xp.reshape(y[self._slices[i]], self._out_shapes[i]))
+
+        return x
+
+    def _abs_apply(self, x: Array) -> Array:
+        xp = array_api_compat.get_namespace(x)
+        y = xp.zeros(self._out_shape, dtype=x.dtype, device=device(x))
+
+        for i, op in enumerate(self._operators):
+            y[self._slices[i]] = xp.reshape(op.abs_apply(x), (-1,))
+
+        return y
+
+    def _abs_adjoint(self, y: Array) -> Array:
+        xp = array_api_compat.get_namespace(y)
+        x = xp.zeros(self._in_shape, dtype=y.dtype, device=device(y))
+
+        for i, op in enumerate(self._operators):
+            x += op.abs_adjoint(xp.reshape(y[self._slices[i]], self._out_shapes[i]))
+
+        return x
+
+    def _abs_sq_adjoint(self, y: Array) -> Array:
+        xp = array_api_compat.get_namespace(y)
+        x = xp.zeros(self._in_shape, dtype=y.dtype, device=device(y))
+
+        for i, op in enumerate(self._operators):
+            x += op.abs_sq_adjoint(
+                xp.reshape(y[self._slices[i]], self._out_shapes[i])
+            )
 
         return x
 
@@ -973,6 +1156,291 @@ class FiniteForwardDifference(LinearOperator):
             raise ValueError("only up to 4 dimensions supported")
 
         return res
+
+    def _abs_apply(self, x: Array) -> Array:
+        # |G| x: the sums x[i + 1] + x[i] instead of the differences
+        xp = array_api_compat.get_namespace(x)
+        g = xp.zeros(self.out_shape, dtype=x.dtype, device=device(x))
+        full = (slice(None),) * self.ndim
+        for a in range(self.ndim):
+            head = full[:a] + (slice(None, -1),) + full[a + 1 :]
+            tail = full[:a] + (slice(1, None),) + full[a + 1 :]
+            g[(a,) + head] = x[tail] + x[head]
+        return g
+
+    def _abs_sq_adjoint(self, y: Array) -> Array:
+        # the elements of G are 0 and +-1, so |G|^2 = |G|
+        return self._abs_adjoint(y)
+
+    def _abs_adjoint(self, y: Array) -> Array:
+        # every row of the forward difference matrix along axis a is
+        # (... -1 ... +1 ...) (or zero for the last element along a), so
+        # |G|^2 = |G| and |G|^T y adds the difference value of every
+        # difference that involves a voxel (as the "-1" and the "+1" voxel)
+        xp = array_api_compat.get_namespace(y)
+        res = xp.zeros(self.in_shape, dtype=y.dtype, device=device(y))
+        full = (slice(None),) * self.ndim
+        for a in range(self.ndim):
+            head = full[:a] + (slice(None, -1),) + full[a + 1 :]
+            tail = full[:a] + (slice(1, None),) + full[a + 1 :]
+            ya = y[a, ...]
+            # voxel i is the "-1" voxel of difference i (i < n - 1) ...
+            res[head] += ya[head]
+            # ... and the "+1" voxel of difference i - 1 (i >= 1)
+            res[tail] += ya[head]
+        return res
+
+
+class NeighbourDifference(LinearOperator):
+    """Differences of every voxel with a configurable set of neighbours.
+
+    Maps an image of shape ``in_shape`` to an array of shape
+    ``(n_offsets, *in_shape)`` with
+
+    .. math::
+
+        (Dx)_{k, j} = x_{j + o_k} - x_j
+
+    for the integer offsets :math:`o_k`, and 0 where :math:`j + o_k` is
+    outside the image.  Only a **half neighbourhood** is used -- of the two
+    offsets :math:`\\pm o` only the one whose first non-zero component is
+    positive -- so that every unordered pair of neighbouring voxels appears
+    exactly once (as in STIR's :math:`\\tfrac12 \\sum_j \\sum_{k \\in N_j}`).
+    ``NeighbourDifference(shape, "axis")`` gives the same values as
+    :class:`FiniteForwardDifference`.
+
+    It is the neighbourhood structure of the priors:
+    :class:`~parallelproj.functions.RelativeDifferencePrior` (``diff_op=``) and
+    priors of differences ``C2AffineObjective(LogCosh(...), D)`` or
+    ``C2AffineObjective(HalfSquaredL2Deviation(...), D)``.
+
+    **Distance weighting.**  With ``distance_weighting="inverse"`` (or
+    ``"inverse_squared"``), every offset gets the weight
+    :math:`w_k = d_0 / d_k` (or :math:`(d_0 / d_k)^2`) with the neighbour
+    distance :math:`d_k = \\| o_k \\odot \\text{voxel\\_size} \\|` and
+    :math:`d_0` the smallest voxel size, so that non-isotropic voxels are
+    accounted for.  The weights are **not** part of the operator (that would
+    change the argument of non-quadratic potentials); they are available as
+    :attr:`offset_weights` and :meth:`pair_weights`.
+    :class:`~parallelproj.functions.RelativeDifferencePrior` uses them
+    automatically; for log-cosh and quadratic priors pass
+    ``weights=D.pair_weights(x)`` to the potential.
+
+    Parameters
+    ----------
+    in_shape : tuple[int, ...]
+        Image shape (1 to 4 dimensions).
+    neighbourhood : str or sequence of tuples, optional
+        ``"full"`` (default): all :math:`3^d - 1` neighbours (13 pair offsets
+        in 3D, 4 in 2D); ``"axis"``: the nearest neighbours along the axes;
+        ``"radius"``: all offsets with
+        :math:`\\| o \\odot \\text{voxel\\_size} \\| \\leq` ``radius``; or an
+        explicit sequence of integer offsets (each pair once: of :math:`o` and
+        :math:`-o` only one is kept).
+    voxel_size : sequence of float or None, optional
+        Voxel size per axis (for the distances), default 1.
+    distance_weighting : {None, "inverse", "inverse_squared"}, optional
+        Weights of the offsets (default ``None``: all 1).
+    radius : float or None, optional
+        Radius (in the units of ``voxel_size``) for ``neighbourhood="radius"``.
+    axes : sequence of int or None, optional
+        Restrict the neighbourhood to offsets along these axes (e.g. ``(1,
+        2)`` for in-plane neighbours of a 3D image).  Default: all axes.
+
+    Examples
+    --------
+    >>> from parallelproj.operators import NeighbourDifference
+    >>> D = NeighbourDifference((4, 5, 6), "full", voxel_size=(2.0, 2.0, 3.0),
+    ...                         distance_weighting="inverse")
+    >>> D.out_shape
+    (13, 4, 5, 6)
+    >>> D.offsets[:5]
+    ((1, 0, 0), (0, 1, 0), (1, 1, 0), (1, -1, 0), (0, 0, 1))
+    >>> [round(w, 4) for w in D.offset_weights[:5]]
+    [1.0, 1.0, 0.7071, 0.7071, 0.6667]
+    """
+
+    def __init__(
+        self,
+        in_shape: tuple[int, ...],
+        neighbourhood: str | Sequence[Sequence[int]] = "full",
+        *,
+        voxel_size: Sequence[float] | None = None,
+        distance_weighting: str | None = None,
+        radius: float | None = None,
+        axes: Sequence[int] | None = None,
+    ) -> None:
+        in_shape = tuple(int(n) for n in in_shape)
+        ndim = len(in_shape)
+        if not 1 <= ndim <= 4:
+            raise ValueError("only 1 to 4 dimensions supported")
+        vs = np.ones(ndim) if voxel_size is None else np.asarray(voxel_size, dtype=float)
+        if vs.shape != (ndim,) or np.any(vs <= 0):
+            raise ValueError("voxel_size must have one positive value per axis")
+        axes = tuple(range(ndim)) if axes is None else tuple(int(a) % ndim for a in axes)
+
+        if isinstance(neighbourhood, str):
+            if neighbourhood == "axis":
+                cand = [tuple(int(a == d) for d in range(ndim)) for a in axes]
+            elif neighbourhood == "full":
+                cand = list(itertools.product((-1, 0, 1), repeat=ndim))
+            elif neighbourhood == "radius":
+                if radius is None or radius <= 0:
+                    raise ValueError("neighbourhood='radius' needs radius > 0")
+                reach = [int(np.floor(radius / v)) for v in vs]
+                cand = [
+                    o
+                    for o in itertools.product(*(range(-r, r + 1) for r in reach))
+                    if np.linalg.norm(np.asarray(o) * vs) <= radius * (1 + 1e-12)
+                ]
+            else:
+                raise ValueError(f"unknown neighbourhood {neighbourhood!r}")
+        else:
+            cand = [tuple(int(v) for v in o) for o in neighbourhood]
+            if any(len(o) != ndim for o in cand):
+                raise ValueError(f"offsets must have {ndim} components")
+
+        offsets: list[tuple[int, ...]] = []
+        for o in cand:
+            if not any(o):
+                continue
+            if any(o[d] != 0 for d in range(ndim) if d not in axes):
+                continue
+            first = next(v for v in o if v != 0)
+            o = o if first > 0 else tuple(-v for v in o)
+            if o not in offsets:
+                offsets.append(o)
+        if not offsets:
+            raise ValueError("the neighbourhood contains no offsets")
+        # deterministic order: by distance, then leading axes first (so that
+        # "axis" has the channel order of FiniteForwardDifference)
+        offsets.sort(key=lambda o: (round(float(np.linalg.norm(np.asarray(o) * vs)), 12), tuple(-v for v in o)))
+
+        dist = tuple(float(np.linalg.norm(np.asarray(o) * vs)) for o in offsets)
+        d0 = float(vs.min())
+        if distance_weighting is None:
+            w = tuple(1.0 for _ in offsets)
+        elif distance_weighting == "inverse":
+            w = tuple(d0 / d for d in dist)
+        elif distance_weighting == "inverse_squared":
+            w = tuple((d0 / d) ** 2 for d in dist)
+        else:
+            raise ValueError(f"unknown distance_weighting {distance_weighting!r}")
+
+        self._in_shape = in_shape
+        self._ndim = ndim
+        self._offsets = tuple(offsets)
+        self._distances = dist
+        self._offset_weights = w
+        self._voxel_size = tuple(float(v) for v in vs)
+        self._distance_weighting = distance_weighting
+        # aligned slices: x[nb] are the neighbours of the voxels x[ce]
+        self._slices = []
+        for o in self._offsets:
+            ce, nb = [], []
+            for n, v in zip(in_shape, o):
+                if v >= 0:
+                    ce.append(slice(0, n - v))
+                    nb.append(slice(v, n))
+                else:
+                    ce.append(slice(-v, n))
+                    nb.append(slice(0, n + v))
+            self._slices.append((tuple(ce), tuple(nb)))
+        super().__init__()
+
+    @property
+    def in_shape(self) -> tuple[int, ...]:
+        """shape of the input array"""
+        return self._in_shape
+
+    @property
+    def out_shape(self) -> tuple[int, ...]:
+        """shape of the output array ``(n_offsets, *in_shape)``"""
+        return (len(self._offsets),) + self._in_shape
+
+    @property
+    def ndim(self) -> int:
+        """number of dimensions of the input array"""
+        return self._ndim
+
+    @property
+    def offsets(self) -> tuple[tuple[int, ...], ...]:
+        """integer offsets :math:`o_k` (one per output channel)"""
+        return self._offsets
+
+    @property
+    def distances(self) -> tuple[float, ...]:
+        """neighbour distances :math:`\\| o_k \\odot \\text{voxel\\_size} \\|`"""
+        return self._distances
+
+    @property
+    def offset_weights(self) -> tuple[float, ...]:
+        """distance weights :math:`w_k` of the offsets (all 1 without distance weighting)"""
+        return self._offset_weights
+
+    @property
+    def voxel_size(self) -> tuple[float, ...]:
+        """voxel size used for the distances"""
+        return self._voxel_size
+
+    def pair_slices(self) -> list[tuple[tuple[slice, ...], tuple[slice, ...]]]:
+        """Aligned slices ``(center, neighbour)`` of every offset.
+
+        For offset :math:`k`, ``x[neighbour]`` are the neighbours
+        :math:`x_{j + o_k}` of the voxels ``x[center]`` (the pairs inside the
+        image); :math:`(Dx)_k` is ``x[neighbour] - x[center]`` there and 0
+        elsewhere.  Used to loop over the offsets without materialising
+        :math:`Dx`.
+        """
+        return list(self._slices)
+
+    def pair_weights(self, x: Array) -> Array:
+        """:attr:`offset_weights` broadcast to :attr:`out_shape`.
+
+        Same namespace, device and dtype as ``x`` (an array of the input or
+        output shape); entries of pairs outside the image are 0.
+        """
+        xp = array_api_compat.get_namespace(x)
+        w = xp.zeros(self.out_shape, dtype=x.dtype, device=device(x))
+        for k, (ce, _) in enumerate(self._slices):
+            w[(k,) + ce] = self._offset_weights[k]
+        return w
+
+    def _apply(self, x: Array) -> Array:
+        xp = array_api_compat.get_namespace(x)
+        g = xp.zeros(self.out_shape, dtype=x.dtype, device=device(x))
+        for k, (ce, nb) in enumerate(self._slices):
+            g[(k,) + ce] = x[nb] - x[ce]
+        return g
+
+    def _adjoint(self, y: Array) -> Array:
+        xp = array_api_compat.get_namespace(y)
+        res = xp.zeros(self.in_shape, dtype=y.dtype, device=device(y))
+        for k, (ce, nb) in enumerate(self._slices):
+            yk = y[(k,) + ce]
+            res[nb] += yk
+            res[ce] -= yk
+        return res
+
+    def _abs_apply(self, x: Array) -> Array:
+        xp = array_api_compat.get_namespace(x)
+        g = xp.zeros(self.out_shape, dtype=x.dtype, device=device(x))
+        for k, (ce, nb) in enumerate(self._slices):
+            g[(k,) + ce] = x[nb] + x[ce]
+        return g
+
+    def _abs_adjoint(self, y: Array) -> Array:
+        xp = array_api_compat.get_namespace(y)
+        res = xp.zeros(self.in_shape, dtype=y.dtype, device=device(y))
+        for k, (ce, nb) in enumerate(self._slices):
+            yk = y[(k,) + ce]
+            res[nb] += yk
+            res[ce] += yk
+        return res
+
+    def _abs_sq_adjoint(self, y: Array) -> Array:
+        # the elements are 0 and +-1, so |D|^2 = |D|
+        return self._abs_adjoint(y)
 
 
 class GradientFieldProjectionOperator(LinearOperator):

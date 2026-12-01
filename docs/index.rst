@@ -109,6 +109,13 @@ array libraries (e.g. numpy, cupy, pytorch) and devices (CPU and CUDA GPUs).
     Changelog <changelog>
 
 .. toctree::
+    :maxdepth: 2
+    :hidden:
+    :caption: Theory
+
+    Theory <theory/index>
+
+.. toctree::
     :maxdepth: 1
     :hidden:
     :caption: Examples
