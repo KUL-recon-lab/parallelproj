@@ -75,7 +75,7 @@ from parallelproj._examples_utils import (
     show_vol_cuts,
     suggest_array_backend_and_device,
 )
-from parallelproj.functions import C2AffineObjective, LogCosh
+from parallelproj.functions import LogCoshPotential, PairwisePrior
 
 # to choose explicitly, e.g. suggest_array_backend_and_device("numpy", "cpu")
 xp, dev = suggest_array_backend_and_device()
@@ -316,8 +316,8 @@ ones_img = xp.ones(img_shape, dtype=xp.float32, device=dev)
 # subset attenuation sensitivity
 Pnt1_k = [proj_nt_k[k](ones_img) for k in range(num_subsets)]
 
-# finite-difference operator G of the edge-preserving prior (NOT the PSF B)
-G = parallelproj.operators.FiniteForwardDifference(img_shape)
+# neighbour pairs G of the edge-preserving priors (NOT the PSF B)
+G = parallelproj.operators.NeighbourDifference(img_shape, "axis")
 
 
 def emission_neg_logL(lam: Array, mu: Array) -> float:
@@ -424,7 +424,9 @@ water_roi = xp.asarray(water_roi_np, device=dev) & support
 # :meth:`.C2Function.separable_majorizer_curvature`), which combines with
 # the data (sensitivity) curvature.  It adapts to the image and, unlike the
 # maximal Hessian diagonal :math:`\operatorname{diag}(G^TG)/\delta`, it is a
-# majorizer of the prior.  ``reg_lam`` and ``reg_mu`` include the weights
+# majorizer of the prior.  ``reg_lam`` and ``reg_mu`` are
+# :class:`.PairwisePrior` objects with the :class:`.LogCoshPotential` on the
+# nearest-neighbour pairs along the axes and include the weights
 # :math:`\beta`; the helper functions return the curvature per subset
 # (divided by :math:`m`).
 
@@ -437,8 +439,8 @@ for k in range(num_subsets):
     lam_warm = _safe(lam_warm * update, sens, fov_mask)
 
 delta_lam = 0.3 * float(xp.mean(lam_warm[lam_warm > 0]))
-reg_lam = C2AffineObjective(LogCosh(delta=delta_lam, beta=beta_lam), G)
-reg_mu = C2AffineObjective(LogCosh(delta=delta_mu, beta=beta_mu), G)
+reg_lam = PairwisePrior(LogCoshPotential(delta_lam), neighbourhood=G, beta=beta_lam)
+reg_mu = PairwisePrior(LogCoshPotential(delta_mu), neighbourhood=G, beta=beta_mu)
 
 
 def prior_curv_lam(lam: Array) -> Array:

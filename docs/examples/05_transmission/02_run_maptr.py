@@ -15,8 +15,9 @@ separable majorizer of the prior to the MLTR curvature of the data.
 
 **You will learn**
 
-- how to add a log-cosh prior (:class:`.FiniteForwardDifference` and
-  :class:`.LogCosh`) to the transmission Poisson log-likelihood,
+- how to add a log-cosh prior (:class:`.PairwisePrior` with a
+  :class:`.LogCoshPotential` on the pairs of a :class:`.NeighbourDifference`)
+  to the transmission Poisson log-likelihood,
 - how to build a "harmonic-mean" preconditioner from the MLTR curvature and
   the separable majorizer curvature of the prior
   (:meth:`.C2Function.separable_majorizer_curvature`),
@@ -68,7 +69,7 @@ from parallelproj._examples_utils import (
     poisson_transmission_terms,
     suggest_array_backend_and_device,
 )
-from parallelproj.functions import C2AffineObjective, LogCosh
+from parallelproj.functions import LogCoshPotential, PairwisePrior
 
 # to choose explicitly, e.g. suggest_array_backend_and_device("numpy", "cpu")
 xp, dev = suggest_array_backend_and_device()
@@ -201,12 +202,14 @@ y = xp.asarray(
 #
 # The log-cosh penalty is quadratic for differences :math:`\ll \delta`
 # (smooths noise) and linear for differences :math:`\gg \delta` (preserves
-# edges).  ``reg(mu)`` and ``reg.gradient(mu)`` give :math:`\beta R` and
-# :math:`\beta \nabla R`.  The negative log-likelihood is accumulated in
-# float64.
+# edges).  The prior is a :class:`.PairwisePrior` with the
+# :class:`.LogCoshPotential` on the pairs of nearest neighbours along the axes
+# (:class:`.NeighbourDifference`, ``"axis"``); ``reg(mu)`` and
+# ``reg.gradient(mu)`` give :math:`\beta R` and :math:`\beta \nabla R`.  The
+# negative log-likelihood is accumulated in float64.
 
-G = parallelproj.operators.FiniteForwardDifference(proj.in_shape)
-reg = C2AffineObjective(LogCosh(delta=delta, beta=beta), G)
+G = parallelproj.operators.NeighbourDifference(proj.in_shape, "axis")
+reg = PairwisePrior(LogCoshPotential(delta), neighbourhood=G, beta=beta)
 
 
 def neg_logL(mu: Array) -> float:
