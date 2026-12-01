@@ -149,3 +149,67 @@ def test_write_shipped_tables_roundtrip(tmp_path) -> None:
         T, m = _rdp_lut.compute_table(e["gamma"], 5)
         assert np.array_equal(np.asarray(e["table"]), T) and e["margin"] == m
     _rdp_lut._shipped_tables.cache_clear()
+
+
+class _FakeResources:
+    """stand-in for importlib.resources: package files live in ``root``"""
+
+    def __init__(self, root):
+        self.root = root
+
+    def files(self, package):
+        return self.root
+
+
+def test_missing_or_corrupt_shipped_file_is_ignored(fresh_lookup, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(_rdp_lut, "resources", _FakeResources(tmp_path))
+    # missing file
+    _rdp_lut._shipped_tables.cache_clear()
+    assert _rdp_lut._shipped_tables() == {}
+    # not valid JSON
+    (tmp_path / _rdp_lut._SHIPPED_FILE).write_text("{ not json")
+    _rdp_lut._shipped_tables.cache_clear()
+    assert _rdp_lut._shipped_tables() == {}
+
+
+def test_shipped_table_with_wrong_shape_is_skipped(fresh_lookup, tmp_path, monkeypatch) -> None:
+    n = _rdp_lut.DEFAULT_NODES
+    data = {
+        **_rdp_lut._metadata(n),
+        "tables": [
+            {"gamma": 1.0, "margin": 0.015, "table": [[4.0, 4.0], [4.0, 4.0]]},
+            {"gamma": 2.0, "margin": 0.015, "table": np.full((n, n), 4.0).tolist()},
+        ],
+    }
+    (tmp_path / _rdp_lut._SHIPPED_FILE).write_text(json.dumps(data))
+    monkeypatch.setattr(_rdp_lut, "resources", _FakeResources(tmp_path))
+    _rdp_lut._shipped_tables.cache_clear()
+    assert list(_rdp_lut._shipped_tables()) == [2.0]
+
+
+def test_invalid_arguments() -> None:
+    for fn in (_rdp_lut.compute_table, _rdp_lut.build_table):
+        with pytest.raises(ValueError, match="gamma"):
+            fn(-1.0)
+        with pytest.raises(ValueError, match="nodes"):
+            fn(1.0, nodes=1)
+
+
+def test_broken_disk_cache_file_is_recomputed(fresh_lookup) -> None:
+    T1, m1 = _rdp_lut.build_table(3.0, nodes=5)
+    (cache_file,) = fresh_lookup.glob("rdp_lut_*.npz")
+    cache_file.write_bytes(b"not an npz file")
+    _rdp_lut._memory_cache.clear()
+    T2, m2 = _rdp_lut.build_table(3.0, nodes=5)
+    assert np.array_equal(T1, T2) and m1 == m2
+    with np.load(cache_file) as z:  # and the cache file is valid again
+        assert np.array_equal(z["table"], T1)
+
+
+def test_unwritable_disk_cache(tmp_path, monkeypatch) -> None:
+    blocker = tmp_path / "a_file"
+    blocker.write_text("")
+    monkeypatch.setenv("PARALLELPROJ_CACHE_DIR", str(blocker / "cache"))
+    monkeypatch.setattr(_rdp_lut, "_memory_cache", {})
+    T, m = _rdp_lut.build_table(3.0, nodes=5)  # cannot write, still returns the table
+    assert T.shape == (5, 5) and m >= _rdp_lut.MIN_MARGIN
