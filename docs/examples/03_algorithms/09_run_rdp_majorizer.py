@@ -396,8 +396,9 @@ fig.show()
 #
 # .. seealso::
 #
-#    **Next:** :ref:`sphx_glr_auto_examples_04_listmode_algorithms_00_run_listmode_mlem_osem_svrg.py`
-#    -- the same algorithms with listmode data.
+#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_10_run_rdp_svrg_cosem.py`
+#    -- subset methods that converge (SVRG, COSEM / MISO, sEM-VR) with the
+#    RDP and a 2D PET projector.
 #
 # References
 # ----------
