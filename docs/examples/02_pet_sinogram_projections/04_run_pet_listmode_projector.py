@@ -192,7 +192,7 @@ res_model = parallelproj.operators.GaussianFilterOperator(
     lm_proj.in_shape, sigma=[4.5 / (2.3548 * float(vs)) for vs in lm_proj.voxel_size]
 )
 
-att_list = xp.asarray([0.3, 0.4, 0.2, 0.6], device=dev)
+att_list = xp.asarray([0.3, 0.4, 0.2, 0.6], dtype=xp.float32, device=dev)
 att_op = parallelproj.operators.ElementwiseMultiplicationOperator(att_list)
 
 lm_proj_with_res_model_and_att = parallelproj.operators.CompositeLinearOperator(
