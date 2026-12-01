@@ -90,8 +90,8 @@ xp, dev = suggest_array_backend_and_device()
 # the background activity 1) and the weight ``beta``.
 
 num_subsets = 12
-num_epochs = iterations_for_device(dev, cpu=8, gpu=30, what="epochs")
-num_epochs_ref = 3 * num_epochs  # longer run for the reference optimum
+num_epochs = iterations_for_device(dev, cpu=5, gpu=30, what="epochs")
+num_epochs_ref = 2 * num_epochs  # longer run for the reference optimum
 
 gamma = 4.0
 eps = 1e-3
@@ -358,7 +358,7 @@ def saga_em(x: Array, epochs: int):
 # ------------------
 #
 # All three start from the warm-start image.  The reference optimum
-# :math:`\Phi^*` comes from a three times longer SVRG run.
+# :math:`\Phi^*` comes from a twice as long SVRG run.
 
 results = {
     "OS-MAP-EM": os_map_em(x_init),

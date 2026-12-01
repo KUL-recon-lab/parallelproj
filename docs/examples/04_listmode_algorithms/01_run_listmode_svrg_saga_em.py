@@ -86,8 +86,8 @@ xp, dev = suggest_array_backend_and_device()
 # ``beta`` gives the same relative smoothing at a lower count level.
 
 num_subsets = 12
-num_epochs = iterations_for_device(dev, cpu=6, gpu=30, what="epochs")
-num_epochs_ref = 3 * num_epochs  # longer run for the reference optimum
+num_epochs = iterations_for_device(dev, cpu=4, gpu=30, what="epochs")
+num_epochs_ref = 2 * num_epochs  # longer run for the reference optimum
 
 count_factor = 0.15
 
@@ -320,7 +320,7 @@ def saga_em(x: Array, epochs: int):
 # ----------------------------------
 #
 # All start from the warm-start image; the reference optimum :math:`\Phi^*`
-# comes from a three times longer SVRG run.  A data pass is now one forward
+# comes from a twice as long SVRG run.  A data pass is now one forward
 # and one back projection of all events.
 
 results = {

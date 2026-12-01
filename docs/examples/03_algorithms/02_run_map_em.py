@@ -72,7 +72,7 @@ from parallelproj.operators import NeighbourDifference
 # to choose explicitly, e.g. suggest_array_backend_and_device("numpy", "cpu")
 xp, dev = suggest_array_backend_and_device()
 
-num_iter = iterations_for_device(dev, cpu=40, gpu=200, what="MAP-EM iterations")
+num_iter = iterations_for_device(dev, cpu=15, gpu=200, what="MAP-EM iterations")
 
 # %%
 # 1. Scanner, forward model and data

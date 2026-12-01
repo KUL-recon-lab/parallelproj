@@ -83,7 +83,7 @@ num_subsets = 24
 num_subsets_small = 6
 
 # fewer data passes on the CPU
-num_passes = iterations_for_device(dev, cpu=5, gpu=50, what="data passes")
+num_passes = iterations_for_device(dev, cpu=4, gpu=50, what="data passes")
 num_iter_mlem_ref = num_passes * num_subsets
 
 # the MLEM reference (1200 iterations) only runs with the full number of

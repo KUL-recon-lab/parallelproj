@@ -60,6 +60,29 @@ _example_filename_pattern = (
     r".*\.py$" if _build_all_examples else r"[\\/]\d{2,3}_run_.*\.py$"
 )
 
+
+def _prebuild_rdp_tables() -> None:
+    """Build the RDP majorizer tables used by the examples once, in parallel.
+
+    Every table takes ~20 s to build and is then cached on disk.  Without
+    this, the examples (which run in parallel processes) would each build
+    the same tables (gamma = 4 in four examples).  Failures are ignored: the
+    examples then build the tables themselves.
+    """
+    from concurrent.futures import ProcessPoolExecutor
+
+    try:
+        from parallelproj._rdp_lut import build_table
+
+        with ProcessPoolExecutor() as ex:
+            list(ex.map(build_table, (0.0, 2.0, 4.0, 20.0)))
+    except Exception as e:  # noqa: BLE001
+        print(f"prebuilding the RDP tables failed: {e}")
+
+
+if not _build_no_examples:
+    _prebuild_rdp_tables()
+
 sphinx_gallery_conf = {
     "examples_dirs": ["examples"],
     "gallery_dirs": ["auto_examples"],
