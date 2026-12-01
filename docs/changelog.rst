@@ -63,6 +63,13 @@ New features
     RDP and a 2D projector with angular subsets;
   - the examples-only ``parallelproj._examples_utils.RDP`` is deprecated.
 
+- **New "Theory" section in the documentation**: the reconstruction problem
+  (Poisson log-likelihood and smooth priors), majorize-minimize (MLEM,
+  MAP-EM), the curvature of the prior (Hessian diagonal versus separable
+  majorizer), diagonal preconditioners (floor, mask) and convergent subset
+  algorithms (SVRG, SAGA-EM, sEM-VR) with their costs, plus a one-page
+  checklist.
+
 Changes
 ~~~~~~~
 
