@@ -377,29 +377,32 @@ def saga_em(x: Array, epochs: int):
 # All start from the warm-start image; the reference optimum :math:`\Phi^*`
 # comes from a twice as long SVRG run.  A data pass is one forward and one
 # back projection of all events (listmode) or of all sinogram bins
-# (sinogram SVRG, dashed).  The objective of all runs is the same function
+# (sinogram SVRG, dashed with crosses).  The objective of all runs is the same function
 # of the image.
 
 results = {
-    "OS-MAP-EM": os_map_em(x_init),
-    "SVRG": svrg(x_init, num_epochs),
-    "SAGA-EM": saga_em(x_init, num_epochs),
+    "OS-MAP-EM (LM)": os_map_em(x_init),
+    "SVRG (LM)": svrg(x_init, num_epochs),
+    "SAGA-EM (LM)": saga_em(x_init, num_epochs),
     "SVRG (sinogram)": svrg(x_init, num_epochs, ratio_backprojection_sino),
 }
 x_ref, _, obj_ref = svrg(x_init, num_epochs_ref)
 f_star = min(min(obj_ref), *(min(r[2]) for r in results.values()))
 
 colors = {
-    "OS-MAP-EM": EXAMPLE_COLORS[3],
-    "SVRG": EXAMPLE_COLORS[0],
-    "SAGA-EM": EXAMPLE_COLORS[7],
+    "OS-MAP-EM (LM)": EXAMPLE_COLORS[3],
+    "SVRG (LM)": EXAMPLE_COLORS[0],
+    "SAGA-EM (LM)": EXAMPLE_COLORS[7],
     "SVRG (sinogram)": EXAMPLE_COLORS[0],
 }
 fig, ax = plt.subplots(figsize=(7, 4.5), layout="constrained")
 for name, (_, passes, obj) in results.items():
     gap = np.maximum((np.asarray(obj) - f_star) / (obj[0] - f_star), 1e-12)
-    ls = "--" if "sinogram" in name else "-"
-    ax.semilogy(passes, gap, ls, marker="o", ms=3, color=colors[name], label=name)
+    sino = "sinogram" in name
+    ax.semilogy(
+        passes, gap, "--" if sino else "-", marker="x" if sino else "o",
+        ms=6 if sino else 3, color=colors[name], label=name,
+    )
 ax.set_xlabel("data passes")
 ax.set_ylabel(r"$(\Phi - \Phi^*) / (\Phi_0 - \Phi^*)$")
 ax.grid(True, which="both", alpha=0.3)
