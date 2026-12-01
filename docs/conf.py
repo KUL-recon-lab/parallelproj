@@ -134,7 +134,13 @@ sphinx_gallery_conf = {
     "within_subsection_order": FileNameSortKey,
     # shared look of all example figures: reset matplotlib, then apply
     # parallelproj._examples_utils.set_style (colour cycle, font sizes, ...)
-    "reset_modules": ("matplotlib", "parallelproj._examples_utils._reset_example_style"),
+    "reset_modules": (
+        "matplotlib",
+        "parallelproj._examples_utils._reset_example_style",
+        "parallelproj._examples_utils._log_example_timing",
+    ),
+    # call the reset hooks before *and* after every example (start / end log)
+    "reset_modules_order": "both",
     # also render the figures at twice the resolution for high-DPI screens
     "image_srcset": ["2x"],
     # hide "# sphinx_gallery_thumbnail_number = N" etc. in the rendered examples

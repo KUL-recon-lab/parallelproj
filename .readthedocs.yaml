@@ -47,4 +47,8 @@ build:
         #   --keep-going    accumulate warnings before failing
         #   -d ...          where to cache parsed-doctree pickles
         #   -D language=en  match RTD's default
-        - pixi run -e docs sphinx-build -T -W --keep-going -b html -d docs/_build/doctrees -D language=en docs $READTHEDOCS_OUTPUT/html
+        #
+        # ``timeout 780`` stops sphinx-build before RTD's 15 min limit kills
+        # the whole build: RTD then keeps the build log (with the start / end
+        # time of every example), which it does not for a killed build.
+        - timeout 780 pixi run -e docs sphinx-build -T -W --keep-going -b html -d docs/_build/doctrees -D language=en docs $READTHEDOCS_OUTPUT/html
