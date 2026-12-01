@@ -1,6 +1,6 @@
 """
-Subset methods that converge: SVRG vs. incremental MAP-EM (COSEM / MISO)
-========================================================================
+Subset methods that converge: SVRG and variance-reduced MAP-EM
+===============================================================
 
 :bdg-primary:`reconstruction` :bdg-secondary:`advanced` :bdg-light:`CPU`
 
@@ -11,11 +11,13 @@ methods keep the subset speed-up *and* converge to the MAP solution:
 - **variance-reduced gradient methods** such as SVRG
   :footcite:p:`Johnson2013`, with the diagonal preconditioner of the other
   examples,
-- **incremental majorize-minimize (MM) methods**: incremental EM
-  :footcite:p:`Neal1998`, COSEM :footcite:p:`Hsiao2002`, MISO
-  :footcite:p:`Mairal2015`, which keep one EM statistic per subset.  A
-  variance-reduced variant of stochastic EM, closer to SVRG, is sEM-VR
-  :footcite:p:`Chen2018`.
+- **variance-reduced majorize-minimize (MM) methods**: De Pierro's MAP-EM
+  with a variance-reduced estimate of the EM statistic, as in the
+  stochastic EM with variance reduction (sEM-VR) of :footcite:t:`Chen2018`
+  (SVRG-type) or with a SAGA-type estimate.  (Incremental EM / COSEM /
+  MISO :footcite:p:`Neal1998,Hsiao2002,Mairal2015`, which keep one EM
+  statistic per subset without variance reduction, also converge, but per
+  data pass they are hardly faster than MAP-EM without subsets.)
 
 This example compares them for a 2D PET problem with the negative Poisson
 log-likelihood and the relative difference prior (RDP), with all methods
@@ -23,9 +25,9 @@ starting from a quick and noisy OSEM image.
 
 **You will learn**
 
-- how incremental MAP-EM (COSEM / MISO) combines De Pierro's MAP-EM with
-  stored per-subset EM statistics, and why it needs a curvature that
-  *majorizes* the prior (:meth:`.RelativeDifferencePrior.separable_majorizer_curvature`),
+- how De Pierro's MAP-EM is combined with variance-reduced subset
+  statistics, and why it needs a curvature that *majorizes* the prior
+  (:meth:`.RelativeDifferencePrior.separable_majorizer_curvature`),
 - how the SVRG-type variant of stochastic EM (sEM-VR) works, and why it
   needs a clip,
 - the SAGA-type variant (SAGA-EM), and why the variance reduction has to be
@@ -203,22 +205,14 @@ def map_em_update(e: np.ndarray, x: np.ndarray, S: np.ndarray = sens) -> np.ndar
 # %%
 # - **OS-MAP-EM**: the subset statistic and sensitivity, scaled by :math:`m`,
 #   one update per subset.  Fast at the start, but it does not converge.
-# - **COSEM / MISO (incremental MAP-EM)**: stores :math:`e^{(k)}` of every
-#   subset; one update per subset, in which only :math:`e^{(k)}` is
-#   recomputed at the current image and :math:`e = \sum_k e^{(k)}` is used.
-#   Every stored surrogate majorizes its subset term and is tight where it
-#   was computed, the prior surrogate is rebuilt at every update.  This
-#   converges to the MAP solution :footcite:p:`Mairal2015`, *provided that*
-#   :math:`c` majorizes the prior.  The first epoch fills the store (one data
-#   pass), each epoch costs one data pass.
 # - **sEM-VR** :footcite:p:`Chen2018`: the SVRG idea applied to the EM
 #   statistic.  At an anchor :math:`\tilde x` (every second epoch), all
 #   :math:`e^{(k)}(\tilde x)` are computed; a subset update then uses
 #   :math:`\hat e = e(\tilde x) + m\, (e^{(k)}(x) - e^{(k)}(\tilde x))`.
 #   :math:`\hat e` can become negative and is clipped at 0.  An epoch with an
 #   anchor costs two data passes.
-# - **SAGA-EM**: the SAGA analogue -- a store as in COSEM, but the fresh
-#   subset enters with the weight :math:`m`, as in sEM-VR, and no anchor
+# - **SAGA-EM**: the SAGA analogue -- one stored quantity per subset, the
+#   fresh subset enters with the weight :math:`m`, as in sEM-VR, and no anchor
 #   passes are needed (one data pass per epoch, after one pass to fill the
 #   store).  The variance reduction is applied to the back projected ratio
 #   :math:`r^{(k)}(x) = A_k^T (y_k / \bar y_k(x))` (note
@@ -243,24 +237,6 @@ def os_map_em(x0):
     for _ in range(num_epochs):
         for k in rng.permutation(num_subsets):
             x = map_em_update(num_subsets * em_statistic(k, x), x, num_subsets * sens_subsets[k])
-        passes.append(passes[-1] + 1)
-        obj.append(objective(x))
-    return x, np.array(passes), np.array(obj)
-
-
-def cosem(x0):
-    x, passes, obj = x0.copy(), [0], [objective(x0)]
-    store = [em_statistic(k, x) for k in range(num_subsets)]  # fill the store: 1 pass
-    e = sum(store)
-    x = map_em_update(e, x)
-    passes.append(1)
-    obj.append(objective(x))
-    for _ in range(num_epochs - 1):
-        for k in rng.permutation(num_subsets):
-            new = em_statistic(k, x)
-            e = e + (new - store[k])
-            store[k] = new
-            x = map_em_update(e, x)
         passes.append(passes[-1] + 1)
         obj.append(objective(x))
     return x, np.array(passes), np.array(obj)
@@ -363,9 +339,8 @@ def svrg(x0):
 # one back projection of all views).  The reference optimum :math:`\Phi^*`
 # is computed with L-BFGS-B (SciPy) on the full objective.
 
-methods = {"OS-MAP-EM": os_map_em, "COSEM / MISO": cosem, "sEM-VR": sem_vr, "SAGA-EM": saga_em, "SVRG": svrg}
-colors = dict(zip(methods, (EXAMPLE_COLORS[3], EXAMPLE_COLORS[2], EXAMPLE_COLORS[4], EXAMPLE_COLORS[7],
-                            EXAMPLE_COLORS[0])))
+methods = {"OS-MAP-EM": os_map_em, "sEM-VR": sem_vr, "SAGA-EM": saga_em, "SVRG": svrg}
+colors = dict(zip(methods, (EXAMPLE_COLORS[3], EXAMPLE_COLORS[4], EXAMPLE_COLORS[7], EXAMPLE_COLORS[0])))
 results = {}
 for name, fn in methods.items():
     t0 = time.time()
@@ -410,7 +385,7 @@ fig.show()
 #
 # Reference and the images after the budget of 50 data passes.
 
-fig, ax = plt.subplots(2, 6, figsize=(17, 6), layout="constrained")
+fig, ax = plt.subplots(2, 5, figsize=(15, 6), layout="constrained")
 vmax = 1.1 * float(x_ref.max())
 ax[0, 0].imshow(x_ref, cmap="Greys", vmin=0, vmax=vmax)
 ax[0, 0].set_title("reference (L-BFGS-B)", fontsize=9)
@@ -434,13 +409,6 @@ fig.show()
 # - **OS-MAP-EM** is as fast as the variance-reduced methods in the first
 #   epochs, but then stalls and oscillates: with a fixed number of subsets it
 #   does not converge.
-# - **COSEM / MISO** (incremental MAP-EM) converges to the MAP solution, needs
-#   no step size and no projection on :math:`x \geq 0` (a voxel at 0 can
-#   leave 0 when the prior pulls it up), and its guarantee relies on a
-#   curvature that **majorizes** the prior.  But per data pass it is only a
-#   little faster than MAP-EM without subsets: its surrogate has the same total curvature as
-#   the full EM surrogate, and every subset update refreshes only
-#   :math:`1/m` of the statistic -- the well-known slow start of COSEM.
 # - **sEM-VR** :footcite:p:`Chen2018`, the SVRG idea applied to the EM
 #   statistic, gives the subset speed-up of SVRG within the MM framework
 #   (positive iterates, no step size).  The variance-reduced statistic can

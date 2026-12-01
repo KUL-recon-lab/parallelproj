@@ -57,10 +57,10 @@ New features
     so that voxels set to 0 by a step are not stuck at 0. The SGD / SVRG
     examples (sinogram and listmode) and the preconditioner comparison use it;
   - new example :ref:`sphx_glr_auto_examples_03_algorithms_09_run_rdp_majorizer.py`;
-  - new example :ref:`sphx_glr_auto_examples_03_algorithms_10_run_rdp_svrg_cosem.py`:
-    subset methods that converge (SVRG, incremental MAP-EM = COSEM / MISO,
-    sEM-VR of Chen et al. 2018 and a SAGA-type MAP-EM) with the RDP and a 2D
-    projector with angular subsets;
+  - new example :ref:`sphx_glr_auto_examples_03_algorithms_10_run_rdp_svrg_saga.py`:
+    subset methods that converge (SVRG, and MAP-EM with variance-reduced
+    statistics: sEM-VR of Chen et al. 2018 and a SAGA-type MAP-EM) with the
+    RDP and a 2D projector with angular subsets;
   - the examples-only ``parallelproj._examples_utils.RDP`` is deprecated.
 
 Changes
