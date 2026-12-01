@@ -65,6 +65,19 @@ New features
     Gaussian by < 1e-6 (relative to the maximum). The listmode forward
     projection uses 256 CUDA threads per block (faster with the table, #165).
 
+- **Precomputed RDP majorizer tables ship with parallelproj.** (`#205
+  <https://github.com/KUL-recon-lab/parallelproj/issues/205>`_) The tables of
+  :math:`H(r, t; \gamma)` used by :class:`.RelativeDifferencePotential` /
+  :class:`.RelativeDifferencePrior` for
+  :math:`\gamma \in \{0, 1, 2, 4, 8, 16, 32\}` (default 33 x 33 nodes) are
+  included as ``parallelproj/_rdp_tables.json`` (150 KB; metadata, index
+  layout and one table per :math:`\gamma`, readable from any language).
+  These values no longer need the ~20 s computation on first use; other
+  values of :math:`\gamma` are computed and cached on disk as before.  The
+  file is only used if its metadata (table version, grid, margin rule, solver
+  settings) match the code; ``scripts/build_rdp_tables.py`` regenerates it.
+  The documentation build no longer prebuilds RDP tables.
+
 - **Reconstruction examples restructured.** (`#195
   <https://github.com/KUL-recon-lab/parallelproj/issues/195>`_) The sinogram
   reconstruction gallery has 9 instead of 11 examples, in a learning order,

@@ -41,6 +41,12 @@ quadrant, where the sup is often attained).  The Taylor remainder is evaluated
 without cancellation.  Against a 50-80 digit multistart search the solver
 agrees to about 1e-13 (relative).
 
+Precomputed tables for :data:`SHIPPED_GAMMAS` (and the default number of nodes)
+are shipped with parallelproj in ``_rdp_tables.json``, a language-neutral JSON
+file with the tables and their metadata (see :func:`write_shipped_tables`).
+Other values of :math:`\\gamma` are computed on first use (about 20 s) and
+cached on disk.
+
 Special values: :math:`H(1, 0; 0) = 2(1 + \\sqrt 2)`, :math:`H(1, t; \\gamma > 0) = 4`,
 :math:`H(0, 0; 0) = 8`, :math:`H(0, 0; 2) = 8/9`, :math:`H \\to 4` for
 :math:`t \\to \\infty`.
@@ -48,8 +54,11 @@ Special values: :math:`H(1, 0; 0) = 2(1 + \\sqrt 2)`, :math:`H(1, t; \\gamma > 0
 
 from __future__ import annotations
 
+import functools
 import hashlib
+import json
 import os
+from importlib import resources
 from pathlib import Path
 
 import numpy as np
@@ -60,6 +69,10 @@ MIN_MARGIN = 0.015
 _TABLE_VERSION = 1
 _SOLVER = dict(nth=192, nrho=128, nzoom=10, ntop=6)
 _CHUNK = 64
+
+#: values of gamma whose tables (default number of nodes) ship with parallelproj
+SHIPPED_GAMMAS = (0.0, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0)
+_SHIPPED_FILE = "_rdp_tables.json"
 
 _memory_cache: dict = {}
 
@@ -272,14 +285,68 @@ def _cache_file(gamma: float, nodes: int) -> Path | None:
     return None if d is None else d / f"rdp_lut_{h}.npz"
 
 
-def build_table(gamma: float, nodes: int = DEFAULT_NODES, use_cache: bool = True) -> tuple[np.ndarray, float]:
-    """table of H(r, t; gamma) (nodes x nodes, margin included) and the margin
+def _metadata(nodes: int) -> dict:
+    """everything a table depends on, apart from gamma"""
+    return {
+        "table_version": _TABLE_VERSION,
+        "nodes": int(nodes),
+        "r_range": [0.0, 1.0],
+        "log10_t_range": [float(LT_RANGE[0]), float(LT_RANGE[1])],
+        "min_margin": MIN_MARGIN,
+        "solver": dict(sorted(_SOLVER.items())),
+    }
+
+
+@functools.lru_cache(maxsize=1)
+def _shipped_tables() -> dict[float, tuple[np.ndarray, float]]:
+    """tables shipped with parallelproj; empty if missing or out of date"""
+    try:
+        text = resources.files("parallelproj").joinpath(_SHIPPED_FILE).read_text()
+        data = json.loads(text)
+    except (OSError, ValueError):
+        return {}
+    meta = {k: data.get(k) for k in _metadata(DEFAULT_NODES)}
+    if meta != _metadata(DEFAULT_NODES):  # stale file: never use it silently
+        return {}
+    out = {}
+    for entry in data.get("tables", []):
+        table = np.asarray(entry["table"], dtype=np.float64)
+        if table.shape == (DEFAULT_NODES, DEFAULT_NODES):
+            out[float(entry["gamma"])] = (table, float(entry["margin"]))
+    return out
+
+
+def compute_table(gamma: float, nodes: int = DEFAULT_NODES) -> tuple[np.ndarray, float]:
+    """compute the table of H(r, t; gamma) (margin included) and the margin
 
     The solver is evaluated on a 2x refined grid (whose every 2nd node is a
     table node); the margin is 1.25 x the largest relative underestimate of
     the bilinear interpolant on the refined grid, but at least 1.5 %.
-    Results are cached in memory and (if ``use_cache``) on disk in
-    ``$PARALLELPROJ_CACHE_DIR`` or ``~/.cache/parallelproj``.
+    No caching (see :func:`build_table`).
+    """
+    if gamma < 0:
+        raise ValueError("gamma must be >= 0")
+    if nodes < 2:
+        raise ValueError("nodes must be >= 2")
+    nf = 2 * nodes - 1
+    r = np.linspace(0.0, 1.0, nf)
+    lt = np.linspace(*LT_RANGE, nf)
+    R, LT = np.meshgrid(r, lt, indexing="ij")
+    Hf = optimal_curvature(R.ravel(), 10.0 ** LT.ravel(), gamma).reshape(nf, nf)
+    table = Hf[::2, ::2].copy()
+    under = 1.0 - bilinear(table, R, LT) / Hf
+    margin = max(MIN_MARGIN, 1.25 * float(under.max()))
+    return table * (1.0 + margin), margin
+
+
+def build_table(gamma: float, nodes: int = DEFAULT_NODES, use_cache: bool = True) -> tuple[np.ndarray, float]:
+    """table of H(r, t; gamma) (nodes x nodes, margin included) and the margin
+
+    Looked up in this order: memory, the tables shipped with parallelproj
+    (:data:`SHIPPED_GAMMAS`, default ``nodes``), the disk cache in
+    ``$PARALLELPROJ_CACHE_DIR`` or ``~/.cache/parallelproj`` (if
+    ``use_cache``); otherwise computed with :func:`compute_table` (about 20 s)
+    and stored in memory and (if ``use_cache``) on disk.
     """
     if gamma < 0:
         raise ValueError("gamma must be >= 0")
@@ -288,6 +355,12 @@ def build_table(gamma: float, nodes: int = DEFAULT_NODES, use_cache: bool = True
     key = (float(gamma), int(nodes))
     if key in _memory_cache:
         return _memory_cache[key]
+
+    if use_cache and int(nodes) == DEFAULT_NODES and float(gamma) in _shipped_tables():
+        table, margin = _shipped_tables()[float(gamma)]
+        res = (table.copy(), margin)
+        _memory_cache[key] = res
+        return res
 
     f = _cache_file(gamma, nodes) if use_cache else None
     if f is not None and f.exists():
@@ -299,15 +372,7 @@ def build_table(gamma: float, nodes: int = DEFAULT_NODES, use_cache: bool = True
         except Exception:  # noqa: BLE001 -- a broken cache file is rebuilt
             pass
 
-    nf = 2 * nodes - 1
-    r = np.linspace(0.0, 1.0, nf)
-    lt = np.linspace(*LT_RANGE, nf)
-    R, LT = np.meshgrid(r, lt, indexing="ij")
-    Hf = optimal_curvature(R.ravel(), 10.0 ** LT.ravel(), gamma).reshape(nf, nf)
-    table = Hf[::2, ::2].copy()
-    under = 1.0 - bilinear(table, R, LT) / Hf
-    margin = max(MIN_MARGIN, 1.25 * float(under.max()))
-    res = (table * (1.0 + margin), margin)
+    res = compute_table(gamma, nodes)
     _memory_cache[key] = res
 
     if f is not None:
@@ -319,3 +384,62 @@ def build_table(gamma: float, nodes: int = DEFAULT_NODES, use_cache: bool = True
         except OSError:  # read-only file system etc.: keep the in-memory table
             pass
     return res
+
+
+def write_shipped_tables(
+    path: str | os.PathLike | None = None,
+    gammas=SHIPPED_GAMMAS,
+    processes: int | None = None,
+    nodes: int = DEFAULT_NODES,
+) -> Path:
+    """compute the tables for ``gammas`` and write them as JSON
+
+    Used to (re)generate ``src/parallelproj/_rdp_tables.json`` (``path=None``)
+    whenever the solver, the grid or the margin rule change (bump
+    ``_TABLE_VERSION`` then).  The tables are computed from scratch in
+    ``processes`` parallel processes.  The JSON file is meant to be readable
+    from any language: metadata, the index layout, and one table per gamma
+    (one row of the table per line; floats are written with the shortest
+    representation that reads back to the same float64).
+    """
+    from concurrent.futures import ProcessPoolExecutor
+    import multiprocessing
+
+    gammas = [float(g) for g in gammas]
+    ctx = multiprocessing.get_context("spawn")
+    with ProcessPoolExecutor(max_workers=processes, mp_context=ctx) as ex:
+        results = list(ex.map(compute_table, gammas, [int(nodes)] * len(gammas)))
+
+    meta = _metadata(nodes)
+    head = {
+        "description": (
+            "Optimal curvature H(r, t; gamma) of an isotropic quadratic majorizer of the relative "
+            "difference prior pair term f(a, b) = (a - b)^2 / (a + b + gamma |a - b| + eps), "
+            "a, b >= 0, safety margin included. Curvature of the pair at (a, b): "
+            "c* = H(r, t; gamma) / (a + b + eps), r = min(a, b) / max(a, b), t = eps / (a + b). "
+            "Generated by parallelproj._rdp_lut.write_shipped_tables."
+        ),
+        "layout": (
+            "table[i][j]: r = r_range[0] + i * (r_range[1] - r_range[0]) / (nodes - 1), "
+            "log10 t = log10_t_range[0] + j * (log10_t_range[1] - log10_t_range[0]) / (nodes - 1); "
+            "bilinear interpolation in (r, log10 t); log10 t outside log10_t_range is clamped"
+        ),
+        **meta,
+    }
+    lines = ["{"]
+    for k, v in head.items():
+        lines.append(f"  {json.dumps(k)}: {json.dumps(v)},")
+    lines.append('  "tables": [')
+    for n, (g, (table, margin)) in enumerate(zip(gammas, results)):
+        lines.append(f'    {{"gamma": {json.dumps(g)}, "margin": {json.dumps(margin)}, "table": [')
+        rows = [f"      {json.dumps(row)}" for row in table.tolist()]
+        lines.append(",\n".join(rows))
+        lines.append("    ]}" + ("," if n < len(gammas) - 1 else ""))
+    lines.append("  ]")
+    lines.append("}")
+
+    out = Path(path) if path is not None else Path(__file__).with_name(_SHIPPED_FILE)
+    out.write_text("\n".join(lines) + "\n")
+    json.loads(out.read_text())  # sanity check
+    _shipped_tables.cache_clear()
+    return out

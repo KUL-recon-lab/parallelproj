@@ -1324,9 +1324,12 @@ class RelativeDifferencePotential(PairPotential):
     :math:`r = \\min(a, b) / \\max(a, b)` and :math:`t = \\varepsilon / (a + b)`;
     :math:`H` is computed numerically and tabulated once per :math:`\\gamma`
     (``lut_nodes`` x ``lut_nodes`` nodes in :math:`r` and
-    :math:`\\log_{10} t`, about 15 s, cached in memory and on disk in
-    ``$PARALLELPROJ_CACHE_DIR`` or ``~/.cache/parallelproj``), interpolated
-    bilinearly and multiplied by a safety margin (at least 1.5 %).
+    :math:`\\log_{10} t`), interpolated bilinearly and multiplied by a
+    safety margin (at least 1.5 %).  The tables for
+    :math:`\\gamma \\in \\{0, 1, 2, 4, 8, 16, 32\\}` (default ``lut_nodes``)
+    ship with parallelproj (``_rdp_tables.json``, readable from any language);
+    other values are computed on first use (about 20 s) and cached in memory
+    and on disk in ``$PARALLELPROJ_CACHE_DIR`` or ``~/.cache/parallelproj``.
 
     Parameters
     ----------
@@ -1335,7 +1338,8 @@ class RelativeDifferencePotential(PairPotential):
     eps : float
         :math:`\\varepsilon > 0`, in units of the image.
     lut_nodes : int, optional
-        Nodes per axis of the table of :math:`H` (default 33).
+        Nodes per axis of the table of :math:`H` (default 33; only the default
+        uses the shipped tables).
     """
 
     def __init__(self, gamma: float, eps: float, lut_nodes: int = 33):

@@ -108,7 +108,7 @@ rng = np.random.default_rng(1)
 # exponentially across an edge: an edge-preserving log-cosh prior (small
 # :math:`\delta`) has the same problem.
 
-gammas = (0.0, 2.0, 4.0, 20.0)
+gammas = (0.0, 2.0, 4.0, 32.0)
 r_plot = np.linspace(0, 1, 201)
 eps_pair = 1e-3
 
@@ -148,7 +148,7 @@ fig.show()
 # prior pushes the voxel *down*, and EM-type updates (which keep
 # :math:`x > 0`) are protected.  For the cold voxel, which the prior pulls
 # *up*, the worst ratio is about 0.67 for :math:`\gamma = 2`, 0.27 for
-# :math:`\gamma = 4` and 0.017 for :math:`\gamma = 20`.  Hence MAP-EM with
+# :math:`\gamma = 4` and 0.007 for :math:`\gamma = 32`.  Hence MAP-EM with
 # :math:`2 \operatorname{diag}(H)` typically survives :math:`\gamma = 2`, but
 # fails for larger :math:`\gamma` -- including the :math:`\gamma = 4` used
 # in the other examples -- once the prior is strong enough.
@@ -292,12 +292,13 @@ def reference(prior: PairwisePrior, x0: np.ndarray):
 # ------------------
 #
 # Two settings: :math:`\gamma = 4` (the default of the other examples) and
-# :math:`\gamma = 20` (strongly edge preserving), both with the
+# :math:`\gamma = 32` (strongly edge preserving), both with the
 # :math:`\kappa` weights, :math:`\beta = 3 \cdot` counts,
 # :math:`\varepsilon = 10^{-3}` (of the background activity) and the full
 # 3 x 3 neighbourhood with inverse-distance weights
-# (:class:`.NeighbourDifference`).  The potentials build the table of
-# :math:`H` once per :math:`\gamma` (about 15 s, cached on disk).
+# (:class:`.NeighbourDifference`).  The tables of :math:`H` for both
+# values of :math:`\gamma` ship with parallelproj (other values are computed
+# on first use, about 20 s, then cached on disk).
 
 runs = {
     "MAP-EM, 2 diag(H)": ("MAP-EM", "2 diag(H)", 0.0),
@@ -314,7 +315,7 @@ styles = {
     "PGD, majorizer": (EXAMPLE_COLORS[0], "--"),
 }
 
-settings = (4.0, 20.0)
+settings = (4.0, 32.0)
 neighbours = NeighbourDifference((n, n), "full", distance_weighting="inverse")
 results = {}
 t0 = time.time()
@@ -375,13 +376,15 @@ fig.show()
 # ---------
 #
 # Reference and final images (top) and their difference to the reference
-# (bottom) for :math:`\gamma = 20`.  With :math:`2 \operatorname{diag}(H)`,
+# (bottom) for :math:`\gamma = 32`.  With :math:`2 \operatorname{diag}(H)`,
 # single voxels keep oscillating (the isolated red and blue dots), at hot
 # voxels next to colder neighbours; the preconditioned gradient method
 # without the floor leaves holes (voxels stuck at 0).  With the majorizer,
-# both algorithms converge to the reference.
+# both algorithms converge monotonically towards the reference; the small
+# remaining differences at the edge of the low-sensitivity region shrink with
+# more iterations (a large :math:`\gamma` converges more slowly).
 
-r = results[20.0]
+r = results[32.0]
 names = list(runs)
 fig, ax = plt.subplots(2, 6, figsize=(17, 6.2), layout="constrained")
 vmax = 1.1 * float(r["x_ref"].max())
@@ -410,7 +413,7 @@ fig.show()
 #   RDP.  It is up to many orders of magnitude too small for a voxel next to
 #   a much colder neighbour, increasingly so for larger :math:`\gamma`.
 # - With :math:`2 \operatorname{diag}(H)`, MAP-EM and the preconditioned
-#   gradient method lose their monotonicity for :math:`\gamma = 20`.  For
+#   gradient method lose their monotonicity for :math:`\gamma = 32`.  For
 #   :math:`\gamma = 4` they work in this small 2D problem with the full
 #   neighbourhood, but there is no guarantee: with the axis neighbourhood or a
 #   stronger prior, MAP-EM with :math:`2 \operatorname{diag}(H)` fails already
