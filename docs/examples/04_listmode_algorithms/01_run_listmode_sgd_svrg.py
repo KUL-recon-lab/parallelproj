@@ -76,6 +76,7 @@ from parallelproj.functions import (
     LogCosh,
     NegPoissonLogL,
     NegPoissonLogLListmode,
+    diagonal_em_preconditioner,
 )
 
 # to choose explicitly, e.g. suggest_array_backend_and_device("numpy", "cpu")
@@ -443,7 +444,7 @@ for k in range(num_subsets):
 # preconditioner
 #
 # .. math::
-#     D = \operatorname{diag}\left(\frac{x}{S + \beta\, c_R(x)\, x}\right),
+#     D = \operatorname{diag}\left(\frac{\tilde x}{S + \beta\, c_R(\tilde x)\, \tilde x}\right),
 #
 # with the curvature :math:`\beta\, c_R(x)` of the separable quadratic
 # majorizer of the prior (``reg.separable_majorizer_curvature(x)``, an upper
@@ -454,16 +455,19 @@ for k in range(num_subsets):
 # :math:`m \nabla f_k` approximates the gradient of the *full* objective).
 # The preconditioner is zero outside the FOV.
 #
+# The image in :math:`D` has a small floor, :math:`\tilde x = \max(x,
+# 10^{-3} \bar x)` (:math:`\bar x`: mean of :math:`x`): without it,
+# :math:`D_j \propto x_j`, and a voxel that a step sets to 0 could never
+# leave 0 again.  :func:`.diagonal_em_preconditioner` sets up :math:`D`
+# (with the floor, and 0 outside a mask).
+#
 # The warm start for all four reconstructions is four preconditioned LM-SGD
 # subset updates from a uniform image (zero outside the FOV).
 
 
 def preconditioner(x: Array) -> Array:
-    """Diagonal preconditioner x / (A^T 1 + beta c_R(x) x), 0 outside the FOV"""
-    denom = adjoint_ones + reg.separable_majorizer_curvature(x) * x
-    if fov_mask is None:
-        return x / denom
-    return xp.where(fov_mask, x / denom, xp.zeros_like(x))
+    """Diagonal preconditioner x / (A^T 1 + beta c_R(x) x) (floored x), 0 outside the FOV"""
+    return diagonal_em_preconditioner(x, adjoint_ones, reg, mask=fov_mask)
 
 
 x_init = xp.ones(pet_lin_op.in_shape, dtype=xp.float32, device=dev)

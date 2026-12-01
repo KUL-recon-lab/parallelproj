@@ -137,7 +137,8 @@ def test_neighbor_helpers() -> None:
 def test_rdp_prior_construct_and_call() -> None:
     in_shape = (4, 4, 2)
     x = np.ones(in_shape, dtype=np.float32)
-    rdp = ex.RDP(in_shape, np, "cpu", voxel_size=np.asarray([1.0, 1.0, 1.0]))
+    with pytest.warns(DeprecationWarning, match="RelativeDifferencePrior"):
+        rdp = ex.RDP(in_shape, np, "cpu", voxel_size=np.asarray([1.0, 1.0, 1.0]))
     val = rdp(x)
     assert np.isfinite(float(val))
 

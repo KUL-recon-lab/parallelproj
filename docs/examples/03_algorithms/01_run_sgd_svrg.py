@@ -70,6 +70,7 @@ from parallelproj.functions import (
     C2AffineObjective,
     LogCosh,
     NegPoissonLogL,
+    diagonal_em_preconditioner,
 )
 
 # to choose explicitly, e.g. suggest_array_backend_and_device("numpy", "cpu")
@@ -343,7 +344,7 @@ total_objective = full_data_fidelity + reg
 # curvature of the prior,
 #
 # .. math::
-#     D = \operatorname{diag}\left(\frac{x}{A^T 1 + \beta\, c_R(x)\, x}\right),
+#     D = \operatorname{diag}\left(\frac{\tilde x}{A^T 1 + \beta\, c_R(\tilde x)\, \tilde x}\right),
 #     \qquad c_R(x) = |G|^T \left(\omega(Gx) \odot |G| 1\right),
 #     \qquad \omega(t) = \frac{\psi'(t)}{t},
 #     \qquad \psi(t) = \delta \log\cosh(t / \delta),
@@ -357,6 +358,12 @@ total_objective = full_data_fidelity + reg
 # edge-preserving priors, where the Hessian diagonal
 # (``reg.hessian_diag(x)``) is too small for a fixed step size, see
 # :ref:`sphx_glr_auto_examples_03_algorithms_08_run_svrg_preconditioners.py`.
+#
+# The image in :math:`D` has a small floor, :math:`\tilde x = \max(x,
+# 10^{-3} \bar x)` (:math:`\bar x`: mean of :math:`x`): without it,
+# :math:`D_j \propto x_j`, and a voxel that a step sets to 0 could never
+# leave 0 again.  :func:`.diagonal_em_preconditioner` sets up :math:`D`
+# (with the floor, and 0 outside a mask).
 #
 # The scanner's cylindrical field of view (FOV) does not cover every voxel of
 # the image grid.  Voxels outside the FOV are never intersected by any LOR, so
@@ -374,11 +381,8 @@ fov_mask = None if bool(xp.all(cyl_mask)) else cyl_mask
 
 
 def preconditioner(x: Array) -> Array:
-    """Diagonal preconditioner x / (A^T 1 + beta c_R(x) x), 0 outside FOV"""
-    denom = adjoint_ones + reg.separable_majorizer_curvature(x) * x
-    if fov_mask is None:
-        return x / denom
-    return xp.where(fov_mask, x / denom, xp.zeros_like(x))
+    """Diagonal preconditioner x / (A^T 1 + beta c_R(x) x) (floored x), 0 outside FOV"""
+    return diagonal_em_preconditioner(x, adjoint_ones, reg, mask=fov_mask)
 
 
 x_init = xp.ones(pet_lin_op.in_shape, dtype=xp.float32, device=dev)

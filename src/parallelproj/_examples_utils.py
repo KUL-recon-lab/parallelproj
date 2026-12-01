@@ -29,7 +29,7 @@ Contents
   (used by the FBP example).
 * :func:`neighbor_offsets`, :func:`neighbor_difference_and_sum`,
   :func:`neighbor_product` and the :class:`SmoothFunction` / :class:`RDP`
-  priors used by the reconstruction-algorithm examples.
+  priors (deprecated: use :class:`parallelproj.functions.RelativeDifferencePrior`).
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ import abc
 import itertools
 import math
 import os
+import warnings
 from collections.abc import Sequence
 from importlib import import_module, util as iutil
 from types import ModuleType
@@ -1335,6 +1336,13 @@ class RDP(SmoothFunctionWithDiagonalHessian):
         eps: float | None = None,
         gamma: float = 2.0,
     ) -> None:
+        warnings.warn(
+            "parallelproj._examples_utils.RDP is deprecated and will be removed; "
+            "use parallelproj.functions.RelativeDifferencePrior (a C2Function "
+            "with a separable majorizer) instead",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         self._gamma = gamma
 
         if eps is None:
