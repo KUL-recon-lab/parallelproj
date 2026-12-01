@@ -1051,7 +1051,7 @@ class LogCosh(C2Function):
 
     .. math::
 
-        f(x) = \\delta \\sum_i \\log\\!\\left(\\cosh\\!\\left(\\frac{x_i}{\\delta}\\right)\\right)
+        f(x) = \\delta \\sum_i w_i \\log\\!\\left(\\cosh\\!\\left(\\frac{x_i}{\\delta}\\right)\\right)
 
     where :math:`\\delta > 0` is a transition scale parameter (default 1).
     The function satisfies :math:`f(0) = 0` and has two limiting regimes:
@@ -1098,6 +1098,12 @@ class LogCosh(C2Function):
         equivalent to :math:`\\delta = 1` but skips the division entirely.
     beta : float, optional
         Multiplicative scale factor :math:`\\beta`.  Defaults to ``1.0``.
+    weights : Array or None, optional
+        Element-wise weights :math:`w_i \\geq 0` (default ``None``: all 1),
+        e.g. the distance weights of a :class:`.NeighbourDifference`
+        operator ``D.pair_weights(x)`` for a log-cosh prior of
+        neighbour differences.  All derivatives and the majorizer curvature
+        are weighted in the same way.
 
     Notes
     -----
@@ -1108,10 +1114,24 @@ class LogCosh(C2Function):
     frameworks with symbolic or lazy shapes.
     """
 
-    def __init__(self, delta: float | None = None, beta: float = 1.0):
+    def __init__(self, delta: float | None = None, beta: float = 1.0, weights: Array | None = None):
         self._delta = delta
         self._log2 = math.log(2)
+        self._weights = weights
         super().__init__(beta)
+
+    @property
+    def weights(self) -> Array | None:
+        """Element-wise weights :math:`w_i` (``None``: all 1)."""
+        return self._weights
+
+    def _w(self, a: Array) -> Array:
+        return a if self._weights is None else self._weights * a
+
+    def _raw_value(self, xp, az: Array) -> float:
+        if self._weights is None:
+            return float(xp.sum(az + xp.log(1 + xp.exp(-2 * az)))) - math.prod(az.shape) * self._log2
+        return _sum_float64(self._weights * (az + xp.log(1 + xp.exp(-2 * az)) - self._log2))
 
     @property
     def delta(self) -> float | None:
@@ -1122,31 +1142,25 @@ class LogCosh(C2Function):
         xp = get_namespace(x)
         z = x if self._delta is None else x / self._delta
         az = xp.abs(z)
-        raw = (
-            float(xp.sum(az + xp.log(1 + xp.exp(-2 * az))))
-            - math.prod(x.shape) * self._log2
-        )
+        raw = self._raw_value(xp, az)
         return raw if self._delta is None else self._delta * raw
 
     def _gradient(self, x: Array) -> Array:
         xp = get_namespace(x)
         z = x if self._delta is None else x / self._delta
-        return xp.tanh(z)
+        return self._w(xp.tanh(z))
 
     def _call_and_gradient(self, x: Array) -> tuple[float, Array]:
         xp = get_namespace(x)
         z = x if self._delta is None else x / self._delta
         az = xp.abs(z)
-        raw = (
-            float(xp.sum(az + xp.log(1 + xp.exp(-2 * az))))
-            - math.prod(x.shape) * self._log2
-        )
-        return (raw if self._delta is None else self._delta * raw), xp.tanh(z)
+        raw = self._raw_value(xp, az)
+        return (raw if self._delta is None else self._delta * raw), self._w(xp.tanh(z))
 
     def _hessian_diag(self, x: Array) -> Array:
         xp = get_namespace(x)
         z = x if self._delta is None else x / self._delta
-        h = 1 - xp.tanh(z) ** 2
+        h = self._w(1 - xp.tanh(z) ** 2)
         return h if self._delta is None else h / self._delta
 
     def _hessian_vec_prod(self, x: Array, v: Array) -> Array:
@@ -1160,7 +1174,7 @@ class LogCosh(C2Function):
         u = x if self._delta is None else x / self._delta
         small = xp.abs(u) < 1e-4
         safe_u = xp.where(small, xp.ones_like(u), u)
-        w = xp.where(small, 1 - u**2 / 3, xp.tanh(safe_u) / safe_u)
+        w = self._w(xp.where(small, 1 - u**2 / 3, xp.tanh(safe_u) / safe_u))
         return w if self._delta is None else w / self._delta
 
 
@@ -1193,8 +1207,13 @@ class RelativeDifferencePrior(C2Function):
     :math:`(Dx)_{k, j} = x_{j + o_k} - x_j` (0 if :math:`j + o_k` is outside
     the image).  The default, :class:`.FiniteForwardDifference`, gives the
     nearest neighbours along the axes (2 per voxel and dimension, i.e. 6 in
-    3D).  Any operator with the same structure (e.g. one with diagonal offsets)
-    can be passed as ``diff_op``.
+    3D).  :class:`.NeighbourDifference` gives other neighbourhoods, e.g. the
+    full 3 x 3 x 3 neighbourhood (26 neighbours in 3D) with the neighbours
+    weighted by their inverse distance (non-isotropic voxels included):
+    ``RelativeDifferencePrior(diff_op=NeighbourDifference(shape, "full",
+    voxel_size=vs, distance_weighting="inverse"), eps=...)``.  The distance
+    weights of the operator (``diff_op.pair_weights``) are multiplied into the
+    pair weights automatically.
 
     **Weights.**  ``weights`` (shape of :math:`Dx`) are per-pair weights
     :math:`w_{jk} \\geq 0`, e.g. the inverse distance of the neighbours, the
@@ -1251,7 +1270,8 @@ class RelativeDifferencePrior(C2Function):
         (e.g. :math:`10^{-3}`) of a typical (background) activity.
     weights : Array or None, optional
         Per-pair weights :math:`w_{jk} \\geq 0` with the shape of
-        :math:`Dx`; ``None`` (default): all 1.
+        :math:`Dx`; ``None`` (default): all 1.  Multiplied with the distance
+        weights of ``diff_op``, if it has any.
     beta : float, optional
         Global weight :math:`\\beta` (default 1).
     diff_op : LinearOperator or None, optional
@@ -1380,6 +1400,9 @@ class RelativeDifferencePrior(C2Function):
             ones = xp.ones(tuple(self._D.in_shape), dtype=x.dtype, device=dev)
             m = self._D._abs_apply(ones)
             m = xp.where(m > 0, xp.ones_like(m), xp.zeros_like(m))
+            if weighted and hasattr(self._D, "pair_weights"):
+                # distance weights of the difference operator (e.g. NeighbourDifference)
+                m = m * self._D.pair_weights(ones)
             if weighted and self._weights is not None:
                 m = m * xp.asarray(self._weights, dtype=x.dtype, device=dev)
             self._consts[key] = m

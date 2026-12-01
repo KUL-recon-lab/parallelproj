@@ -66,6 +66,7 @@ from parallelproj.functions import (
 from parallelproj.operators import (
     CompositeLinearOperator,
     ElementwiseMultiplicationOperator,
+    NeighbourDifference,
 )
 
 rng = np.random.default_rng(42)
@@ -147,9 +148,11 @@ for k in range(num_subsets):
 
 # %%
 # The prior: RDP with :math:`\gamma = 2`, :math:`\varepsilon = 10^{-3}` (of
-# the background activity) and spatially variant weights
-# :math:`\kappa_j \kappa_k`, with :math:`\kappa` computed from the heavily
-# smoothed OSEM image (to keep the noise out of the weights).
+# the background activity), the full 3 x 3 neighbourhood (8 neighbours,
+# :class:`.NeighbourDifference`) with inverse-distance weights, and spatially
+# variant weights :math:`\kappa_j \kappa_k`, with :math:`\kappa` computed
+# from the heavily smoothed OSEM image (to keep the noise out of the
+# weights).  The distance and :math:`\kappa` weights multiply.
 
 x_smooth = gaussian_filter(x_osem, 3.0)
 kappa = np.sqrt(sum(Ak.adjoint(yk / (Ak(x_smooth) + sk) ** 2 * Ak(np.ones((n, n), dtype=np.float32)))
@@ -157,7 +160,8 @@ kappa = np.sqrt(sum(Ak.adjoint(yk / (Ak(x_smooth) + sk) ** 2 * Ak(np.ones((n, n)
 kappa /= np.sqrt(np.mean(kappa[body] ** 2))
 
 beta = 0.5 * count_scale
-prior = RelativeDifferencePrior((n, n), gamma=2.0, eps=1e-3, beta=beta)
+neighbours = NeighbourDifference((n, n), "full", voxel_size=(vox, vox), distance_weighting="inverse")
+prior = RelativeDifferencePrior(diff_op=neighbours, gamma=2.0, eps=1e-3, beta=beta)
 prior.weights = prior.kappa_weights(kappa.astype(np.float32))
 
 

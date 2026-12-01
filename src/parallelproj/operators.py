@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from types import ModuleType
 import abc
+import itertools
 
 import numpy as np
 import array_api_compat
@@ -1188,6 +1189,247 @@ class FiniteForwardDifference(LinearOperator):
             # ... and the "+1" voxel of difference i - 1 (i >= 1)
             res[tail] += ya[head]
         return res
+
+
+class NeighbourDifference(LinearOperator):
+    """Differences of every voxel with a configurable set of neighbours.
+
+    Maps an image of shape ``in_shape`` to an array of shape
+    ``(n_offsets, *in_shape)`` with
+
+    .. math::
+
+        (Dx)_{k, j} = x_{j + o_k} - x_j
+
+    for the integer offsets :math:`o_k`, and 0 where :math:`j + o_k` is
+    outside the image.  Only a **half neighbourhood** is used -- of the two
+    offsets :math:`\\pm o` only the one whose first non-zero component is
+    positive -- so that every unordered pair of neighbouring voxels appears
+    exactly once (as in STIR's :math:`\\tfrac12 \\sum_j \\sum_{k \\in N_j}`).
+    ``NeighbourDifference(shape, "axis")`` gives the same values as
+    :class:`FiniteForwardDifference`.
+
+    It is the neighbourhood structure of the priors:
+    :class:`~parallelproj.functions.RelativeDifferencePrior` (``diff_op=``) and
+    priors of differences ``C2AffineObjective(LogCosh(...), D)`` or
+    ``C2AffineObjective(HalfSquaredL2Deviation(...), D)``.
+
+    **Distance weighting.**  With ``distance_weighting="inverse"`` (or
+    ``"inverse_squared"``), every offset gets the weight
+    :math:`w_k = d_0 / d_k` (or :math:`(d_0 / d_k)^2`) with the neighbour
+    distance :math:`d_k = \\| o_k \\odot \\text{voxel\\_size} \\|` and
+    :math:`d_0` the smallest voxel size, so that non-isotropic voxels are
+    accounted for.  The weights are **not** part of the operator (that would
+    change the argument of non-quadratic potentials); they are available as
+    :attr:`offset_weights` and :meth:`pair_weights`.
+    :class:`~parallelproj.functions.RelativeDifferencePrior` uses them
+    automatically; for log-cosh and quadratic priors pass
+    ``weights=D.pair_weights(x)`` to the potential.
+
+    Parameters
+    ----------
+    in_shape : tuple[int, ...]
+        Image shape (1 to 4 dimensions).
+    neighbourhood : str or sequence of tuples, optional
+        ``"full"`` (default): all :math:`3^d - 1` neighbours (13 pair offsets
+        in 3D, 4 in 2D); ``"axis"``: the nearest neighbours along the axes;
+        ``"radius"``: all offsets with
+        :math:`\\| o \\odot \\text{voxel\\_size} \\| \\leq` ``radius``; or an
+        explicit sequence of integer offsets (each pair once: of :math:`o` and
+        :math:`-o` only one is kept).
+    voxel_size : sequence of float or None, optional
+        Voxel size per axis (for the distances), default 1.
+    distance_weighting : {None, "inverse", "inverse_squared"}, optional
+        Weights of the offsets (default ``None``: all 1).
+    radius : float or None, optional
+        Radius (in the units of ``voxel_size``) for ``neighbourhood="radius"``.
+    axes : sequence of int or None, optional
+        Restrict the neighbourhood to offsets along these axes (e.g. ``(1,
+        2)`` for in-plane neighbours of a 3D image).  Default: all axes.
+
+    Examples
+    --------
+    >>> from parallelproj.operators import NeighbourDifference
+    >>> D = NeighbourDifference((4, 5, 6), "full", voxel_size=(2.0, 2.0, 3.0),
+    ...                         distance_weighting="inverse")
+    >>> D.out_shape
+    (13, 4, 5, 6)
+    >>> D.offsets[:5]
+    ((1, 0, 0), (0, 1, 0), (1, 1, 0), (1, -1, 0), (0, 0, 1))
+    >>> [round(w, 4) for w in D.offset_weights[:5]]
+    [1.0, 1.0, 0.7071, 0.7071, 0.6667]
+    """
+
+    def __init__(
+        self,
+        in_shape: tuple[int, ...],
+        neighbourhood: str | Sequence[Sequence[int]] = "full",
+        *,
+        voxel_size: Sequence[float] | None = None,
+        distance_weighting: str | None = None,
+        radius: float | None = None,
+        axes: Sequence[int] | None = None,
+    ) -> None:
+        in_shape = tuple(int(n) for n in in_shape)
+        ndim = len(in_shape)
+        if not 1 <= ndim <= 4:
+            raise ValueError("only 1 to 4 dimensions supported")
+        vs = np.ones(ndim) if voxel_size is None else np.asarray(voxel_size, dtype=float)
+        if vs.shape != (ndim,) or np.any(vs <= 0):
+            raise ValueError("voxel_size must have one positive value per axis")
+        axes = tuple(range(ndim)) if axes is None else tuple(int(a) % ndim for a in axes)
+
+        if isinstance(neighbourhood, str):
+            if neighbourhood == "axis":
+                cand = [tuple(int(a == d) for d in range(ndim)) for a in axes]
+            elif neighbourhood == "full":
+                cand = list(itertools.product((-1, 0, 1), repeat=ndim))
+            elif neighbourhood == "radius":
+                if radius is None or radius <= 0:
+                    raise ValueError("neighbourhood='radius' needs radius > 0")
+                reach = [int(np.floor(radius / v)) for v in vs]
+                cand = [
+                    o
+                    for o in itertools.product(*(range(-r, r + 1) for r in reach))
+                    if np.linalg.norm(np.asarray(o) * vs) <= radius * (1 + 1e-12)
+                ]
+            else:
+                raise ValueError(f"unknown neighbourhood {neighbourhood!r}")
+        else:
+            cand = [tuple(int(v) for v in o) for o in neighbourhood]
+            if any(len(o) != ndim for o in cand):
+                raise ValueError(f"offsets must have {ndim} components")
+
+        offsets: list[tuple[int, ...]] = []
+        for o in cand:
+            if not any(o):
+                continue
+            if any(o[d] != 0 for d in range(ndim) if d not in axes):
+                continue
+            first = next(v for v in o if v != 0)
+            o = o if first > 0 else tuple(-v for v in o)
+            if o not in offsets:
+                offsets.append(o)
+        if not offsets:
+            raise ValueError("the neighbourhood contains no offsets")
+        # deterministic order: by distance, then leading axes first (so that
+        # "axis" has the channel order of FiniteForwardDifference)
+        offsets.sort(key=lambda o: (round(float(np.linalg.norm(np.asarray(o) * vs)), 12), tuple(-v for v in o)))
+
+        dist = tuple(float(np.linalg.norm(np.asarray(o) * vs)) for o in offsets)
+        d0 = float(vs.min())
+        if distance_weighting is None:
+            w = tuple(1.0 for _ in offsets)
+        elif distance_weighting == "inverse":
+            w = tuple(d0 / d for d in dist)
+        elif distance_weighting == "inverse_squared":
+            w = tuple((d0 / d) ** 2 for d in dist)
+        else:
+            raise ValueError(f"unknown distance_weighting {distance_weighting!r}")
+
+        self._in_shape = in_shape
+        self._ndim = ndim
+        self._offsets = tuple(offsets)
+        self._distances = dist
+        self._offset_weights = w
+        self._voxel_size = tuple(float(v) for v in vs)
+        self._distance_weighting = distance_weighting
+        # aligned slices: x[nb] are the neighbours of the voxels x[ce]
+        self._slices = []
+        for o in self._offsets:
+            ce, nb = [], []
+            for n, v in zip(in_shape, o):
+                if v >= 0:
+                    ce.append(slice(0, n - v))
+                    nb.append(slice(v, n))
+                else:
+                    ce.append(slice(-v, n))
+                    nb.append(slice(0, n + v))
+            self._slices.append((tuple(ce), tuple(nb)))
+        super().__init__()
+
+    @property
+    def in_shape(self) -> tuple[int, ...]:
+        """shape of the input array"""
+        return self._in_shape
+
+    @property
+    def out_shape(self) -> tuple[int, ...]:
+        """shape of the output array ``(n_offsets, *in_shape)``"""
+        return (len(self._offsets),) + self._in_shape
+
+    @property
+    def ndim(self) -> int:
+        """number of dimensions of the input array"""
+        return self._ndim
+
+    @property
+    def offsets(self) -> tuple[tuple[int, ...], ...]:
+        """integer offsets :math:`o_k` (one per output channel)"""
+        return self._offsets
+
+    @property
+    def distances(self) -> tuple[float, ...]:
+        """neighbour distances :math:`\\| o_k \\odot \\text{voxel\\_size} \\|`"""
+        return self._distances
+
+    @property
+    def offset_weights(self) -> tuple[float, ...]:
+        """distance weights :math:`w_k` of the offsets (all 1 without distance weighting)"""
+        return self._offset_weights
+
+    @property
+    def voxel_size(self) -> tuple[float, ...]:
+        """voxel size used for the distances"""
+        return self._voxel_size
+
+    def pair_weights(self, x: Array) -> Array:
+        """:attr:`offset_weights` broadcast to :attr:`out_shape`.
+
+        Same namespace, device and dtype as ``x`` (an array of the input or
+        output shape); entries of pairs outside the image are 0.
+        """
+        xp = array_api_compat.get_namespace(x)
+        w = xp.zeros(self.out_shape, dtype=x.dtype, device=device(x))
+        for k, (ce, _) in enumerate(self._slices):
+            w[(k,) + ce] = self._offset_weights[k]
+        return w
+
+    def _apply(self, x: Array) -> Array:
+        xp = array_api_compat.get_namespace(x)
+        g = xp.zeros(self.out_shape, dtype=x.dtype, device=device(x))
+        for k, (ce, nb) in enumerate(self._slices):
+            g[(k,) + ce] = x[nb] - x[ce]
+        return g
+
+    def _adjoint(self, y: Array) -> Array:
+        xp = array_api_compat.get_namespace(y)
+        res = xp.zeros(self.in_shape, dtype=y.dtype, device=device(y))
+        for k, (ce, nb) in enumerate(self._slices):
+            yk = y[(k,) + ce]
+            res[nb] += yk
+            res[ce] -= yk
+        return res
+
+    def _abs_apply(self, x: Array) -> Array:
+        xp = array_api_compat.get_namespace(x)
+        g = xp.zeros(self.out_shape, dtype=x.dtype, device=device(x))
+        for k, (ce, nb) in enumerate(self._slices):
+            g[(k,) + ce] = x[nb] + x[ce]
+        return g
+
+    def _abs_adjoint(self, y: Array) -> Array:
+        xp = array_api_compat.get_namespace(y)
+        res = xp.zeros(self.in_shape, dtype=y.dtype, device=device(y))
+        for k, (ce, nb) in enumerate(self._slices):
+            yk = y[(k,) + ce]
+            res[nb] += yk
+            res[ce] += yk
+        return res
+
+    def _abs_sq_adjoint(self, y: Array) -> Array:
+        # the elements are 0 and +-1, so |D|^2 = |D|
+        return self._abs_adjoint(y)
 
 
 class GradientFieldProjectionOperator(LinearOperator):

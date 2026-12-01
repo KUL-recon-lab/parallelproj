@@ -27,6 +27,31 @@ New features
     Gaussian by < 1e-6 (relative to the maximum). The listmode forward
     projection uses 256 CUDA threads per block (faster with the table, #165).
 
+- **Neighbourhoods with distance weighting for the priors.** (`#194
+  <https://github.com/KUL-recon-lab/parallelproj/issues/194>`_)
+
+  - new :class:`.NeighbourDifference` operator: differences
+    :math:`x_{j + o_k} - x_j` for a configurable set of neighbour offsets
+    (``"axis"``, ``"full"`` 3^d - 1 neighbourhood, ``"radius"``, explicit
+    offsets, optionally restricted to some axes), every pair once (as in
+    STIR), with ``adjoint`` and the ``abs_*`` methods; ``"axis"`` equals
+    :class:`.FiniteForwardDifference`;
+  - optional distance weighting (``"inverse"``, ``"inverse_squared"``) with
+    the neighbour distances for non-isotropic voxels, available as
+    ``offset_weights`` / ``pair_weights(x)``;
+  - :class:`.RelativeDifferencePrior` uses the distance weights of its
+    ``diff_op`` automatically (the value with the full 3 x 3 x 3 neighbourhood
+    and inverse-distance weights equals STIR's RDP);
+  - :class:`.LogCosh` has element-wise ``weights`` (value, derivatives and
+    majorizer), so that weighted log-cosh priors of neighbour differences are
+    ``C2AffineObjective(LogCosh(..., weights=D.pair_weights(x)), D)``
+    (:class:`.HalfSquaredL2Deviation` already had weights);
+  - the RDP example with angular subsets uses the full neighbourhood with
+    inverse-distance weights;
+  - removed the examples-only helpers ``neighbor_offsets``,
+    ``neighbor_difference_and_sum``, ``neighbor_product``, ``SmoothFunction``
+    and ``RDP`` from ``parallelproj._examples_utils``.
+
 - **Relative difference prior with a separable majorizer.** (`#192
   <https://github.com/KUL-recon-lab/parallelproj/issues/192>`_)
 
@@ -61,7 +86,6 @@ New features
     subset methods that converge (SVRG, and MAP-EM with variance-reduced
     statistics: sEM-VR of Chen et al. 2018 and a SAGA-type MAP-EM) with the
     RDP and a 2D projector with angular subsets;
-  - the examples-only ``parallelproj._examples_utils.RDP`` is deprecated.
 
 - **New "Theory" section in the documentation**: the reconstruction problem
   (Poisson log-likelihood and smooth priors), majorize-minimize (MLEM,
