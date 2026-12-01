@@ -73,10 +73,23 @@ All priors here are sums over pairs of neighbouring voxels :math:`(j, k)`
      - :math:`\dfrac{(x_j - x_k)^2}{x_j + x_k + \gamma |x_j - x_k| + \varepsilon}`
      - :class:`.RelativeDifferencePrior`
 
-:math:`G` is the finite difference operator
-(:class:`.FiniteForwardDifference`, :math:`(Gx)_{jk} = x_k - x_j` for the
-neighbours along the axes); the quadratic and log-cosh priors are functions
-of :math:`Gx` only and are built as ``C2AffineObjective(prior, G)``.
+:math:`G` is a difference operator, :math:`(Gx)_{jk} = x_k - x_j` for every
+pair of neighbours: :class:`.FiniteForwardDifference` for the neighbours
+along the axes, :class:`.NeighbourDifference` for other neighbourhoods (e.g.
+the full 3 x 3 x 3 neighbourhood).  The quadratic and log-cosh priors are
+functions of :math:`Gx` only and are built as ``C2AffineObjective(prior,
+G)``; the RDP takes the operator as ``diff_op``.
+
+**Neighbourhood and distance weights.**  The nearest neighbours along the
+axes are the simplest choice; the full neighbourhood (8 neighbours in 2D, 26
+in 3D) is more isotropic.  Neighbours further away should count less:
+:class:`.NeighbourDifference` with ``distance_weighting="inverse"`` gives every
+pair the weight :math:`d_0 / d_{jk}`, where :math:`d_{jk}` is the distance of
+the voxel centres (non-isotropic voxels included) and :math:`d_0` the smallest
+voxel size.  These weights multiply the pair terms (they are *pair weights*
+:math:`w_{jk}`, not a scaling of the differences, which would change the
+shape of non-quadratic potentials): the RDP uses them automatically, the
+log-cosh and quadratic priors get them as ``weights=G.pair_weights(x)``.
 
 - The **quadratic** prior smooths everything, including edges.
 - **Log-cosh** behaves quadratically for differences much smaller than
@@ -112,9 +125,9 @@ Prior weights and parameters
   image (e.g. an early OSEM image smoothed by a few voxels) so that the noise
   of the image does not enter the weights
   (:meth:`.RelativeDifferencePrior.kappa_weights`).
-- Other weights: inverse neighbour distances (for diagonal neighbours), or
+- Other weights: the distance weights of the neighbourhood (see above), or
   anatomical (Bowsher-type) weights that only keep the most similar
-  neighbours in an MR or CT image.
+  neighbours in an MR or CT image.  All weights multiply.
 
 The objective in practice
 -------------------------

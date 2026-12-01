@@ -34,12 +34,6 @@ def test_module_exposes_expected_names() -> None:
         "RadonObjectSequence",
         "RadonDisk",
         "RadonSquare",
-        "neighbor_offsets",
-        "neighbor_difference_and_sum",
-        "neighbor_product",
-        "SmoothFunction",
-        "SmoothFunctionWithDiagonalHessian",
-        "RDP",
     ):
         assert hasattr(ex, name), f"missing {name}"
 
@@ -123,24 +117,6 @@ def test_radon_objects_construct() -> None:
     seq = ex.RadonObjectSequence([disk])
     assert len(seq) == 1
     assert seq[0] is disk
-
-
-def test_neighbor_helpers() -> None:
-    x = np.reshape(np.arange(3 * 3 * 3, dtype=np.float32), (3, 3, 3))
-    offsets = ex.neighbor_offsets(x.ndim)
-    assert len(offsets) > 0
-    diff, ssum = ex.neighbor_difference_and_sum(x, np)
-    assert diff.shape[-3:] == x.shape
-    assert ssum.shape[-3:] == x.shape
-
-
-def test_rdp_prior_construct_and_call() -> None:
-    in_shape = (4, 4, 2)
-    x = np.ones(in_shape, dtype=np.float32)
-    with pytest.warns(DeprecationWarning, match="RelativeDifferencePrior"):
-        rdp = ex.RDP(in_shape, np, "cpu", voxel_size=np.asarray([1.0, 1.0, 1.0]))
-    val = rdp(x)
-    assert np.isfinite(float(val))
 
 
 def test_iterations_for_device(capsys, monkeypatch) -> None:
