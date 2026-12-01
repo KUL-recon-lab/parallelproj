@@ -206,14 +206,18 @@ have the same :math:`H`, and their :math:`c^*` differ only by the factor
 
 **Why this is useful.**
 
-- :math:`H` is computed **once per** :math:`\gamma` (about 20 s, then cached
-  on disk), on 33 x 33 nodes: :math:`r` linear in :math:`[0, 1]` and
+- :math:`H` is computed **once per** :math:`\gamma`, on 33 x 33 nodes: :math:`r` linear in :math:`[0, 1]` and
   :math:`\log_{10} t` linear in :math:`[-6, 6]` (:math:`t` spans many orders
   of magnitude, hence a logarithmic grid).  During reconstruction, every
   pair needs only :math:`r`, :math:`t`, a bilinear interpolation in the table
-  and a division -- about as cheap as the gradient.
-- :math:`H` is a tame function: for :math:`\gamma \leq 20` it stays
-  between about 0.1 and 8 (table below) and varies smoothly, so a small table interpolates it accurately.
+  and a division -- about as cheap as the gradient.  The tables for
+  :math:`\gamma \in \{0, 1, 2, 4, 8, 16, 32\}` ship with parallelproj as a
+  JSON file (``parallelproj/_rdp_tables.json``, with metadata and the index
+  layout, readable from any language); other values of :math:`\gamma` are
+  computed on first use (about 20 s) and then cached on disk.
+- :math:`H` is a tame function: for :math:`\gamma \leq 32` it stays
+  between about 0.06 and 8 (table below) and varies smoothly, so a small
+  table interpolates it accurately.
   The table values are raised by a small safety margin (at least 1.5 %,
   more where the interpolation error is larger) so that the interpolated
   :math:`c` is never below :math:`c^*` (:class:`.RelativeDifferencePotential`).
@@ -259,7 +263,7 @@ Some values of :math:`H`:
      - :math:`4`
    * - one voxel 0, :math:`t \to 0`
      - :math:`8` (:math:`\gamma = 0`), :math:`8/9` (:math:`\gamma = 2`),
-       :math:`\approx 0.1` (:math:`\gamma = 20`)
+       :math:`\approx 0.062` (:math:`\gamma = 32`)
    * - :math:`t \to \infty` (:math:`\varepsilon` dominates)
      - :math:`4`
 
@@ -279,19 +283,19 @@ The worst case over :math:`(r, t)` of the ratio
      - 2
      - 3
      - 5
-     - 20
+     - 32
    * - hot voxel (pushed down by the prior)
      - 5e-13
      - 2e-13
      - 1e-13
      - 5e-14
-     - 4e-15
+     - 2e-15
    * - cold voxel (pulled up by the prior)
      - 0.83
      - 0.67
      - 0.40
      - 0.19
-     - 0.017
+     - 0.007
 
 With the criterion :math:`c' \geq c / 2` of :doc:`mm`: for the cold voxel
 :math:`2 \operatorname{diag}(\nabla^2 R)` is safe up to :math:`\gamma
