@@ -115,7 +115,7 @@ def _prebuild_rdp_tables() -> None:
         import multiprocessing
 
         ctx = multiprocessing.get_context("spawn")  # no fork of a threaded process
-        with ProcessPoolExecutor(max_workers=_available_cpus(), mp_context=ctx) as ex:
+        with ProcessPoolExecutor(max_workers=_num_workers, mp_context=ctx) as ex:
             list(ex.map(build_table, (0.0, 2.0, 4.0, 20.0)))
     except Exception as e:  # noqa: BLE001
         print(f"prebuilding the RDP tables failed: {e}")

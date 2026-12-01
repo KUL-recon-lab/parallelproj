@@ -48,14 +48,15 @@ build:
         #   -d ...          where to cache parsed-doctree pickles
         #   -D language=en  match RTD's default
         #
-        # Examples run serially on RTD (SPHINX_GALLERY_PARALLEL=1): with
-        # sphinx-gallery's parallel (joblib / loky) workers, RTD builds hung
-        # in about half of the cases until RTD's 15 min limit (the command
-        # did not even end after sphinx-build was stopped), while the serial
-        # run takes about 6 min for all examples on RTD's 2 CPUs.
+        # Examples run serially and single-threaded on RTD
+        # (SPHINX_GALLERY_PARALLEL=1, OMP_NUM_THREADS=1).  With more than one
+        # thread (parallel sphinx-gallery workers, or OpenMP / PyTorch threads
+        # in a serial run), RTD builds hung in about half of the cases until
+        # RTD's 15 min limit, and the command could not even be stopped.  The
+        # serial single-threaded run takes about 6 min for all examples.
         #
         # ``timeout 750`` is a safety net: it stops sphinx-build before RTD's
         # 15 min limit (counted from the creation of the build, ~90 s before
         # sphinx-build starts) kills the build, so that RTD keeps the build
         # log, with the start / end time of every example.
-        - SPHINX_GALLERY_PARALLEL=1 pixi run -e docs timeout -k 10 750 sphinx-build -T -W --keep-going -b html -d docs/_build/doctrees -D language=en docs $READTHEDOCS_OUTPUT/html
+        - SPHINX_GALLERY_PARALLEL=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 pixi run -e docs timeout -k 10 750 sphinx-build -T -W --keep-going -b html -d docs/_build/doctrees -D language=en docs $READTHEDOCS_OUTPUT/html
