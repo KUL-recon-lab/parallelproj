@@ -228,7 +228,9 @@ scenarios = {}
 for counts_name, counts in total_counts.items():
     x_true = (counts / trues_per_unit_activity) * phantom
     trues = A(x_true)
-    contamination = xp.full(A.out_shape, 0.5 * float(xp.mean(trues)), device=dev)
+    contamination = xp.full(
+        A.out_shape, 0.5 * float(xp.mean(trues)), dtype=xp.float32, device=dev
+    )
     y = xp.asarray(
         rng.poisson(to_numpy_array(trues + contamination)), dtype=xp.float32, device=dev
     )
