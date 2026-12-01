@@ -89,9 +89,10 @@ def _available_cpus() -> int:
 # ``SPHINX_GALLERY_PARALLEL`` overrides the number of example workers
 _num_workers = int(os.environ.get("SPHINX_GALLERY_PARALLEL", 0)) or _available_cpus()
 if not _build_no_examples:
-    # one thread per example worker: the workers already use all CPUs
+    # threads per example worker: the available CPUs shared by the workers
+    _threads = str(max(1, _available_cpus() // _num_workers))
     for _var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
-        os.environ.setdefault(_var, "1")
+        os.environ.setdefault(_var, _threads)
     print(
         f"sphinx-gallery: {_num_workers} worker(s) (os.cpu_count() = {os.cpu_count()}), "
         f"OMP_NUM_THREADS = {os.environ.get('OMP_NUM_THREADS')}"
@@ -114,7 +115,7 @@ def _prebuild_rdp_tables() -> None:
         import multiprocessing
 
         ctx = multiprocessing.get_context("spawn")  # no fork of a threaded process
-        with ProcessPoolExecutor(max_workers=_num_workers, mp_context=ctx) as ex:
+        with ProcessPoolExecutor(max_workers=_available_cpus(), mp_context=ctx) as ex:
             list(ex.map(build_table, (0.0, 2.0, 4.0, 20.0)))
     except Exception as e:  # noqa: BLE001
         print(f"prebuilding the RDP tables failed: {e}")
