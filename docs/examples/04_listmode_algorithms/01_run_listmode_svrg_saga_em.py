@@ -5,7 +5,7 @@ Listmode SVRG and SAGA-EM with the relative difference prior
 :bdg-primary:`reconstruction` :bdg-secondary:`advanced` :bdg-light:`CPU or GPU`
 
 The subset methods of
-:ref:`sphx_glr_auto_examples_03_algorithms_01_run_sgd_svrg.py` -- OS-MAP-EM,
+:ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py` -- OS-MAP-EM,
 SVRG and SAGA-EM -- reconstruct **TOF listmode data** with the relative
 difference prior (RDP) with exactly the same update formulas.  Only the
 subset back projection of the ratio changes: every event is a bin with one
@@ -28,7 +28,7 @@ the (sinogram) forward model of all possible LORs.
 **Prerequisites:**
 :ref:`sphx_glr_auto_examples_04_listmode_algorithms_00_run_listmode_mlem_osem_svrg.py`
 (listmode data, objective and subsets) and
-:ref:`sphx_glr_auto_examples_03_algorithms_01_run_sgd_svrg.py`
+:ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`
 (the algorithms, for sinograms).
 
 .. note::

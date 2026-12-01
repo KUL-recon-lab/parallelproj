@@ -84,7 +84,7 @@ an edge, while :math:`\omega(t)` decays only like :math:`1/|t|`: for an
 edge-preserving setting (small :math:`\delta`) the Hessian diagonal, and
 :math:`2 \operatorname{diag}(\nabla^2 R)`, can be orders of magnitude too
 small at edges.  See
-:ref:`sphx_glr_auto_examples_03_algorithms_08_run_svrg_preconditioners.py`.
+:ref:`sphx_glr_auto_examples_03_algorithms_03_run_majorizer_curvature.py`.
 
 The relative difference prior
 -----------------------------
@@ -190,7 +190,7 @@ with :math:`2 \operatorname{diag}(\nabla^2 R)` typically works for
 :math:`\gamma = 2` and becomes non-monotone or diverges for :math:`\gamma
 \gtrsim 3`, while preconditioned gradient methods can fail already for
 :math:`\gamma = 2` (:doc:`preconditioners`).  See
-:ref:`sphx_glr_auto_examples_03_algorithms_09_run_rdp_majorizer.py`.
+:ref:`sphx_glr_auto_examples_03_algorithms_03_run_majorizer_curvature.py`.
 
 Summary
 -------

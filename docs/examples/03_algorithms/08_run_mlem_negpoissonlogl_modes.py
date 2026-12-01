@@ -21,7 +21,7 @@ construct such a mismatch in a 1D toy problem and run MLEM in both modes.
   on cupy / torch), while the default mode runs unharmed.
 
 **Prerequisites:**
-:ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem_svrg.py`
+:ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py`
 (MLEM as EM-preconditioned gradient descent).
 """
 
@@ -262,7 +262,7 @@ print(f"eps mode: recon peak {float(xp.max(x)):.5g} (true amplitude {amp:.5g})")
 #
 # .. seealso::
 #
-#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_08_run_svrg_preconditioners.py`
-#    -- preconditioners for SVRG with weak and strong priors.
+#    **Next:** :ref:`sphx_glr_auto_examples_04_listmode_algorithms_00_run_listmode_mlem_osem_svrg.py`
+#    -- MLEM, OSEM and SVRG with listmode data.
 
 # sphinx_gallery_thumbnail_number = 1

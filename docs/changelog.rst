@@ -65,6 +65,30 @@ New features
     Gaussian by < 1e-6 (relative to the maximum). The listmode forward
     projection uses 256 CUDA threads per block (faster with the table, #165).
 
+- **Reconstruction examples restructured.** (`#195
+  <https://github.com/KUL-recon-lab/parallelproj/issues/195>`_) The sinogram
+  reconstruction gallery has 9 instead of 11 examples, in a learning order,
+  and all MAP examples use :class:`.PairwisePrior`:
+
+  - 00 MLEM and OSEM (short; why OSEM does not converge), 01 FBP, 02 MAP-EM
+    with a smooth prior (quadratic, log-cosh, RDP), 03 why the curvature of
+    the prior must be a majorizer (RDP with :math:`\gamma` = 4 versus 20,
+    :math:`\kappa`, preconditioner floor, log-cosh), 04 subset methods that
+    converge (SVRG and SAGA-EM against OS-MAP-EM, RDP with
+    :math:`\gamma` = 4, 3D TOF), 05 PDHG / SPDHG with DTV, 06 TOF variance,
+    07 memory-mapped OSEM, 08 NegPoissonLogL modes;
+  - listmode 01: listmode SVRG and SAGA-EM with the RDP (replaces SGD / SVRG
+    with log-cosh);
+  - transmission (MAPTR, MLAA): log-cosh via
+    ``PairwisePrior(LogCoshPotential(delta), ...)``;
+  - removed: the SVRG preconditioner comparison (its core, the majorizer
+    and the floor, is in example 03) and the 2D RDP subset example (replaced
+    by example 04); example files were renamed, so links to the old example
+    pages change;
+  - Theory: the EM surrogate is derived step by step with Jensen's
+    inequality; SAGA-EM fills its store at the start image (filling it during
+    the OSEM warm start was slower and erratic in 3D).
+
 - **PairwisePrior: one class for the quadratic, log-cosh and relative
   difference priors.** (`#198
   <https://github.com/KUL-recon-lab/parallelproj/issues/198>`_, `#196
@@ -144,11 +168,12 @@ New features
     examples with a **floor** :math:`\tilde x = \max(x, 10^{-3} \bar x)`,
     so that voxels set to 0 by a step are not stuck at 0. The SGD / SVRG
     examples (sinogram and listmode) and the preconditioner comparison use it;
-  - new example :ref:`sphx_glr_auto_examples_03_algorithms_09_run_rdp_majorizer.py`;
-  - new example :ref:`sphx_glr_auto_examples_03_algorithms_10_run_rdp_svrg_saga.py`:
+  - new example :ref:`sphx_glr_auto_examples_03_algorithms_03_run_majorizer_curvature.py`;
+  - new example (2D projector, angular subsets; replaced in 3.0 by the 3D
+    TOF example :ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`):
     subset methods that converge (SVRG, and MAP-EM with variance-reduced
     statistics: sEM-VR of Chen et al. 2018 and a SAGA-type MAP-EM) with the
-    RDP and a 2D projector with angular subsets;
+    RDP;
 
 - **New "Theory" section in the documentation**: the reconstruction problem
   (Poisson log-likelihood and smooth priors), majorize-minimize (MLEM,

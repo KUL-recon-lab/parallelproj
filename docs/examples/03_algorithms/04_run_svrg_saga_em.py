@@ -29,9 +29,9 @@ The theory is in :doc:`/theory/subset_algorithms`.
 - how OS-MAP-EM, SVRG and SAGA-EM compare in data passes.
 
 **Prerequisites:**
-:ref:`sphx_glr_auto_examples_03_algorithms_04_run_depierro.py` (MAP-EM with
+:ref:`sphx_glr_auto_examples_03_algorithms_02_run_map_em.py` (MAP-EM with
 :class:`.PairwisePrior`) and
-:ref:`sphx_glr_auto_examples_03_algorithms_09_run_rdp_majorizer.py` (the
+:ref:`sphx_glr_auto_examples_03_algorithms_03_run_majorizer_curvature.py` (the
 curvature of the prior and the preconditioner floor).
 
 .. note::
@@ -221,7 +221,7 @@ kappa = kappa / float(xp.sqrt(xp.mean(kappa[x_true > 0] ** 2)))
 #
 # The RDP as a :class:`.PairwisePrior` with the full 3 x 3 x 3 neighbourhood
 # (inverse-distance weights) and :math:`\kappa`, as in
-# :ref:`sphx_glr_auto_examples_03_algorithms_04_run_depierro.py`.  The prior
+# :ref:`sphx_glr_auto_examples_03_algorithms_02_run_map_em.py`.  The prior
 # costs no projections, so all algorithms below use its **exact** gradient
 # and majorizer curvature in every update; only the data term is split into
 # subsets.  The objective :math:`\Phi = D + \beta R` (with :math:`D` summed in
@@ -428,7 +428,12 @@ fig.show()
 #   iterates positive and needs no step size and no anchor passes.
 # - Both store one image per subset; the memory is dominated by the data.
 #   The same algorithms with listmode data:
-#   :ref:`sphx_glr_auto_examples_04_listmode_algorithms_01_run_listmode_sgd_svrg.py`.
+#   :ref:`sphx_glr_auto_examples_04_listmode_algorithms_01_run_listmode_svrg_saga_em.py`.
+#
+# .. seealso::
+#
+#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_05_run_pdhg_spdhg_dtv.py`
+#    -- PDHG and SPDHG with a non-smooth prior (directional total variation).
 #
 # References
 # ----------

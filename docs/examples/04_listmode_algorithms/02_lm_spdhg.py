@@ -21,7 +21,7 @@ with a converged sinogram PDHG reconstruction.
 - how fast LM-SPDHG converges compared with sinogram PDHG.
 
 **Prerequisites:**
-:ref:`sphx_glr_auto_examples_03_algorithms_02_run_pdhg_spdhg_dtv.py`
+:ref:`sphx_glr_auto_examples_03_algorithms_05_run_pdhg_spdhg_dtv.py`
 (PDHG and SPDHG with sinograms) and
 :ref:`sphx_glr_auto_examples_04_listmode_algorithms_00_run_listmode_mlem_osem_svrg.py`
 (listmode data and projectors).

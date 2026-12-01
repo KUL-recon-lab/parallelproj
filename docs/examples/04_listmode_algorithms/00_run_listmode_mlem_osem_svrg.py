@@ -24,7 +24,7 @@ partitioning*, so the same update code runs for sinograms and listmode.
   :class:`.C1Function` interface, runs on sinogram and listmode objectives.
 
 **Prerequisites:**
-:ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem_svrg.py`
+:ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py`
 (MLEM, OSEM and SVRG for sinograms) and
 :ref:`sphx_glr_auto_examples_02_pet_sinogram_projections_04_run_pet_listmode_projector.py`
 (listmode projector).
@@ -865,7 +865,7 @@ for img, title in recons:
 #
 # .. seealso::
 #
-#    **Next:** :ref:`sphx_glr_auto_examples_04_listmode_algorithms_01_run_listmode_sgd_svrg.py`
+#    **Next:** :ref:`sphx_glr_auto_examples_04_listmode_algorithms_01_run_listmode_svrg_saga_em.py`
 #    -- listmode SVRG and SAGA-EM with the relative difference prior.
 
 # sphinx_gallery_thumbnail_number = 3

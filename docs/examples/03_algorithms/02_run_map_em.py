@@ -32,7 +32,7 @@ The theory behind the update is in :doc:`/theory/mm` and
 :doc:`/theory/curvature`.
 
 **Prerequisites:**
-:ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem_svrg.py`
+:ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py`
 (MLEM and the forward model).
 """
 
@@ -81,7 +81,7 @@ num_iter = iterations_for_device(dev, cpu=40, gpu=200, what="MAP-EM iterations")
 # The small scanner (16 sides, 5 rings) and the 55 x 55 x 8 image (2 mm
 # voxels) of the other examples, non-TOF (every MAP-EM iteration uses all
 # data; TOF is used with subsets in
-# :ref:`sphx_glr_auto_examples_03_algorithms_10_run_rdp_svrg_saga.py`).  The
+# :ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`).  The
 # forward model :math:`A` combines a resolution model (2 mm FWHM), the
 # projector and attenuation; the contamination :math:`s` is constant (half
 # the mean of the trues).  The ground truth is an elliptic cylinder
@@ -321,11 +321,11 @@ fig.show()
 #   more contrast than the quadratic prior.
 # - MAP-EM uses all data in every iteration and converges slowly; subset
 #   methods that converge are shown in
-#   :ref:`sphx_glr_auto_examples_03_algorithms_10_run_rdp_svrg_saga.py`.
+#   :ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`.
 #
 # .. seealso::
 #
-#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_09_run_rdp_majorizer.py`
+#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_03_run_majorizer_curvature.py`
 #    -- why the curvature in the update must be a majorizer (and what goes
 #    wrong with twice the Hessian diagonal).
 #

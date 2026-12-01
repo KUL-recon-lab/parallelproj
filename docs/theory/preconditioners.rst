@@ -38,7 +38,7 @@ of the data term in voxel :math:`j` is approximated by :math:`S_j / x_j`
   Hessian diagonal or :math:`2 \operatorname{diag}(\nabla^2 R)`, :math:`p`
   can be orders of magnitude too large in exactly the voxels where the prior
   is strongly curved (edges of an edge-preserving prior), and steps of size 1
-  overshoot (:ref:`sphx_glr_auto_examples_03_algorithms_08_run_svrg_preconditioners.py`).
+  overshoot (:ref:`sphx_glr_auto_examples_03_algorithms_03_run_majorizer_curvature.py`).
 - :math:`\tilde x` is :math:`x` with a floor, see below.
 - :math:`p` is recomputed only occasionally (e.g. at the anchor points of
   SVRG), since it changes slowly.
@@ -68,7 +68,7 @@ updates with :math:`s > 0` rarely produce exact zeros either), and it is
 used in the numerator *and* in the evaluation of the curvature.  Smoothing the
 image before computing :math:`p` (a common heuristic) also removes the zeros,
 but does not fix a curvature that is too small and does not make the steps
-monotone (:ref:`sphx_glr_auto_examples_03_algorithms_09_run_rdp_majorizer.py`).
+monotone (:ref:`sphx_glr_auto_examples_03_algorithms_03_run_majorizer_curvature.py`).
 
 The mask
 --------
@@ -93,7 +93,6 @@ Variants
 Examples
 --------
 
-- :ref:`sphx_glr_auto_examples_03_algorithms_01_run_sgd_svrg.py`
-- :ref:`sphx_glr_auto_examples_03_algorithms_08_run_svrg_preconditioners.py`
-- :ref:`sphx_glr_auto_examples_03_algorithms_09_run_rdp_majorizer.py`
-- :ref:`sphx_glr_auto_examples_04_listmode_algorithms_01_run_listmode_sgd_svrg.py`
+- :ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`
+- :ref:`sphx_glr_auto_examples_03_algorithms_03_run_majorizer_curvature.py`
+- :ref:`sphx_glr_auto_examples_04_listmode_algorithms_01_run_listmode_svrg_saga_em.py`

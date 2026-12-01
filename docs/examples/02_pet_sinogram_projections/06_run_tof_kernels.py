@@ -369,7 +369,7 @@ print(
 #
 # .. seealso::
 #
-#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem_svrg.py`
+#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py`
 #    -- the first image reconstruction example (MLEM, OSEM and SVRG).
 
 # sphinx_gallery_thumbnail_number = 1

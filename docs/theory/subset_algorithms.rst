@@ -115,13 +115,12 @@ Properties
   :footcite:p:`Neal1998,Hsiao2002,Mairal2015`) also converges, but per data
   pass it is hardly faster than MAP-EM without subsets.
 
-In a 2D test (:ref:`sphx_glr_auto_examples_03_algorithms_10_run_rdp_svrg_saga.py`),
-SVRG was fastest in the first data passes and SAGA-EM after about 15 passes;
-both reached a relative objective gap of :math:`10^{-3}` in about 40 - 50
-data passes, where OS-MAP-EM stalled at about :math:`5 \cdot 10^{-3}`.
-In 3D TOF tests with sinogram and listmode data
-(:ref:`sphx_glr_auto_examples_03_algorithms_01_run_sgd_svrg.py`,
-:ref:`sphx_glr_auto_examples_04_listmode_algorithms_01_run_listmode_sgd_svrg.py`;
+In a 2D test (non-TOF, 8 subsets), SVRG was fastest in the first data
+passes and SAGA-EM after about 15 passes; both reached a relative objective
+gap of :math:`10^{-3}` in about 40 - 50 data passes, where OS-MAP-EM stalled
+at about :math:`5 \cdot 10^{-3}`.  sEM-VR behaved like SVRG.  In 3D TOF tests with sinogram and listmode data
+(:ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`,
+:ref:`sphx_glr_auto_examples_04_listmode_algorithms_01_run_listmode_svrg_saga_em.py`;
 RDP with :math:`\gamma = 4`, :math:`\kappa`, 12 subsets), SVRG was ahead
 of SAGA-EM by one to two data passes, and both left OS-MAP-EM behind after
 about 4 data passes.
@@ -183,6 +182,16 @@ Practical recipe
    data pass, but the stored ratios then belong to very different images,
    and SAGA-EM was slower and erratic in its first epochs.)
 4. Monitor the objective (float64 sums) against data passes.
+
+Examples
+--------
+
+- :ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py` --
+  MLEM and OSEM: why OSEM does not converge.
+- :ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py` --
+  OS-MAP-EM, SVRG and SAGA-EM with sinogram data.
+- :ref:`sphx_glr_auto_examples_04_listmode_algorithms_01_run_listmode_svrg_saga_em.py` --
+  the same with listmode data.
 
 References
 ----------

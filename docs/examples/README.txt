@@ -26,7 +26,7 @@ a GPU, and can be downloaded as a Python script or a Jupyter notebook.
       Forward and back project an image with a sinogram projector.
 
    .. grid-item-card:: 3. Reconstruction
-      :link: sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem_svrg.py
+      :link: sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py
       :link-type: ref
 
       Reconstruct an image with MLEM and OSEM and compare their convergence.

@@ -36,7 +36,7 @@ RDP and, in short, for the log-cosh prior.  The theory is in
 - how to use spatially variant :math:`\\kappa_j \\kappa_k` weights.
 
 **Prerequisites:**
-:ref:`sphx_glr_auto_examples_03_algorithms_04_run_depierro.py` (MAP-EM with
+:ref:`sphx_glr_auto_examples_03_algorithms_02_run_map_em.py` (MAP-EM with
 :class:`.PairwisePrior`).
 """
 
@@ -432,9 +432,9 @@ fig.show()
 #
 #    The theory: :doc:`/theory/curvature` and :doc:`/theory/preconditioners`.
 #
-#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_10_run_rdp_svrg_saga.py`
-#    -- subset methods that converge (SVRG, sEM-VR, SAGA-EM) with the RDP and
-#    a 2D PET projector.
+#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`
+#    -- subset methods that converge (SVRG, SAGA-EM) with the RDP and 3D TOF
+#    data.
 #
 # References
 # ----------
