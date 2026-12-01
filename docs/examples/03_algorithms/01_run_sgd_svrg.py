@@ -1,38 +1,45 @@
 """
-Convergence comparison of SGD and SVRG with a logcosh prior
-===========================================================
+Subset methods that converge: SVRG and SAGA-EM
+==============================================
 
 :bdg-primary:`reconstruction` :bdg-secondary:`advanced` :bdg-light:`CPU or GPU`
 
-Adding an edge-preserving prior to the negative Poisson log-likelihood
-suppresses the noise of maximum-likelihood reconstructions, but the EM
-update no longer applies.  This example minimises such a regularised
-objective with two subset-based gradient methods: preconditioned
-**stochastic gradient descent (SGD)**, fast in the first epochs but without
-convergence guarantee, and **SVRG** (stochastic variance-reduced gradient),
-which converges in practice.  We compare their convergence per epoch and per
-full data pass.
+Ordered subsets make the first iterations of MLEM and MAP-EM almost
+:math:`m` times faster (:math:`m` subsets), but with a fixed number of
+subsets they do not converge: they end in a limit cycle around the solution.
+**Variance-reduced** subset methods keep the speed-up *and* converge.  This
+example reconstructs 3D TOF data with the relative difference prior and
+compares two of them with OS-MAP-EM:
+
+- **SVRG** :footcite:p:`Johnson2013`: preconditioned gradient steps with a
+  variance-reduced subset gradient,
+- **SAGA-EM**: De Pierro's MAP-EM update with a SAGA-type
+  :footcite:p:`Defazio2014` variance-reduced estimate of the back projection.
+
+The theory is in :doc:`/theory/subset_algorithms`.
 
 **You will learn**
 
-- how to build a smooth, edge-preserving logcosh prior from
-  :class:`.FiniteForwardDifference` and :class:`.LogCosh`,
-- how to split a regularised objective exactly into subset functions,
-- how to implement preconditioned SGD and SVRG for this objective,
-- how to compare the convergence of SGD and SVRG per epoch and per data pass.
+- how to set up subsets of a TOF sinogram and the subset back projections
+  :math:`r^{(k)}(x) = A_k^T (y_k / \\bar y_k(x))`,
+- how to write SVRG with the preconditioner of
+  :func:`.diagonal_em_preconditioner` (separable majorizer of the prior, floor)
+  and step size 1,
+- how to write SAGA-EM,
+- how OS-MAP-EM, SVRG and SAGA-EM compare in data passes.
 
 **Prerequisites:**
-:ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem_svrg.py`
-(forward model, subsets, OSEM and SVRG without prior).
+:ref:`sphx_glr_auto_examples_03_algorithms_04_run_depierro.py` (MAP-EM with
+:class:`.PairwisePrior`) and
+:ref:`sphx_glr_auto_examples_03_algorithms_09_run_rdp_majorizer.py` (the
+curvature of the prior and the preconditioner floor).
 
 .. note::
 
     To keep the documentation build short, this example runs **fewer
-    iterations on the CPU** than on a GPU (see the printed note below).
-    The results shown on CPU-only builds (e.g. on Read the Docs) are
-    therefore less converged.  Run the example on a GPU, or set the environment
-    variable ``PARALLELPROJ_EXAMPLES_FULL_ITERATIONS=1``, for converged
-    results.
+    epochs on the CPU** than on a GPU (see the printed notes below).  Run it
+    on a GPU, or set the environment variable
+    ``PARALLELPROJ_EXAMPLES_FULL_ITERATIONS=1``, for converged results.
 """
 
 # %%
@@ -44,14 +51,11 @@ full data pass.
 # GPU if available, otherwise the best available backend on the CPU.  The
 # same code runs unchanged on all of them.
 
-from __future__ import annotations
-
-from collections.abc import Sequence
 from copy import copy
 
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.ticker import MaxNLocator
+from scipy.ndimage import binary_erosion, gaussian_filter
 
 import parallelproj.operators
 import parallelproj.pet_lors
@@ -60,54 +64,49 @@ import parallelproj.projectors
 import parallelproj.tof
 from parallelproj import Array, to_numpy_array
 from parallelproj._examples_utils import (
+    EXAMPLE_COLORS,
     elliptic_cylinder_phantom,
     iterations_for_device,
-    show_vol_cuts,
     suggest_array_backend_and_device,
 )
 from parallelproj.functions import (
-    C1Function,
-    C2AffineObjective,
-    LogCosh,
     NegPoissonLogL,
+    PairwisePrior,
+    RelativeDifferencePotential,
     diagonal_em_preconditioner,
 )
+from parallelproj.operators import NeighbourDifference
 
 # to choose explicitly, e.g. suggest_array_backend_and_device("numpy", "cpu")
 xp, dev = suggest_array_backend_and_device()
 
 # %%
-# 1. Reconstruction settings
-# --------------------------
+# 1. Settings
+# -----------
 #
-# SGD and SVRG split the data into ``num_subsets`` subsets; an **epoch** is
-# one cycle through all subsets.  ``beta`` is the weight of the prior,
-# ``delta_rel`` its transition scale relative to the maximum of the ground
-# truth (see section 6).  ``count_factor`` scales the ground truth image, and
-# with it the number of counts (and the reconstructed values).
+# ``num_subsets`` subsets of the sinogram views; an **epoch** is one sweep
+# over all subsets.  The relative difference prior (RDP) has the
+# edge-preservation parameter ``gamma``, the smoothing ``eps`` (relative to
+# the background activity 1) and the weight ``beta``.
 
 num_subsets = 12
+num_epochs = iterations_for_device(dev, cpu=8, gpu=30, what="epochs")
+num_epochs_ref = 3 * num_epochs  # longer run for the reference optimum
 
-# fewer epochs on the CPU
-num_epochs = iterations_for_device(dev, cpu=5, gpu=240 // num_subsets, what="epochs")
-
-beta = 1.0
-delta_rel = 0.1
-
-# step size of the SGD and SVRG updates
-step_size = 1.0
-
-count_factor = 1.0
+gamma = 4.0
+eps = 1e-3
+beta = 3.0
 
 # %%
-# 2. Scanner, sinogram and image
-# ------------------------------
+# 2. Scanner, forward model and data
+# ----------------------------------
 #
-# The same small scanner (16 sides, 5 rings), span-1 sinogram and
-# 55 x 55 x 8 image (2 mm voxels) as in the previous example.  The ground
-# truth is an elliptic cylinder with hot and cold spherical inserts.
+# The small scanner (16 sides, 5 rings), span-1 sinogram and 55 x 55 x 8 image
+# (2 mm voxels) of the other examples, now with **TOF** (13 TOF bins of
+# 12 mm).  The forward model :math:`A` combines an image-based resolution
+# model (2 mm FWHM), the TOF projector and attenuation; the contamination
+# :math:`s` is constant (half the mean of the trues).
 
-num_rings = 5
 scanner = parallelproj.pet_scanners.RegularPolygonPETScannerGeometry(
     xp,
     dev,
@@ -115,516 +114,325 @@ scanner = parallelproj.pet_scanners.RegularPolygonPETScannerGeometry(
     num_sides=16,
     num_lor_endpoints_per_side=12,
     lor_spacing=2.3,
-    ring_positions=xp.linspace(-10, 10, num_rings, device=dev),
+    ring_positions=xp.linspace(-10, 10, 5, device=dev),
     symmetry_axis=2,
 )
-
 img_shape = (55, 55, 8)
 voxel_size = (2.0, 2.0, 2.0)
-
 lor_desc = parallelproj.pet_lors.RegularPolygonPETLORDescriptor(
     scanner,
     parallelproj.pet_lors.Michelogram(scanner.num_rings, max_ring_difference=2, span=1),
     radial_trim=10,
     sinogram_order=parallelproj.pet_lors.SinogramSpatialAxisOrder.RVP,
 )
-
 proj = parallelproj.projectors.RegularPolygonPETProjector(
     lor_desc, img_shape=img_shape, voxel_size=voxel_size
 )
 
-x_true = count_factor * elliptic_cylinder_phantom(
-    xp, dev, image_shape=img_shape, voxel_size=voxel_size
-)
-
-# %%
-# 3. Forward model :math:`\bar{y}(x) = A x + s`
-# ---------------------------------------------
-#
-# :math:`A` combines an image-based resolution model (Gaussian, 2 mm FWHM), a
-# TOF projector (13 TOF bins of 12 mm) and attenuation (water,
-# :math:`\mu` = 0.01 / mm, inside the phantom).  The attenuation sinogram has
-# no TOF axis; for TOF, ``xp.broadcast_to`` repeats it over the TOF bins
-# without copying data.  Leave out the ``proj.tof_parameters`` line to
-# reconstruct non-TOF data.
-
-x_att = 0.01 * xp.astype(x_true > 0, xp.float32)
-att_sino = xp.exp(-proj(x_att))
+x_true = elliptic_cylinder_phantom(xp, dev, image_shape=img_shape, voxel_size=voxel_size)
+att_sino = xp.exp(-proj(0.01 * xp.astype(x_true > 0, xp.float32)))
 
 proj.tof_parameters = parallelproj.tof.TOFParameters(
     num_tofbins=13, tofbin_width=12.0, sigma_tof=12.0
 )
-
-att_values = (
-    xp.broadcast_to(xp.expand_dims(att_sino, axis=-1), proj.out_shape)
-    if proj.tof
-    else att_sino
-)
-att_op = parallelproj.operators.ElementwiseMultiplicationOperator(att_values)
-
 res_model = parallelproj.operators.GaussianFilterOperator(
-    proj.in_shape, sigma=[2.0 / (2.3548 * float(vs)) for vs in proj.voxel_size]
+    img_shape, sigma=[2.0 / (2.3548 * vs) for vs in voxel_size]
 )
 
-pet_lin_op = parallelproj.operators.CompositeLinearOperator((att_op, proj, res_model))
 
-# %%
-# 4. Simulated data
-# -----------------
-#
-# Noise-free data :math:`A x_{true} + s` with a constant contamination
-# :math:`s` of half the mean of :math:`A x_{true}`, and a Poisson
-# realisation :math:`y` of them.
+def tof_attenuation(att: Array, p) -> parallelproj.operators.LinearOperator:
+    """attenuation (no TOF axis) repeated over the TOF bins of projector p"""
+    return parallelproj.operators.ElementwiseMultiplicationOperator(
+        xp.broadcast_to(xp.expand_dims(att, axis=-1), p.out_shape)
+    )
 
-noise_free_data = pet_lin_op(x_true)
 
-contamination = xp.full(
-    noise_free_data.shape,
-    0.5 * float(xp.mean(noise_free_data)),
-    device=dev,
-    dtype=xp.float32,
-)
+A = parallelproj.operators.CompositeLinearOperator((tof_attenuation(att_sino, proj), proj, res_model))
 
-noise_free_data += contamination
-
+trues = A(x_true)
+s = xp.full(trues.shape, 0.5 * float(xp.mean(trues)), dtype=xp.float32, device=dev)
 np.random.seed(1)
-y = xp.asarray(
-    np.random.poisson(to_numpy_array(noise_free_data)),
-    device=dev,
-    dtype=xp.float32,
-)
+y = xp.asarray(np.random.poisson(to_numpy_array(trues + s)), dtype=xp.float32, device=dev)
+print(f"{float(xp.sum(y)):.3g} counts")
 
 # %%
-# 5. Subset forward models :math:`A^k`
-# ------------------------------------
+# 3. Subsets
+# ----------
 #
-# The sinogram views are distributed over the subsets.  Each subset operator
-# :math:`A^k` chains the resolution model, a copy of the projector that
-# projects only the views of the subset, and the matching subset of the
-# attenuation sinogram.  The slices extract the subsets of the data and
-# contamination sinograms.
+# The views are distributed over the subsets (views :math:`k, k + m,
+# \dots`).  Every subset operator :math:`A_k` chains the resolution model, a
+# copy of the projector that projects only the views of the subset, and the
+# attenuation of these views.  The key quantity of all algorithms below is the
+# **subset back projection of the ratio**
+#
+# .. math::
+#
+#     r^{(k)}(x) = A_k^T \frac{y_k}{\bar y_k(x)}, \qquad
+#     \nabla D_k(x) = S_k - r^{(k)}(x), \qquad S_k = A_k^T 1,
+#
+# one subset forward and back projection (:math:`1/m` of a data pass).
 
-subset_views, subset_slices = proj.lor_descriptor.get_distributed_views_and_slices(
-    num_subsets, len(proj.out_shape)
-)
-# the attenuation sinogram has no TOF axis: slices for 3 dimensions
-_, subset_slices_non_tof = proj.lor_descriptor.get_distributed_views_and_slices(
-    num_subsets, 3
-)
-
-# clear the cached LOR endpoints since we create many copies of the projector
+subset_views, subset_slices = lor_desc.get_distributed_views_and_slices(num_subsets, len(proj.out_shape))
+_, subset_slices_att = lor_desc.get_distributed_views_and_slices(num_subsets, 3)
 proj.clear_cached_lor_endpoints()
 
-subset_linops = []
+A_k, y_k, s_k = [], [], []
 for k in range(num_subsets):
-    subset_proj = copy(proj)
-    subset_proj.views = subset_views[k]
-
-    subset_att_sino = att_sino[subset_slices_non_tof[k]]
-    subset_att_values = (
-        xp.broadcast_to(xp.expand_dims(subset_att_sino, axis=-1), subset_proj.out_shape)
-        if subset_proj.tof
-        else subset_att_sino
-    )
-    subset_att_op = parallelproj.operators.ElementwiseMultiplicationOperator(
-        subset_att_values
-    )
-    subset_linops.append(
+    p = copy(proj)
+    p.views = subset_views[k]
+    A_k.append(
         parallelproj.operators.CompositeLinearOperator(
-            [subset_att_op, subset_proj, res_model]
+            (tof_attenuation(att_sino[subset_slices_att[k]], p), p, res_model)
         )
     )
+    y_k.append(y[subset_slices[k]])
+    s_k.append(s[subset_slices[k]])
 
-pet_subset_linop_seq = parallelproj.operators.LinearOperatorSequence(subset_linops)
+S_k = [Ak.adjoint(xp.ones(Ak.out_shape, dtype=xp.float32, device=dev)) for Ak in A_k]
+S = sum(S_k)  # sensitivity image A^T 1
+fov = S > 0
+
+
+def ratio_backprojection(k: int, x: Array) -> Array:
+    """r^(k)(x) = A_k^T (y_k / ybar_k(x))"""
+    return A_k[k].adjoint(y_k[k] / (A_k[k](x) + s_k[k]))
+
 
 # %%
-# 6. The logcosh prior and the subset objective functions
-# -------------------------------------------------------
+# 4. Warm start and :math:`\kappa`
+# --------------------------------
 #
-# We minimise the regularised negative Poisson log-likelihood
-#
-# .. math::
-#     F(x) = \sum_i \bar{y}_i - y_i \log \bar{y}_i
-#            + \beta \, R(x),
-#     \qquad \bar{y}(x) = A x + s
-#
-# subject to :math:`x \geq 0`, where the edge-preserving logcosh penalty is
-#
-# .. math::
-#     R(x) = \delta \sum_i \log\!\cosh\!\left(\frac{(Gx)_i}{\delta}\right)
-#
-# and :math:`G` is the finite forward-difference operator
-# (:class:`.FiniteForwardDifference`, combined with :class:`.LogCosh`).  The
-# :math:`\delta` prefactor makes the asymptotic gradient magnitude equal 1
-# regardless of :math:`\delta`, so the regularisation strength :math:`\beta`
-# keeps the same meaning for different choices of :math:`\delta`.  The scale
-# :math:`\delta` itself controls the transition between two regimes:
-#
-# * **Quadratic** for :math:`|(Gx)_i| \ll \delta`:
-#   :math:`R(x) \approx \tfrac{1}{2\delta}\|Gx\|_2^2`.
-# * **Linear** for :math:`|(Gx)_i| \gg \delta`:
-#   :math:`R(x) \approx \|Gx\|_1 - n\,\delta\log 2 \approx \|Gx\|_1`.
-#
-# Setting :math:`\delta` well below the typical edge gradient places true
-# edges in the linear regime (edge-preserving) while penalising smooth-region
-# deviations quadratically.  Here ``delta`` is ``delta_rel`` times the
-# maximum of the ground truth image: with ``delta_rel = 0.1``, edges with a
-# gradient equal to the image maximum have :math:`|(Gx)_i|/\delta = 10`,
-# firmly in the linear regime (:math:`\tanh(10) \approx 1`), while
-# smooth-region gradients near zero remain quadratic.
-#
-# Both algorithms use the decomposition into :math:`m` subset functions
-#
-# .. math::
-#     f_k(x) = \underbrace{\sum_{i \in S_k} \bar{y}_i - y_i \log \bar{y}_i}_{
-#              \text{subset data fidelity}} + \frac{\beta}{m} R(x),
-#     \qquad k = 1, \ldots, m,
-#
-# so that :math:`F(x) = \sum_{k=1}^m f_k(x)` exactly.  The full prior ``reg``
-# (weight :math:`\beta`) is only used to evaluate :math:`F` and the
-# preconditioner; the subset functions use ``reg_per_subset`` (weight
-# :math:`\beta / m`).
+# All algorithms start from **one OSEM epoch** from a uniform image -- a quick
+# and noisy image, as usual in practice.  :math:`\kappa` (spatially variant
+# pair weights :math:`\kappa_j \kappa_k` :footcite:p:`Tsai2020`) is computed
+# from the heavily smoothed warm-start image.
 
-G = parallelproj.operators.FiniteForwardDifference(pet_lin_op.in_shape)
-
-delta = float(xp.max(x_true)) * delta_rel
-
-reg = C2AffineObjective(LogCosh(delta=delta, beta=beta), G)
-reg_per_subset = C2AffineObjective(LogCosh(delta=delta, beta=beta / num_subsets), G)
-
-# %%
-# 7. Sensitivity image and objective functions
-# --------------------------------------------
-#
-# We define the subset objectives :math:`f_k`, the full objective :math:`F`
-# (to evaluate the iterates) and the sensitivity image :math:`A^T 1` (for the
-# preconditioner).
-#
-# .. note::
-#     By default :class:`.NegPoissonLogL` evaluates a "safe epsilon"
-#     (shifted Poisson) surrogate: a tiny ``eps = rel_eps * mean(y)`` is
-#     added to the measured and the expected data.  This is finite for any
-#     non-negative expectation (never ``nan`` / ``inf``), at the price of a
-#     tiny (~``rel_eps``) bias that vanishes at the fit.  Since our
-#     contamination is strictly positive, the expected data ``A x + s`` is
-#     positive in every bin and we can use ``exact=True`` to evaluate the
-#     unmodified log-likelihood instead (bins with ``y = 0`` are still
-#     handled exactly).  Keep the default whenever the expected data can
-#     reach zero in bins with counts, e.g. with zero contamination and a
-#     mismatched forward model.
-
-adjoint_ones = pet_lin_op.adjoint(
-    xp.ones(pet_lin_op.out_shape, dtype=xp.float32, device=dev)
-)
-
-exact_mode = bool(xp.min(contamination) > 0)
-
-# f_k = subset data fidelity + (beta / m) R(x)
-subset_objectives = [
-    C2AffineObjective(
-        NegPoissonLogL(y[sl], exact=exact_mode),
-        pet_subset_linop_seq[k],
-        contamination[sl],
-    )
-    + reg_per_subset
-    for k, sl in enumerate(subset_slices)
-]
-
-full_data_fidelity = C2AffineObjective(
-    NegPoissonLogL(y, exact=exact_mode), pet_lin_op, contamination
-)
-total_objective = full_data_fidelity + reg
-
-# %%
-# 8. Preconditioner, FOV mask and warm start
-# ------------------------------------------
-#
-# SGD and SVRG take preconditioned gradient steps.  The diagonal
-# preconditioner extends the EM preconditioner :math:`x / (A^T 1)` by the
-# curvature of the prior,
-#
-# .. math::
-#     D = \operatorname{diag}\left(\frac{\tilde x}{A^T 1 + \beta\, c_R(\tilde x)\, \tilde x}\right),
-#     \qquad c_R(x) = |G|^T \left(\omega(Gx) \odot |G| 1\right),
-#     \qquad \omega(t) = \frac{\psi'(t)}{t},
-#     \qquad \psi(t) = \delta \log\cosh(t / \delta),
-#
-# where :math:`\beta\, c_R(x)` (``reg.separable_majorizer_curvature(x)``) is
-# the curvature of the **separable quadratic majorizer** of the prior (De
-# Pierro's surrogate with Huber's curvature :math:`\omega \geq \psi''`): a
-# separable quadratic that lies above :math:`\beta R` everywhere.  It is
-# non-negative, so the preconditioner is non-negative for non-negative
-# images, and it keeps the steps safe also for strong or strongly
-# edge-preserving priors, where the Hessian diagonal
-# (``reg.hessian_diag(x)``) is too small for a fixed step size, see
-# :ref:`sphx_glr_auto_examples_03_algorithms_08_run_svrg_preconditioners.py`.
-#
-# The image in :math:`D` has a small floor, :math:`\tilde x = \max(x,
-# 10^{-3} \bar x)` (:math:`\bar x`: mean of :math:`x`): without it,
-# :math:`D_j \propto x_j`, and a voxel that a step sets to 0 could never
-# leave 0 again.  :func:`.diagonal_em_preconditioner` sets up :math:`D`
-# (with the floor, and 0 outside a mask).
-#
-# The scanner's cylindrical field of view (FOV) does not cover every voxel of
-# the image grid.  Voxels outside the FOV are never intersected by any LOR, so
-# their sensitivity :math:`(A^T 1)_i = 0`.  We set the initial image and the
-# preconditioner to zero outside the FOV, so these voxels stay at zero
-# throughout the reconstruction.
-# :meth:`.RegularPolygonPETProjector.fov_mask` returns a boolean array that is
-# ``True`` inside the FOV.  ``fov_mask`` is set to ``None`` when every image
-# voxel is inside the FOV (no masking needed).
-#
-# The warm start for both algorithms is one SGD epoch from a uniform image.
-
-cyl_mask = proj.fov_mask()
-fov_mask = None if bool(xp.all(cyl_mask)) else cyl_mask
-
-
-def preconditioner(x: Array) -> Array:
-    """Diagonal preconditioner x / (A^T 1 + beta c_R(x) x) (floored x), 0 outside FOV"""
-    return diagonal_em_preconditioner(x, adjoint_ones, reg, mask=fov_mask)
-
-
-x_init = xp.ones(pet_lin_op.in_shape, dtype=xp.float32, device=dev)
-if fov_mask is not None:
-    x_init = xp.where(fov_mask, x_init, xp.zeros_like(x_init))
+x_init = xp.astype(fov, xp.float32)
 for k in range(num_subsets):
-    print(f"warm-start SGD subset {(k + 1):03} / {num_subsets:03}", end="\r")
-    init_precond = preconditioner(x_init)
-    x_init = xp.clip(
-        x_init - init_precond * (num_subsets * subset_objectives[k].gradient(x_init)),
-        0,
-        None,
-    )
-print()
+    x_init = xp.where(fov, x_init * ratio_backprojection(k, x_init) / xp.where(fov, S_k[k], 1.0), 0.0)
+
+x_smooth = xp.asarray(gaussian_filter(to_numpy_array(x_init), 3.0), dtype=xp.float32, device=dev)
+kappa = xp.sqrt(A.adjoint(y / (A(x_smooth) + s) ** 2 * A(xp.ones_like(x_smooth))))
+kappa = kappa / float(xp.sqrt(xp.mean(kappa[x_true > 0] ** 2)))
 
 # %%
-# 9. SGD
-# ------
+# 5. Prior and objective
+# ----------------------
 #
-# Each SGD epoch cycles through all :math:`m` subsets.  Because
-# :math:`F(x) = \sum_k f_k(x)`, the full gradient is approximated as
+# The RDP as a :class:`.PairwisePrior` with the full 3 x 3 x 3 neighbourhood
+# (inverse-distance weights) and :math:`\kappa`, as in
+# :ref:`sphx_glr_auto_examples_03_algorithms_04_run_depierro.py`.  The prior
+# costs no projections, so all algorithms below use its **exact** gradient
+# and majorizer curvature in every update; only the data term is split into
+# subsets.  The objective :math:`\Phi = D + \beta R` (with :math:`D` summed in
+# float64) is evaluated once per epoch, for monitoring only.
+
+neighbours = NeighbourDifference(img_shape, "full", voxel_size=voxel_size, distance_weighting="inverse")
+prior = PairwisePrior(RelativeDifferencePotential(gamma=gamma, eps=eps), neighbourhood=neighbours, kappa=kappa, beta=beta)
+data_fidelity = NegPoissonLogL(y)
+
+
+def objective(x: Array) -> float:
+    return data_fidelity(A(x) + s) + prior(x)
+
+
+def map_em_update(e: Array, x: Array, sens: Array) -> Array:
+    """De Pierro: positive root of c z^2 + (sens + grad R - c x) z - e = 0"""
+    c = prior.separable_majorizer_curvature(x)
+    b = sens + prior.gradient(x) - c * x
+    sq = xp.sqrt(b * b + 4 * c * e)
+    z = xp.where(b > 0, 2 * e / (b + sq), (sq - b) / (2 * xp.where(c > 0, c, 1.0)))
+    return xp.where(fov, z, 0.0)
+
+
+rng = np.random.default_rng(0)
+
+# %%
+# 6. OS-MAP-EM
+# ------------
+#
+# One MAP-EM update per subset, with the subset statistic
+# :math:`e = m\, x \odot r^{(k)}(x)` and sensitivity :math:`m S_k`.  Fast in
+# the first epochs, but no convergence.  1 data pass per epoch.
+
+
+def os_map_em(x: Array):
+    passes, obj = [0], [objective(x)]
+    for _ in range(num_epochs):
+        for k in rng.permutation(num_subsets):
+            x = map_em_update(num_subsets * x * ratio_backprojection(k, x), x, num_subsets * S_k[k])
+        passes.append(passes[-1] + 1)
+        obj.append(objective(x))
+    return x, passes, obj
+
+
+# %%
+# 7. SVRG
+# -------
+#
+# Every second epoch starts at an **anchor** :math:`\tilde x`: all subset
+# back projections :math:`r^{(k)}(\tilde x)` are computed and stored (one
+# data pass), a full preconditioned gradient step is taken, and the
+# preconditioner
 #
 # .. math::
-#     \nabla F(x) \approx m\,\nabla f_k(x)
 #
-# and a gradient step with the diagonal preconditioner :math:`D` is taken,
-# followed by a projection onto :math:`x \geq 0`:
+#     p = \frac{\tilde x}{S + c(\tilde x)\, \tilde x}, \qquad \tilde x = \max(x, 10^{-3} \bar x)
+#
+# is updated (:func:`.diagonal_em_preconditioner`, majorizer curvature
+# :math:`c` of the prior, floor).  The subset steps use the variance-reduced
+# gradient
 #
 # .. math::
-#     x^+ = \left(x - D\, m\,\nabla f_k(x)\right)_+.
 #
-# The preconditioner is updated at the start of epochs 1, 3 and 5 and kept
-# fixed afterwards.
+#     g = \nabla D(\tilde x) - m \bigl(r^{(k)}(x) - r^{(k)}(\tilde x)\bigr)
+#     + \beta \nabla R(x), \qquad x \leftarrow [x - p \odot g]_+ ,
+#
+# with step size 1.  An epoch with an anchor costs 2 data passes, the others 1.
 
-df_sgd = xp.zeros(num_epochs + 1, dtype=xp.float32, device=dev)
-x_sgd = xp.asarray(x_init, copy=True)
-df_sgd[0] = total_objective(x_sgd)
 
-for i in range(num_epochs):
-    if i % 2 == 0 and i <= 4:
-        sgd_precond = preconditioner(x_sgd)
-    for k in range(num_subsets):
-        print(
-            f"SGD epoch {(i + 1):04} / {num_epochs:04}, "
-            f"subset {(k + 1):04} / {num_subsets:04}",
-            end="\r",
-        )
-        approx_grad = num_subsets * subset_objectives[k].gradient(x_sgd)
-        x_sgd = xp.clip(x_sgd - step_size * sgd_precond * approx_grad, 0, None)
+def svrg(x: Array, epochs: int):
+    passes, obj = [0], [objective(x)]
+    for epoch in range(epochs):
+        if epoch % 2 == 0:
+            r_anchor = [ratio_backprojection(k, x) for k in range(num_subsets)]
+            grad_D_anchor = S - sum(r_anchor)
+            p = diagonal_em_preconditioner(x, S, prior, mask=fov)
+            x = xp.clip(x - p * (grad_D_anchor + prior.gradient(x)), 0, None)
+            cost = 2
+        else:
+            cost = 1
+        for k in rng.permutation(num_subsets):
+            g = grad_D_anchor - num_subsets * (ratio_backprojection(k, x) - r_anchor[k]) + prior.gradient(x)
+            x = xp.clip(x - p * g, 0, None)
+        passes.append(passes[-1] + cost)
+        obj.append(objective(x))
+    return x, passes, obj
 
-    df_sgd[i + 1] = total_objective(x_sgd)
-print()
 
 # %%
-# 10. SVRG
-# --------
+# 8. SAGA-EM
+# ----------
 #
-# Each SVRG epoch consists of two phases:
+# SAGA stores the subset back projections :math:`r^{(k)}`, all computed at the
+# start image (one data pass), and replaces the one of the visited subset.
+# (Filling the store during the OSEM warm start would save this pass, but
+# the stored :math:`r^{(k)}` then belong to very different images and SAGA-EM
+# was slower and erratic in the first epochs.)  The
+# variance-reduced estimate of the full back projection,
 #
-# 1. **Anchor phase** (every other epoch): compute and store all :math:`m`
-#    subset gradients :math:`\tilde{g}_k = \nabla f_k(\tilde{x})` at the
-#    current point :math:`\tilde{x}`, then take a full gradient step using
-#    :math:`\nabla F(\tilde{x}) = \sum_k \tilde{g}_k`.
-# 2. **Variance-reduced subset updates**: for each subset :math:`k`, form
-#    the variance-reduced gradient
+# .. math::
 #
-#    .. math::
-#        g^{VR}_k = m \left( \nabla f_k(x) - \tilde{g}_k \right)
-#                   + \sum_{j=1}^m \tilde{g}_j
+#     \hat r = \sum_j r^{(j)}_{\rm stored} + m \bigl(r^{(k)}(x) - r^{(k)}_{\rm stored}\bigr),
 #
-#    and take a preconditioned, projected gradient step.
+# gives the EM statistic :math:`\hat e = x \odot \max(\hat r, 0)` of a MAP-EM
+# update with the full sensitivity :math:`S`.  Since :math:`\nabla D = S -
+# \sum_j r^{(j)}`, this is SAGA's gradient estimate turned into an EM-type
+# step: positive iterates, no step size.  1 data pass per epoch, no anchors.
 #
-# As for SGD, the preconditioner is updated in epochs 1, 3 and 5 (in the
-# anchor phase).
-#
-# .. note::
-#     An SVRG epoch with an anchor phase costs **two** full data passes (one
-#     for the snapshot gradients, one for the :math:`m` subset updates), the
-#     other epochs one.  With an anchor every other epoch, an SVRG epoch
-#     costs 1.5 data passes on average, compared to one per SGD epoch.
+# (The SVRG analogue, the stochastic EM with variance reduction of
+# :footcite:t:`Chen2018`, uses anchors like SVRG; it behaved like SVRG in our
+# tests and is not shown.  Variance reduction has to be applied to
+# :math:`r`, not to the EM statistic :math:`x \odot r` -- see
+# :doc:`/theory/subset_algorithms`.)
 
 
-def svrg_calc_snapshot_gradients(
-    x_cur: Array,
-    subset_obj_functions: Sequence[C1Function],
-) -> tuple[Array, Array]:
-    """Store all subset gradients at the current anchor point and return their sum."""
-    m = len(subset_obj_functions)
-    stored_grads = xp.zeros((m,) + x_cur.shape, dtype=x_cur.dtype, device=dev)
-    for k, df in enumerate(subset_obj_functions):
-        stored_grads[k] = df.gradient(x_cur)
-    full_grad = xp.sum(stored_grads, axis=0)
-    return stored_grads, full_grad
+def saga_em(x: Array, epochs: int):
+    store = [ratio_backprojection(k, x) for k in range(num_subsets)]
+    r_sum = sum(store)
+    passes, obj = [1], [objective(x)]
+    for _ in range(epochs):
+        for k in rng.permutation(num_subsets):
+            r_new = ratio_backprojection(k, x)
+            r_hat = r_sum + num_subsets * (r_new - store[k])
+            r_sum = r_sum + (r_new - store[k])
+            store[k] = r_new
+            x = map_em_update(x * xp.clip(r_hat, 0, None), x, S)
+        passes.append(passes[-1] + 1)
+        obj.append(objective(x))
+    return x, passes, obj
 
-
-def svrg_update(
-    x_cur: Array,
-    subset_idx: int,
-    subset_obj_functions: Sequence[C1Function],
-    stored_snapshot_subset_gradients: Array,
-    full_snapshot_gradient: Array,
-    precond: Array,
-    step_size: float = 1.0,
-) -> Array:
-    """Single SVRG subset update with variance-reduced gradient."""
-    m = len(subset_obj_functions)
-    grad_k = subset_obj_functions[subset_idx].gradient(x_cur)
-    approx_grad = (
-        m * (grad_k - stored_snapshot_subset_gradients[subset_idx])
-        + full_snapshot_gradient
-    )
-    return xp.clip(x_cur - step_size * precond * approx_grad, 0, None)
-
-
-x_svrg = xp.asarray(x_init, copy=True)
-df_svrg = xp.zeros(num_epochs + 1, dtype=xp.float32, device=dev)
-df_svrg[0] = total_objective(x_svrg)
-
-for epoch in range(num_epochs):
-    if epoch % 2 == 0:
-        if epoch <= 4:
-            svrg_precond = preconditioner(x_svrg)
-
-        stored_grads, full_grad = svrg_calc_snapshot_gradients(
-            x_svrg, subset_objectives
-        )
-        x_svrg = xp.clip(x_svrg - step_size * svrg_precond * full_grad, 0, None)
-
-    for k in range(num_subsets):
-        print(
-            f"SVRG epoch {(epoch + 1):04} / {num_epochs:04}, "
-            f"subset {(k + 1):04} / {num_subsets:04}",
-            end="\r",
-        )
-        x_svrg = svrg_update(
-            x_svrg,
-            k,
-            subset_objectives,
-            stored_grads,
-            full_grad,
-            svrg_precond,
-            step_size=step_size,
-        )
-
-    df_svrg[epoch + 1] = total_objective(x_svrg)
 
 # %%
-# 11. Convergence comparison
-# --------------------------
+# 9. Reconstructions
+# ------------------
 #
-# We plot the objective :math:`F(x)` vs epoch (left) and vs full data passes
-# (right), starting at the warm start (epoch 0).  One SGD epoch is one full
-# data pass; one SVRG epoch is two passes with an anchor phase and one
-# otherwise.
+# All three start from the warm-start image.  The reference optimum
+# :math:`\Phi^*` comes from a three times longer SVRG run.
 
-epochs = np.arange(num_epochs + 1)
-svrg_passes = np.cumsum(
-    np.concatenate([[0], np.where(np.arange(num_epochs) % 2 == 0, 2, 1)])
-)
+results = {
+    "OS-MAP-EM": os_map_em(x_init),
+    "SVRG": svrg(x_init, num_epochs),
+    "SAGA-EM": saga_em(x_init, num_epochs),
+}
+x_ref, _, obj_ref = svrg(x_init, num_epochs_ref)
+f_star = min(min(obj_ref), *(min(r[2]) for r in results.values()))
 
-df_min = min(float(xp.min(df_sgd)), float(xp.min(df_svrg)))
-df_max = float(df_sgd[0])
+# %%
+# 10. Convergence
+# ---------------
+#
+# Normalised objective gap :math:`(\Phi - \Phi^*) / (\Phi_0 - \Phi^*)`
+# (:math:`\Phi_0`: warm start) against the number of data passes (one
+# forward and one back projection of all data), the dominant cost.  Gaps
+# close to the accuracy of the reference (its last few epochs) are not
+# meaningful.
 
-sgd_label = f"SGD ({num_subsets} subsets, step {step_size:.1f})"
-svrg_label = f"SVRG ({num_subsets} subsets, step {step_size:.1f})"
-
-fig, axs = plt.subplots(1, 2, figsize=(10, 4), layout="constrained")
-axs[0].plot(epochs, to_numpy_array(df_sgd), marker="o", label=sgd_label)
-axs[0].plot(epochs, to_numpy_array(df_svrg), marker="o", label=svrg_label)
-axs[1].plot(epochs, to_numpy_array(df_sgd), marker="o", label=sgd_label)
-axs[1].plot(svrg_passes, to_numpy_array(df_svrg), marker="o", label=svrg_label)
-axs[0].set_xlabel("epoch")
-axs[0].set_ylabel("regularised objective F(x)")
-axs[0].set_title(f"Convergence per epoch (beta = {beta})")
-axs[1].set_xlabel("full data passes")
-axs[1].set_title(f"Convergence per data pass (beta = {beta})")
-for ax in axs:
-    ax.set_ylim(df_min, df_max)
-    ax.xaxis.set_major_locator(MaxNLocator(integer=True))
-    ax.legend()
-    ax.grid(ls=":")
+colors = {"OS-MAP-EM": EXAMPLE_COLORS[3], "SVRG": EXAMPLE_COLORS[0], "SAGA-EM": EXAMPLE_COLORS[7]}
+fig, ax = plt.subplots(figsize=(7, 4.5), layout="constrained")
+for name, (_, passes, obj) in results.items():
+    gap = np.maximum((np.asarray(obj) - f_star) / (obj[0] - f_star), 1e-12)
+    ax.semilogy(passes, gap, "-o", ms=3, color=colors[name], label=name)
+ax.set_xlabel("data passes")
+ax.set_ylabel(r"$(\Phi - \Phi^*) / (\Phi_0 - \Phi^*)$")
+ax.grid(True, which="both", alpha=0.3)
+ax.legend()
 fig.show()
 
 # %%
-# Both algorithms decrease the objective most in the first epoch.  Per
-# epoch, SVRG stays below SGD from then on.  Per data pass, SGD is ahead at
-# first, because the first SVRG epoch costs two passes, but SVRG overtakes it
-# after about three passes and keeps the lead.
-
-# %%
-# 12. Reconstructed images
-# ------------------------
+# 11. Images
+# ----------
 #
-# The final SGD and SVRG images, with the same colour scale.
+# Central slice after the budget of each algorithm, the reference, and a
+# profile through the hottest insert.
 
-vmax = float(xp.max(x_svrg))
+xt = to_numpy_array(x_true)
+sl = img_shape[2] // 2
+images = {"reference": to_numpy_array(x_ref), "warm start (OSEM, 1 epoch)": to_numpy_array(x_init)}
+images.update({name: to_numpy_array(r[0]) for name, r in results.items()})
 
-fig, _, _ = show_vol_cuts(
-    x_sgd,
-    voxel_size=voxel_size,
-    fig_title=f"SGD, {num_epochs} epochs",
-    vmin=0,
-    vmax=vmax,
-)
+fig, ax = plt.subplots(1, 6, figsize=(18, 3.4), layout="constrained")
+vmax = 1.1 * float(xt.max())
+for a, (name, img) in zip(ax[:5], images.items()):
+    im = a.imshow(img[..., sl].T, cmap="Greys", vmin=0, vmax=vmax, origin="lower")
+    a.set_title(name, fontsize=9)
+    a.set_axis_off()
+fig.colorbar(im, ax=ax[:5], fraction=0.02)
+i_hot = np.argwhere((xt == xt.max())[..., sl])[0]
+ax[5].plot(xt[:, i_hot[1], sl], color="k", lw=1, label="truth")
+for name, img in images.items():
+    if name in colors or name == "reference":
+        ax[5].plot(img[:, i_hot[1], sl], color=colors.get(name, "0.5"), lw=1.5, label=name)
+ax[5].set_title("profile through the hot insert", fontsize=9)
+ax[5].legend(fontsize=7)
 fig.show()
-
-# %%
-
-fig, _, _ = show_vol_cuts(
-    x_svrg,
-    voxel_size=voxel_size,
-    fig_title=f"SVRG, {num_epochs} epochs",
-    vmin=0,
-    vmax=vmax,
-)
-fig.show()
-
-# %%
-# The two images look very similar.  Thanks to the prior, they are much less
-# noisy than the unregularised OSEM and SVRG images of the previous example,
-# while the hot and cold inserts keep sharp edges.
 
 # %%
 # Summary
 # -------
 #
-# - The logcosh prior :math:`R(x) = \delta \sum_i \log\cosh((Gx)_i / \delta)`
-#   is quadratic for small and linear for large differences (edge-preserving);
-#   it is built from :class:`.FiniteForwardDifference` and :class:`.LogCosh`.
-# - Adding :math:`\beta R / m` to each subset data fidelity splits the
-#   regularised objective exactly into subset functions,
-#   :math:`F = \sum_k f_k`.
-# - SGD uses :math:`m \nabla f_k` as the gradient; SVRG corrects it with
-#   gradients stored at an anchor point and reaches lower objective values.
-# - An SVRG epoch with an anchor phase costs two data passes: compare
-#   algorithms per data pass, not only per epoch.
+# - **OS-MAP-EM** is fast in the first epochs but does not converge.
+# - **SVRG** (preconditioner with the majorizer curvature and the floor, step
+#   size 1) and **SAGA-EM** (variance-reduced back projection + MAP-EM update)
+#   converge with subsets.  SVRG needs only gradients; SAGA-EM keeps the
+#   iterates positive and needs no step size and no anchor passes.
+# - Both store one image per subset; the memory is dominated by the data.
+#   The same algorithms with listmode data:
+#   :ref:`sphx_glr_auto_examples_04_listmode_algorithms_01_run_listmode_sgd_svrg.py`.
 #
-# .. seealso::
+# References
+# ----------
 #
-#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_02_run_pdhg_spdhg_dtv.py`
-#    -- PDHG and SPDHG for a non-smooth directional TV prior.
-#    The choice of the preconditioner for weak and strong priors is compared
-#    in :ref:`sphx_glr_auto_examples_03_algorithms_08_run_svrg_preconditioners.py`.
+# .. footbibliography::
 
-# sphinx_gallery_thumbnail_number = 3
+# sphinx_gallery_thumbnail_number = 1
