@@ -28,7 +28,9 @@ starting from a quick and noisy OSEM image.
   *majorizes* the prior (:meth:`.RelativeDifferencePrior.separable_majorizer_curvature`),
 - how the SVRG-type variant of stochastic EM (sEM-VR) works, and why it
   needs a clip,
-- how they compare with SVRG, OS-MAP-EM and MAP-EM in data passes.
+- the SAGA-type variant (SAGA-EM), and why the variance reduction has to be
+  applied to the back projection, not to the EM statistic,
+- how they compare with SVRG and OS-MAP-EM in data passes.
 
 **Prerequisites:**
 :ref:`sphx_glr_auto_examples_03_algorithms_09_run_rdp_majorizer.py` (the RDP,
@@ -199,7 +201,6 @@ def map_em_update(e: np.ndarray, x: np.ndarray, S: np.ndarray = sens) -> np.ndar
 
 
 # %%
-# - **MAP-EM**: :math:`e` from all subsets, one data pass per update.
 # - **OS-MAP-EM**: the subset statistic and sensitivity, scaled by :math:`m`,
 #   one update per subset.  Fast at the start, but it does not converge.
 # - **COSEM / MISO (incremental MAP-EM)**: stores :math:`e^{(k)}` of every
@@ -216,15 +217,25 @@ def map_em_update(e: np.ndarray, x: np.ndarray, S: np.ndarray = sens) -> np.ndar
 #   :math:`\hat e = e(\tilde x) + m\, (e^{(k)}(x) - e^{(k)}(\tilde x))`.
 #   :math:`\hat e` can become negative and is clipped at 0.  An epoch with an
 #   anchor costs two data passes.
-
-
-def map_em(x0):
-    x, passes, obj = x0.copy(), [0], [objective(x0)]
-    for _ in range(num_epochs):
-        x = map_em_update(sum(em_statistic(k, x) for k in range(num_subsets)), x)
-        passes.append(passes[-1] + 1)
-        obj.append(objective(x))
-    return x, np.array(passes), np.array(obj)
+# - **SAGA-EM**: the SAGA analogue -- a store as in COSEM, but the fresh
+#   subset enters with the weight :math:`m`, as in sEM-VR, and no anchor
+#   passes are needed (one data pass per epoch, after one pass to fill the
+#   store).  The variance reduction is applied to the back projected ratio
+#   :math:`r^{(k)}(x) = A_k^T (y_k / \bar y_k(x))` (note
+#   :math:`\nabla D(x) = A^T 1 - r`, so this is SAGA's gradient estimate),
+#   and the statistic is formed with the *current* image:
+#
+#   .. math::
+#
+#       \hat r = \sum_j r^{(j)}_{\rm stored} + m\, (r^{(k)}(x) - r^{(k)}_{\rm stored}),
+#       \qquad \hat e = x \odot \hat r .
+#
+#   .. note::
+#
+#      Applied directly to :math:`e^{(k)} = x \odot r^{(k)}`, the SAGA estimate
+#      diverges here: every stored statistic carries the image at which it was
+#      computed, and :math:`m` times the difference of current and stored
+#      images is fed back into the next update without any damping.
 
 
 def os_map_em(x0):
@@ -255,7 +266,13 @@ def cosem(x0):
     return x, np.array(passes), np.array(obj)
 
 
-clipped = [0, 0]  # sEM-VR: number of clipped / all statistic entries
+clipped = {"sEM-VR": [0, 0], "SAGA-EM": [0, 0]}  # clipped / all statistic entries
+
+
+def clip(name, e_hat):
+    clipped[name][0] += int(np.sum(e_hat[fov] < 0))
+    clipped[name][1] += int(np.sum(fov))
+    return np.maximum(e_hat, 0)
 
 
 def sem_vr(x0):
@@ -271,14 +288,35 @@ def sem_vr(x0):
         else:
             cost = 1
         for k in rng.permutation(num_subsets):
-            e_hat = e_anchor + num_subsets * (em_statistic(k, x) - x_anchor_stats[k])
-            clipped[0] += int(np.sum(e_hat[fov] < 0))
-            clipped[1] += int(np.sum(fov))
-            e_hat = np.maximum(e_hat, 0)
+            e_hat = clip("sEM-VR", e_anchor + num_subsets * (em_statistic(k, x) - x_anchor_stats[k]))
             x = map_em_update(e_hat, x)
         passes.append(passes[-1] + cost)
         obj.append(objective(x))
         epoch += 1
+    return x, np.array(passes), np.array(obj)
+
+
+def back_projected_ratio(k: int, x: np.ndarray) -> np.ndarray:
+    """A_k^T (y_k / ybar_k(x))"""
+    return A[k].adjoint(y[k] / (A[k](x) + s[k]))
+
+
+def saga_em(x0):
+    x, passes, obj = x0.copy(), [0], [objective(x0)]
+    store = [back_projected_ratio(k, x) for k in range(num_subsets)]  # fill the store: 1 pass
+    r = sum(store)
+    x = map_em_update(x * r, x)
+    passes.append(1)
+    obj.append(objective(x))
+    for _ in range(num_epochs - 1):
+        for k in rng.permutation(num_subsets):
+            new = back_projected_ratio(k, x)
+            r_hat = clip("SAGA-EM", r + num_subsets * (new - store[k]))
+            r = r + (new - store[k])
+            store[k] = new
+            x = map_em_update(x * r_hat, x)
+        passes.append(passes[-1] + 1)
+        obj.append(objective(x))
     return x, np.array(passes), np.array(obj)
 
 
@@ -325,14 +363,16 @@ def svrg(x0):
 # one back projection of all views).  The reference optimum :math:`\Phi^*`
 # is computed with L-BFGS-B (SciPy) on the full objective.
 
-methods = {"MAP-EM": map_em, "OS-MAP-EM": os_map_em, "COSEM / MISO": cosem, "sEM-VR": sem_vr, "SVRG": svrg}
-colors = dict(zip(methods, (EXAMPLE_COLORS[6], EXAMPLE_COLORS[3], EXAMPLE_COLORS[2], EXAMPLE_COLORS[4], EXAMPLE_COLORS[0])))
+methods = {"OS-MAP-EM": os_map_em, "COSEM / MISO": cosem, "sEM-VR": sem_vr, "SAGA-EM": saga_em, "SVRG": svrg}
+colors = dict(zip(methods, (EXAMPLE_COLORS[3], EXAMPLE_COLORS[2], EXAMPLE_COLORS[4], EXAMPLE_COLORS[7],
+                            EXAMPLE_COLORS[0])))
 results = {}
 for name, fn in methods.items():
     t0 = time.time()
     results[name] = fn(x_osem)
     print(f"{name:14s}: {time.time() - t0:5.1f} s")
-print(f"sEM-VR: the statistic was clipped in {100 * clipped[0] / clipped[1]:.2f} % of the voxel updates")
+for name, (nc, nt) in clipped.items():
+    print(f"{name}: the statistic was clipped in {100 * nc / nt:.3f} % of the voxel updates")
 
 
 def fun(v):
@@ -398,17 +438,21 @@ fig.show()
 #   no step size and no projection on :math:`x \geq 0` (a voxel at 0 can
 #   leave 0 when the prior pulls it up), and its guarantee relies on a
 #   curvature that **majorizes** the prior.  But per data pass it is only a
-#   little faster than MAP-EM: its surrogate has the same total curvature as
+#   little faster than MAP-EM without subsets: its surrogate has the same total curvature as
 #   the full EM surrogate, and every subset update refreshes only
 #   :math:`1/m` of the statistic -- the well-known slow start of COSEM.
 # - **sEM-VR** :footcite:p:`Chen2018`, the SVRG idea applied to the EM
 #   statistic, gives the subset speed-up of SVRG within the MM framework
 #   (positive iterates, no step size).  The variance-reduced statistic can
-#   become negative and has to be clipped (here never active; more likely at
+#   become negative and has to be clipped (here very rarely; more likely at
 #   low counts), and there is no convergence proof for this combination.
+# - **SAGA-EM** (variance reduction on the back projection, EM-type step)
+#   needs no anchor passes and here no clip, and it is the fastest method
+#   after about 15 data passes.  Applied to the EM statistic itself, the same
+#   idea diverges.
 # - **SVRG** with the majorizer preconditioner and the floor
-#   (:func:`.diagonal_em_preconditioner`) is the fastest here, and it needs
-#   only gradients.
+#   (:func:`.diagonal_em_preconditioner`) is the fastest in the first data
+#   passes and needs only gradients.
 #
 # .. seealso::
 #
