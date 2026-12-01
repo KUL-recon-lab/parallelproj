@@ -76,7 +76,9 @@ New features
   values of :math:`\gamma` are computed and cached on disk as before.  The
   file is only used if its metadata (table version, grid, margin rule, solver
   settings) match the code; ``scripts/build_rdp_tables.py`` regenerates it.
-  The documentation build no longer prebuilds RDP tables.
+  The documentation build no longer prebuilds RDP tables, and the curvature
+  example uses :math:`\gamma = 32` instead of 20, so that no example computes
+  a table.
 
 - **Reconstruction examples restructured.** (`#195
   <https://github.com/KUL-recon-lab/parallelproj/issues/195>`_) The sinogram
