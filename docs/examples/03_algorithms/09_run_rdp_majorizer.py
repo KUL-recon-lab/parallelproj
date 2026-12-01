@@ -1,10 +1,10 @@
 """
-Relative difference prior: majorizer vs. twice the Hessian diagonal
-===================================================================
+Why the curvature of the prior must be a majorizer
+===================================================
 
 :bdg-primary:`reconstruction` :bdg-secondary:`advanced` :bdg-light:`CPU`
 
-The relative difference prior (RDP, :class:`.RelativeDifferencePrior`)
+The relative difference prior (RDP, :class:`.RelativeDifferencePotential`)
 
 .. math::
 
@@ -17,14 +17,17 @@ with a fixed step size -- MAP-EM, or preconditioned (stochastic) gradient
 methods such as SVRG -- need a curvature :math:`c` of the prior.  A common
 choice is :math:`2\\,\\operatorname{diag}(\\nabla^2 R)`, which is cheap but not
 an upper bound of the prior.  This example shows where it fails and that the
-**separable majorizer** of the RDP
-(:meth:`.RelativeDifferencePrior.separable_majorizer_curvature`) does not.
+**separable majorizer**
+(:meth:`.PairwisePrior.separable_majorizer_curvature`) does not -- for the
+RDP and, in short, for the log-cosh prior.  The theory is in
+:doc:`/theory/curvature`.
 
 **You will learn**
 
 - why :math:`2\\,\\operatorname{diag}(\\nabla^2 R)` can be orders of
   magnitude too small for a voxel next to a much colder neighbour, and why
-  this gets worse with the edge preservation :math:`\\gamma`,
+  this gets worse with the edge preservation (:math:`\\gamma` of the RDP,
+  small :math:`\\delta` of log-cosh),
 - how MAP-EM (De Pierro) and a preconditioned gradient method behave with
   both curvatures at a sharp edge in a low-sensitivity region (as at the
   axial ends of a PET scanner),
@@ -33,8 +36,8 @@ an upper bound of the prior.  This example shows where it fails and that the
 - how to use spatially variant :math:`\\kappa_j \\kappa_k` weights.
 
 **Prerequisites:**
-:ref:`sphx_glr_auto_examples_03_algorithms_08_run_svrg_preconditioners.py`
-(preconditioners and the separable majorizer of a logcosh prior).
+:ref:`sphx_glr_auto_examples_03_algorithms_04_run_depierro.py` (MAP-EM with
+:class:`.PairwisePrior`).
 """
 
 # %%
@@ -54,14 +57,17 @@ from scipy.optimize import minimize
 from parallelproj._examples_utils import EXAMPLE_COLORS
 from parallelproj.functions import (
     C2AffineObjective,
+    LogCoshPotential,
     NegPoissonLogL,
-    RelativeDifferencePrior,
+    PairwisePrior,
+    RelativeDifferencePotential,
     diagonal_em_preconditioner,
 )
 from parallelproj.operators import (
     CompositeLinearOperator,
     ElementwiseMultiplicationOperator,
     GaussianFilterOperator,
+    NeighbourDifference,
 )
 
 rng = np.random.default_rng(1)
@@ -87,20 +93,28 @@ rng = np.random.default_rng(1)
 #     \qquad r = b / a, \qquad t = \varepsilon / (a + b),
 #
 # with :math:`H` between :math:`8/9` and 4 for :math:`\gamma = 2`
-# (:class:`.RelativeDifferencePrior` tabulates it once per :math:`\gamma`).
-# The figure compares :math:`2\, \partial^2 f / \partial x_j^2` with
-# :math:`c^*` for the hot and the cold voxel of one pair as a function of the
-# contrast :math:`r`.  A ratio below 1/2 means that a step with
-# :math:`2 \operatorname{diag}(H)` can overshoot so much that the objective
-# increases.
+# (:class:`.RelativeDifferencePotential` tabulates it once per
+# :math:`\gamma`).  The first two panels compare
+# :math:`2\, \partial^2 f / \partial x_j^2` with :math:`c^*` for the hot and
+# the cold voxel of one pair as a function of the contrast :math:`r`.  A
+# ratio below 1/2 means that a step with :math:`2 \operatorname{diag}(H)` can
+# overshoot so much that the objective increases (:doc:`/theory/mm`).
+#
+# The third panel shows the same ratio for the **log-cosh** potential
+# :math:`\delta \log\cosh(\Delta / \delta)` of the difference
+# :math:`\Delta`: its majorizer curvature is :math:`2\,\omega(\Delta)` with
+# Huber's :math:`\omega(t) = \phi'(t)/t`, and the ratio
+# :math:`\phi''/\omega = 2u / \sinh(2u)`, :math:`u = \Delta/\delta`, decays
+# exponentially across an edge: an edge-preserving log-cosh prior (small
+# :math:`\delta`) has the same problem.
 
-gammas = (0.0, 2.0, 5.0, 20.0)
+gammas = (0.0, 2.0, 4.0, 20.0)
 r_plot = np.linspace(0, 1, 201)
 eps_pair = 1e-3
 
-fig, ax = plt.subplots(1, 2, figsize=(10, 3.8), layout="constrained")
+fig, ax = plt.subplots(1, 3, figsize=(14, 3.8), layout="constrained")
 for g, col in zip(gammas, EXAMPLE_COLORS):
-    pair = RelativeDifferencePrior((2,), gamma=g, eps=eps_pair)
+    pair = PairwisePrior(RelativeDifferencePotential(gamma=g, eps=eps_pair), (2,))
     hot, cold = [], []
     for r in r_plot:
         x2 = np.array([1.0, r])
@@ -110,10 +124,20 @@ for g, col in zip(gammas, EXAMPLE_COLORS):
         cold.append(d2[1] / c[1])
     ax[0].semilogy(r_plot, hot, color=col, label=f"γ = {g:g}")
     ax[1].semilogy(r_plot, cold, color=col, label=f"γ = {g:g}")
-for a, t in zip(ax, ("hot voxel (pushed down)", "cold voxel (pulled up)")):
-    a.axhline(0.5, color="0.4", ls=":", lw=1)
+for a, t in zip(ax[:2], ("RDP: hot voxel (pushed down)", "RDP: cold voxel (pulled up)")):
     a.set_xlabel("contrast r = min / max")
     a.set_title(t, loc="left")
+lc = PairwisePrior(LogCoshPotential(delta=1.0), (2,))
+u_plot = np.logspace(-2, 1.2, 200)
+ratio_lc = [
+    float((2 * lc.hessian_diag(np.array([u, 0.0])) / lc.separable_majorizer_curvature(np.array([u, 0.0])))[0])
+    for u in u_plot
+]
+ax[2].loglog(u_plot, ratio_lc, color=EXAMPLE_COLORS[0])
+ax[2].set_xlabel(r"difference / $\delta$")
+ax[2].set_title("log-cosh (both voxels)", loc="left")
+for a in ax:
+    a.axhline(0.5, color="0.4", ls=":", lw=1)
     a.set_ylim(1e-7, 2)
 ax[0].set_ylabel(r"$2\,\partial^2 f / \partial x_j^2 \;/\; c^*$")
 ax[1].legend()
@@ -123,10 +147,11 @@ fig.show()
 # For the hot voxel the ratio goes to 0 for every :math:`\gamma`; there the
 # prior pushes the voxel *down*, and EM-type updates (which keep
 # :math:`x > 0`) are protected.  For the cold voxel, which the prior pulls
-# *up*, the worst ratio is about 0.67 for :math:`\gamma = 2`, 0.4 for
-# :math:`\gamma = 3` and 0.017 for :math:`\gamma = 20`.  Hence MAP-EM with
+# *up*, the worst ratio is about 0.67 for :math:`\gamma = 2`, 0.27 for
+# :math:`\gamma = 4` and 0.017 for :math:`\gamma = 20`.  Hence MAP-EM with
 # :math:`2 \operatorname{diag}(H)` typically survives :math:`\gamma = 2`, but
-# fails for larger :math:`\gamma`.
+# fails for larger :math:`\gamma` -- including the :math:`\gamma = 4` used
+# in the other examples -- once the prior is strong enough.
 
 # %%
 # 2. A sharp edge in a low-sensitivity region
@@ -223,7 +248,7 @@ fig.show()
 num_iter = 300
 
 
-def run(alg: str, prior: RelativeDifferencePrior, kind: str, rel_floor: float = 1e-3):
+def run(alg: str, prior: PairwisePrior, kind: str, rel_floor: float = 1e-3):
     """objective values and final image of MAP-EM or PGD with curvature kind"""
     if kind == "2 diag(H)":
         curvature = lambda z: 2 * prior.hessian_diag(z)  # noqa: E731
@@ -250,7 +275,7 @@ def run(alg: str, prior: RelativeDifferencePrior, kind: str, rel_floor: float = 
     return np.array(obj), x
 
 
-def reference(prior: RelativeDifferencePrior, x0: np.ndarray):
+def reference(prior: PairwisePrior, x0: np.ndarray):
     """L-BFGS-B with bounds x >= 0 (SciPy) as reference optimum"""
 
     def fun(v):
@@ -266,11 +291,13 @@ def reference(prior: RelativeDifferencePrior, x0: np.ndarray):
 # 4. Reconstructions
 # ------------------
 #
-# Four settings: :math:`\gamma = 2` and :math:`\gamma = 20`, without and with
-# the :math:`\kappa` weights, a strong prior (:math:`\beta = 3 \cdot` counts)
-# and :math:`\varepsilon = 10^{-3}` (of the background activity).  The prior
-# objects build the table of :math:`H` once per :math:`\gamma` (about 15 s,
-# cached on disk).
+# Two settings: :math:`\gamma = 4` (the default of the other examples) and
+# :math:`\gamma = 20` (strongly edge preserving), both with the
+# :math:`\kappa` weights, :math:`\beta = 3 \cdot` counts,
+# :math:`\varepsilon = 10^{-3}` (of the background activity) and the full
+# 3 x 3 neighbourhood with inverse-distance weights
+# (:class:`.NeighbourDifference`).  The potentials build the table of
+# :math:`H` once per :math:`\gamma` (about 15 s, cached on disk).
 
 runs = {
     "MAP-EM, 2 diag(H)": ("MAP-EM", "2 diag(H)", 0.0),
@@ -287,25 +314,29 @@ styles = {
     "PGD, majorizer": (EXAMPLE_COLORS[0], "--"),
 }
 
-settings = [(g, k) for g in (2.0, 20.0) for k in (False, True)]
+settings = (4.0, 20.0)
+neighbours = NeighbourDifference((n, n), "full", distance_weighting="inverse")
 results = {}
 t0 = time.time()
-for g, use_kappa in settings:
-    prior = RelativeDifferencePrior((n, n), gamma=g, eps=1e-3, beta=3 * counts)
-    if use_kappa:
-        prior.weights = prior.kappa_weights(kappa)
+for g in settings:
+    prior = PairwisePrior(
+        RelativeDifferencePotential(gamma=g, eps=1e-3),
+        neighbourhood=neighbours,
+        kappa=kappa,
+        beta=3 * counts,
+    )
     out = {name: run(alg, prior, kind, fl) for name, (alg, kind, fl) in runs.items()}
     best = min(out.values(), key=lambda o: np.nan_to_num(o[0][-1], nan=np.inf))[1]
     x_ref, f_ref = reference(prior, best)
     f_star = min(f_ref, *(np.nanmin(o[0]) for o in out.values()))
-    results[(g, use_kappa)] = dict(out=out, x_ref=x_ref, f_star=f_star)
+    results[g] = dict(out=out, x_ref=x_ref, f_star=f_star)
 print(f"all reconstructions: {time.time() - t0:.0f} s")
 
 # %%
 # Number of iterations in which the objective **increased**, and the number
 # of voxels stuck at 0 although the reference is clearly positive there.
 
-print(f"{'':28s}" + "".join(f"  γ={g:<3g}{'κ' if k else '':1s}{'':6s}" for g, k in settings))
+print(f"{'':28s}" + "".join(f"{f'γ = {g:g}':>14s}" for g in settings))
 for name in runs:
     cells = []
     for key in settings:
@@ -325,14 +356,14 @@ for name in runs:
 #
 # Relative distance to the optimum, :math:`(\Phi(x^k) - \Phi^*) / |\Phi^*|`.
 
-fig, ax = plt.subplots(1, 4, figsize=(15, 3.8), sharey=True, layout="constrained")
+fig, ax = plt.subplots(1, 2, figsize=(10, 3.8), sharey=True, layout="constrained")
 for a, key in zip(ax, settings):
     r = results[key]
     for name, (obj, _) in r["out"].items():
         col, ls = styles[name]
         gap = np.maximum((obj - r["f_star"]) / abs(r["f_star"]), 1e-12)
         a.semilogy(gap, color=col, ls=ls, lw=1.8, label=name)
-    a.set_title(f"γ = {key[0]:g}, {'κ weights' if key[1] else 'no κ'}", loc="left")
+    a.set_title(f"γ = {key:g}", loc="left")
     a.set_xlabel("iteration")
     a.set_ylim(1e-9, 10)
 ax[0].set_ylabel("relative objective gap")
@@ -344,14 +375,13 @@ fig.show()
 # ---------
 #
 # Reference and final images (top) and their difference to the reference
-# (bottom) for :math:`\gamma = 20` without :math:`\kappa`.  All methods are
-# slowest in the low-sensitivity rows at the top and bottom (the blue bands:
-# not yet converged after 300 iterations).  The failures are different:
-# MAP-EM with :math:`2 \operatorname{diag}(H)` oscillates in a checkerboard
-# pattern next to the hot structure at the edge, and the preconditioned
-# gradient method without the floor leaves holes (voxels stuck at 0).
+# (bottom) for :math:`\gamma = 20`.  With :math:`2 \operatorname{diag}(H)`,
+# single voxels keep oscillating (the isolated red and blue dots), at hot
+# voxels next to colder neighbours; the preconditioned gradient method
+# without the floor leaves holes (voxels stuck at 0).  With the majorizer,
+# both algorithms converge to the reference.
 
-r = results[(20.0, False)]
+r = results[20.0]
 names = list(runs)
 fig, ax = plt.subplots(2, 6, figsize=(17, 6.2), layout="constrained")
 vmax = 1.1 * float(r["x_ref"].max())
@@ -379,12 +409,16 @@ fig.show()
 # - :math:`2 \operatorname{diag}(\nabla^2 R)` is not an upper bound of the
 #   RDP.  It is up to many orders of magnitude too small for a voxel next to
 #   a much colder neighbour, increasingly so for larger :math:`\gamma`.
-# - With :math:`2 \operatorname{diag}(H)`, MAP-EM loses its monotonicity and
-#   oscillates for :math:`\gamma = 20` (for :math:`\gamma = 2` it is fine).
-#   The preconditioned gradient method with :math:`2 \operatorname{diag}(H)`
-#   is not monotone for :math:`\gamma = 20` with :math:`\kappa` weights.
+# - With :math:`2 \operatorname{diag}(H)`, MAP-EM and the preconditioned
+#   gradient method lose their monotonicity for :math:`\gamma = 20`.  For
+#   :math:`\gamma = 4` they work in this small 2D problem with the full
+#   neighbourhood, but there is no guarantee: with the axis neighbourhood or a
+#   stronger prior, MAP-EM with :math:`2 \operatorname{diag}(H)` fails already
+#   for :math:`\gamma \approx 3 - 5` (the cold-voxel ratio is 0.27 for
+#   :math:`\gamma = 4`).  The log-cosh prior has the same problem for small
+#   :math:`\delta`.
 # - The **separable majorizer**
-#   (:meth:`.RelativeDifferencePrior.separable_majorizer_curvature`) keeps
+#   (:meth:`.PairwisePrior.separable_majorizer_curvature`) keeps
 #   MAP-EM monotone for every :math:`\gamma`, and together with the floor of
 #   :func:`.diagonal_em_preconditioner` it makes preconditioned gradient steps
 #   with step size 1 robust.  Where :math:`2 \operatorname{diag}(H)` works, it
@@ -395,6 +429,8 @@ fig.show()
 #   step stay at 0 -- for every :math:`\gamma`, already for :math:`\gamma = 2`.
 #
 # .. seealso::
+#
+#    The theory: :doc:`/theory/curvature` and :doc:`/theory/preconditioners`.
 #
 #    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_10_run_rdp_svrg_saga.py`
 #    -- subset methods that converge (SVRG, sEM-VR, SAGA-EM) with the RDP and

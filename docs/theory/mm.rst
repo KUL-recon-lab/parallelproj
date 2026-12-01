@@ -199,7 +199,8 @@ Examples
 - :ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem_svrg.py` --
   MLEM, OSEM and SVRG.
 - :ref:`sphx_glr_auto_examples_03_algorithms_04_run_depierro.py` --
-  De Pierro's MAP-EM with a quadratic prior.
+  MAP-EM with quadratic, log-cosh and relative difference priors
+  (:class:`.PairwisePrior`).
 - :ref:`sphx_glr_auto_examples_03_algorithms_09_run_rdp_majorizer.py` --
   MAP-EM with the RDP: majorizer versus :math:`2 \operatorname{diag}(H)`.
 
