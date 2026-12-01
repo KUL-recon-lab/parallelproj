@@ -61,6 +61,42 @@ _example_filename_pattern = (
 )
 
 
+def _available_cpus() -> int:
+    """CPUs this process may really use (affinity and cgroup quota).
+
+    ``os.cpu_count()`` reports the CPUs of the host; in a container (e.g. on
+    Read the Docs) the quota can be much smaller.  Too many example workers,
+    each with as many BLAS / PyTorch threads as the host has CPUs, can slow
+    the build down by a large and unpredictable factor.
+    """
+    n = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    try:  # cgroup v2: "<quota> <period>" or "max <period>"
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+        if quota != "max":
+            n = min(n, max(1, int(int(quota) / int(period))))
+    except (OSError, ValueError):
+        pass
+    try:  # cgroup v1
+        quota = int(Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").read_text())
+        period = int(Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us").read_text())
+        if quota > 0:
+            n = min(n, max(1, quota // period))
+    except (OSError, ValueError):
+        pass
+    return max(1, n)
+
+
+_num_workers = _available_cpus()
+if not _build_no_examples:
+    # one thread per example worker: the workers already use all CPUs
+    for _var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+        os.environ.setdefault(_var, "1")
+    print(
+        f"sphinx-gallery: {_num_workers} worker(s) (os.cpu_count() = {os.cpu_count()}), "
+        f"OMP_NUM_THREADS = {os.environ.get('OMP_NUM_THREADS')}"
+    )
+
+
 def _prebuild_rdp_tables() -> None:
     """Build the RDP majorizer tables used by the examples once, in parallel.
 
@@ -74,7 +110,10 @@ def _prebuild_rdp_tables() -> None:
     try:
         from parallelproj._rdp_lut import build_table
 
-        with ProcessPoolExecutor() as ex:
+        import multiprocessing
+
+        ctx = multiprocessing.get_context("spawn")  # no fork of a threaded process
+        with ProcessPoolExecutor(max_workers=_num_workers, mp_context=ctx) as ex:
             list(ex.map(build_table, (0.0, 2.0, 4.0, 20.0)))
     except Exception as e:  # noqa: BLE001
         print(f"prebuilding the RDP tables failed: {e}")
@@ -100,7 +139,7 @@ sphinx_gallery_conf = {
     "image_srcset": ["2x"],
     # hide "# sphinx_gallery_thumbnail_number = N" etc. in the rendered examples
     "remove_config_comments": True,
-    "parallel": os.cpu_count(),
+    "parallel": _num_workers,
     # Inject a setup note at the top of every generated Jupyter notebook.  The
     # example helpers ship inside parallelproj (parallelproj._examples_utils),
     # so installing parallelproj is all that is required to run a notebook.
