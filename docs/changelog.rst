@@ -7,6 +7,44 @@ Changelog
 3.0.0 (unreleased)
 ^^^^^^^^^^^^^^^^^^
 
+Breaking changes
+~~~~~~~~~~~~~~~~
+
+No public functions, classes or methods were removed or renamed, and all
+signature changes are new optional arguments.  The following changes of
+**behaviour** can break code written for 2.x:
+
+- **Objective values of the Poisson log-likelihoods.**
+  :class:`.NegPoissonLogL` returns the Poisson deviance: its value differs
+  from 2.x by the constant :math:`\sum_i y_i \log y_i - y_i`;
+  :class:`.NegPoissonLogLListmode` differs by :math:`-N_\text{ev}` (the number
+  of events).  Gradients, Hessians, proximal operators and minimisers are
+  unchanged; stored or compared *absolute* objective values (reference values,
+  logged curves, stopping rules) change.  Both are summed in float64.
+- **parallelproj-core >= 3.0 is required, and TOF projections change
+  slightly**: the Gaussian TOF kernel is truncated inside a TOF bin and
+  normalised to unit weight (single bin weights change by up to ~1e-3 near the
+  window edges, the sum over the TOF bins equals the non-TOF projection), a
+  listmode event gets exactly the value of its TOF sinogram bin, and all TOF
+  projectors use tabulated kernels (a Gaussian ``sigma_tof`` differs from the
+  closed form by < 1e-6).  Tight comparisons with 2.x TOF results break.
+- **GPU projections are asynchronous** on the current CUDA stream of their
+  arrays.  Results are unchanged and reading a result waits for it, but
+  hand-written timing code must synchronise (``torch.cuda.synchronize()``,
+  ``cupy.cuda.Device().synchronize()``) before reading the clock.
+- The TOF unlisting helpers and ``show_tof_bins`` accept only a scalar
+  ``tofcenter_offset`` (``NotImplementedError`` for the new per-LOR offsets).
+- **Deprecated** (still working, with a ``DeprecationWarning``):
+  ``C2Function.hessian_diag_vec_prod`` (use
+  :meth:`.C2Function.hessian_vec_prod`) and subclasses implementing
+  ``_hessian_diag_vec_prod`` (implement ``_hessian_vec_prod`` and
+  ``_hessian_diag``).
+- **Removed from the private, examples-only** ``parallelproj._examples_utils``:
+  ``neighbor_offsets``, ``neighbor_difference_and_sum``, ``neighbor_product``,
+  ``SmoothFunction``, ``SmoothFunctionWithDiagonalHessian`` and ``RDP`` (use
+  :class:`.NeighbourDifference` and :class:`.RelativeDifferencePrior` /
+  :class:`.PairwisePrior`).
+
 New features
 ~~~~~~~~~~~~
 
