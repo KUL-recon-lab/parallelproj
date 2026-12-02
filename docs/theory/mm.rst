@@ -198,9 +198,9 @@ Examples
 
 - :ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py` --
   MLEM and OSEM.
-- :ref:`sphx_glr_auto_examples_03_algorithms_02_run_map_em.py` --
-  MAP-EM with quadratic, log-cosh and relative difference priors
-  (:class:`.PairwisePrior`).
+- :ref:`sphx_glr_auto_examples_03_algorithms_02_run_map_em_pgd.py` --
+  MAP-EM and preconditioned gradient descent with log-cosh and relative
+  difference priors (:class:`.PairwisePrior`).
 - :ref:`sphx_glr_auto_examples_03_algorithms_03_run_majorizer_curvature.py` --
   MAP-EM with the RDP: majorizer versus :math:`2 \operatorname{diag}(H)`.
 - :ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py` --

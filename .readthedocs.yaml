@@ -55,8 +55,22 @@ build:
         # RTD's 15 min limit, and the command could not even be stopped.  The
         # serial single-threaded run takes about 6 min for all examples.
         #
-        # ``timeout 750`` is a safety net: it stops sphinx-build before RTD's
-        # 15 min limit (counted from the creation of the build, ~90 s before
-        # sphinx-build starts) kills the build, so that RTD keeps the build
-        # log, with the start / end time of every example.
-        - SPHINX_GALLERY_PARALLEL=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 pixi run -e docs timeout -k 10 750 sphinx-build -T -W --keep-going -b html -d docs/_build/doctrees -D language=en docs $READTHEDOCS_OUTPUT/html
+        # Diagnostics: RTD stores the output of a command only when the
+        # command ends, and some builds hung until RTD's 15 min limit without
+        # any log.  scripts/rtd_build.sh therefore starts sphinx-build in the
+        # background and reports its log plus a process snapshot (ps, load,
+        # memory) in several short commands that each end and are logged.
+        # ``timeout 720`` stops sphinx-build before RTD's 15 min limit
+        # (counted from the creation of the build, ~80 s before sphinx-build
+        # starts); 5 x 120 s + 150 s of monitoring fit in that window.
+        #
+        # ``pixi run --as-is`` (= --frozen --no-install) uses the environment
+        # exactly as ``pixi install`` left it (no re-solve, no rebuild of the
+        # editable parallelproj package).
+        - bash scripts/rtd_build.sh start env SPHINX_GALLERY_PARALLEL=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 pixi run --as-is -e docs timeout -k 10 720 sphinx-build -T -W --keep-going -b html -d docs/_build/doctrees -D language=en docs $READTHEDOCS_OUTPUT/html
+        - bash scripts/rtd_build.sh monitor 120
+        - bash scripts/rtd_build.sh monitor 120
+        - bash scripts/rtd_build.sh monitor 120
+        - bash scripts/rtd_build.sh monitor 120
+        - bash scripts/rtd_build.sh monitor 120
+        - bash scripts/rtd_build.sh finish 150

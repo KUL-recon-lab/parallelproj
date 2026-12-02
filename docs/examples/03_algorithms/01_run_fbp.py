@@ -407,8 +407,8 @@ fig.show()
 #
 # .. seealso::
 #
-#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_02_run_map_em.py`
-#    -- MAP-EM with a smooth prior (quadratic, log-cosh and relative
-#    difference prior).
+#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_02_run_map_em_pgd.py`
+#    -- MAP-EM and preconditioned gradient descent with a smooth prior
+#    (log-cosh and relative difference prior).
 
 # sphinx_gallery_thumbnail_number = 5

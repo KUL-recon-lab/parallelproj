@@ -479,7 +479,7 @@ fig.show()
 # same number of data passes, the OSEM images are sharper (more converged)
 # -- and noisier: without a prior, the noise grows as the iterates approach
 # the maximum-likelihood solution.  Priors are added in
-# :ref:`sphx_glr_auto_examples_03_algorithms_02_run_map_em.py`.
+# :ref:`sphx_glr_auto_examples_03_algorithms_02_run_map_em_pgd.py`.
 
 sl = img_shape[2] // 2
 fig, ax = plt.subplots(1, 4, figsize=(13, 3.4), layout="constrained")
