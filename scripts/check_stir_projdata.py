@@ -17,6 +17,19 @@ The projection scale of STIR differs from parallelproj's by the x voxel size
 (STIR 6.3 passes coordinates in units of the voxel size), so ``c`` is expected
 to be about ``1 / voxel_size_x``; the check is independent of it.
 
+5. optionally (``--stir_fwd``), a **direct comparison with STIR**: the forward
+   projection of the same image computed by STIR (``ProjectorByBinPairUsingParallelproj``)
+   must equal ours divided by ``voxel_size_x``, bin by bin.  STIR is only needed
+   to create that file, e.g. (STIR >= 6.3 from conda-forge)::
+
+       import stir
+       pd = stir.ProjData.read_from_file("prompts.hs")
+       img = stir.FloatVoxelsOnCartesianGrid.read_from_file("PETRIC/reference_image.hv")
+       pp = stir.ProjectorByBinPairUsingParallelproj()
+       pp.set_up(pd.get_proj_data_info(), img)
+       out = stir.ProjDataInterfile(pd.get_exam_info(), pd.get_proj_data_info(), "stir_fwd.hs")
+       pp.get_forward_projector().forward_project(out, img)
+
 Usage::
 
     python scripts/check_stir_projdata.py /path/to/Siemens_mMR_NEMA_IQ --view_step 4
@@ -39,6 +52,7 @@ parser.add_argument("--image", default=None, help="image (.hv) to project, defau
 parser.add_argument("--cache_dir", default=None, help="cache directory for the reordered data (memmap)")
 parser.add_argument("--no_scan", action="store_true", help="skip the perturbation scan")
 parser.add_argument("--image_scan", action="store_true", help="also perturb the image: +-1/2 voxel shifts and flips in x and y")
+parser.add_argument("--stir_fwd", type=Path, default=None, help="STIR forward projection (.hs) of the same image, for a direct comparison")
 parser.add_argument("--outdir", type=Path, default=Path("results"))
 args = parser.parse_args()
 
@@ -168,6 +182,22 @@ if not args.no_scan:
     print("perturbation scan, deviance per bin (unperturbed {:.4f}):".format(dev0))
     for name, dv in scan.items():
         print(f"  {name:20s} {dv:.4f}  ({'worse' if dv > dev0 else 'BETTER'} by {dv - dev0:+.4f})")
+
+if args.stir_fwd is not None:
+    s_ = np.asarray(interfile.read_projdata(args.stir_fwd, views=views_np).data, dtype=np.float64)
+    r = float(f0.sum() / s_.sum())
+    others = lambda arr: tuple(range(1, arr.ndim))  # noqa: E731
+    rv = f0.sum(axis=others(f0)) / s_.sum(axis=others(s_)) / r
+    big = s_ > 1e-3 * s_.max()
+    q = f0[big] / s_[big] / r
+    print(f"direct comparison with STIR ({args.stir_fwd.name}):")
+    print(f"  ours / STIR = {r:.5f} (voxel_size_x = {geom.voxel_size[0]:.5f})")
+    print(f"  per view, relative to that: {rv.min():.4f} .. {rv.max():.4f}")
+    print(f"  per bin (STIR > 1e-3 max), 1/50/99 percentiles: {np.round(np.percentile(q, [1, 50, 99]), 4).tolist()}")
+    print(f"  relative L2 difference: {np.linalg.norm(f0 / r - s_) / np.linalg.norm(s_):.4f}")
+    if tof is not None:
+        print(f"  ... with the TOF axis reversed: {np.linalg.norm(f0[..., ::-1] / r - s_) / np.linalg.norm(s_):.4f}")
+    del s_
 
 # ----- figure
 args.outdir.mkdir(parents=True, exist_ok=True)
