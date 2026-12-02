@@ -119,19 +119,27 @@ proj = parallelproj.projectors.RegularPolygonPETProjector(
     lor_desc, img_shape=img_shape, voxel_size=voxel_size
 )
 
-x_true = elliptic_cylinder_phantom(xp, dev, image_shape=img_shape, voxel_size=voxel_size)
+x_true = elliptic_cylinder_phantom(
+    xp, dev, image_shape=img_shape, voxel_size=voxel_size
+)
 att_sino = xp.exp(-proj(0.01 * xp.astype(x_true > 0, xp.float32)))
 res_model = parallelproj.operators.GaussianFilterOperator(
     img_shape, sigma=[2.0 / (2.3548 * vs) for vs in voxel_size]
 )
 A = parallelproj.operators.CompositeLinearOperator(
-    (parallelproj.operators.ElementwiseMultiplicationOperator(att_sino), proj, res_model)
+    (
+        parallelproj.operators.ElementwiseMultiplicationOperator(att_sino),
+        proj,
+        res_model,
+    )
 )
 
 trues = A(x_true)
 s = xp.full(trues.shape, 0.5 * float(xp.mean(trues)), dtype=xp.float32, device=dev)
 np.random.seed(1)
-y = xp.asarray(np.random.poisson(to_numpy_array(trues + s)), dtype=xp.float32, device=dev)
+y = xp.asarray(
+    np.random.poisson(to_numpy_array(trues + s)), dtype=xp.float32, device=dev
+)
 print(f"{float(xp.sum(y)):.3g} counts")
 
 S = A.adjoint(xp.ones(A.out_shape, dtype=xp.float32, device=dev))  # sensitivity image
@@ -157,7 +165,9 @@ def mlem(x: Array, num: int) -> Array:
 
 x0 = mlem(xp.astype(fov, xp.float32), 5)
 
-x_smooth = xp.asarray(gaussian_filter(to_numpy_array(x0), 3.0), dtype=xp.float32, device=dev)
+x_smooth = xp.asarray(
+    gaussian_filter(to_numpy_array(x0), 3.0), dtype=xp.float32, device=dev
+)
 kappa = xp.sqrt(A.adjoint(y / (A(x_smooth) + s) ** 2 * A(xp.ones_like(x_smooth))))
 kappa = kappa / float(xp.sqrt(xp.mean(kappa[x_true > 0] ** 2)))
 
@@ -190,7 +200,9 @@ kappa = kappa / float(xp.sqrt(xp.mean(kappa[x_true > 0] ** 2)))
 # The prior weights :math:`\beta` were chosen so that the two
 # reconstructions have about the same noise in the background (section 8).
 
-neighbours = NeighbourDifference(img_shape, "full", voxel_size=voxel_size, distance_weighting="inverse")
+neighbours = NeighbourDifference(
+    img_shape, "full", voxel_size=voxel_size, distance_weighting="inverse"
+)
 
 
 def make_prior(potential, beta: float) -> PairwisePrior:
@@ -198,7 +210,7 @@ def make_prior(potential, beta: float) -> PairwisePrior:
 
 
 priors = {
-    "log-cosh": make_prior(LogCoshPotential(delta=0.2), beta=1.0),
+    "log-cosh": make_prior(LogCoshPotential(delta=0.2), beta=0.5),
     "RDP": make_prior(RelativeDifferencePotential(gamma=4.0, eps=1e-3), beta=3.0),
 }
 
@@ -279,7 +291,10 @@ def pgd(prior: PairwisePrior, x: Array, num: int):
 
 results = {}
 for name, prior in priors.items():
-    results[name] = {"MAP-EM": map_em(prior, x0, num_iter), "PGD": pgd(prior, x0, num_iter)}
+    results[name] = {
+        "MAP-EM": map_em(prior, x0, num_iter),
+        "PGD": pgd(prior, x0, num_iter),
+    }
     print(f"{name:9s}: MAP-EM and PGD done")
 x_mlem = mlem(x0, num_iter)
 
@@ -307,10 +322,14 @@ x_mlem = mlem(x0, num_iter)
 
 def lbfgs_reference(prior: PairwisePrior, x: Array, num_eval: int, restart: int = 50):
     best = [np.inf, x]
-    history = [data_fidelity(A(x) + s) + prior(x)]  # best objective after every evaluation
+    history = [
+        data_fidelity(A(x) + s) + prior(x)
+    ]  # best objective after every evaluation
     for start in range(0, num_eval, restart):
         n = min(restart, num_eval - start)
-        d = to_numpy_array(xp.sqrt(diagonal_em_preconditioner(best[1], S, prior, mask=fov))).astype(np.float64)
+        d = to_numpy_array(
+            xp.sqrt(diagonal_em_preconditioner(best[1], S, prior, mask=fov))
+        ).astype(np.float64)
         free = d > 0
 
         def fun(u):
@@ -323,7 +342,9 @@ def lbfgs_reference(prior: PairwisePrior, x: Array, num_eval: int, restart: int 
             grad = S - A.adjoint(y / ybar) + prior.gradient(z)
             return f, (d * to_numpy_array(grad)).ravel()
 
-        u0 = np.where(free, to_numpy_array(best[1]) / np.where(free, d, 1.0), 0.0).ravel()
+        u0 = np.where(
+            free, to_numpy_array(best[1]) / np.where(free, d, 1.0), 0.0
+        ).ravel()
         bounds = [(0.0, None) if f else (0.0, 0.0) for f in free.ravel()]
         opts = dict(maxiter=n, maxfun=n, maxcor=20, ftol=0.0, gtol=0.0)
         minimize(fun, u0, jac=True, method="L-BFGS-B", bounds=bounds, options=opts)
@@ -332,8 +353,12 @@ def lbfgs_reference(prior: PairwisePrior, x: Array, num_eval: int, restart: int 
 
 f_star, ref_history, x_ref = {}, {}, {}
 for name, prior in priors.items():
-    x_ref[name], ref_history[name] = lbfgs_reference(prior, x0, num_eval=min(100, 2 * num_iter))
-    f_star[name] = min(ref_history[name][-1], *(r[1].min() for r in results[name].values()))
+    x_ref[name], ref_history[name] = lbfgs_reference(
+        prior, x0, num_eval=min(100, 2 * num_iter)
+    )
+    f_star[name] = min(
+        ref_history[name][-1], *(r[1].min() for r in results[name].values())
+    )
 
 # %%
 # 7. Convergence
@@ -365,16 +390,35 @@ fig, ax = plt.subplots(1, 3, figsize=(16, 4.2), layout="constrained")
 for (name, runs), col in zip(results.items(), EXAMPLE_COLORS):
     for alg, (_, obj) in runs.items():
         increases = int(np.sum(np.diff(obj) > 1e-12 * np.abs(obj[1:])))
-        print(f"{name:9s} {alg:6s}: objective increased in {increases} of {num_iter} iterations")
+        print(
+            f"{name:9s} {alg:6s}: objective increased in {increases} of {num_iter} iterations"
+        )
         gap = (obj - f_star[name]) / (obj[0] - f_star[name])
-        ax[0].semilogy(np.maximum(gap, 1e-12), styles[alg], color=col, label=f"{name}, {alg}")
-        ax[1].semilogy(np.maximum(-np.diff(obj) / abs(obj[0]), 1e-16), styles[alg], color=col, label=f"{name}, {alg}")
+        ax[0].semilogy(
+            np.maximum(gap, 1e-12), styles[alg], color=col, label=f"{name}, {alg}"
+        )
+        ax[1].semilogy(
+            np.maximum(-np.diff(obj) / abs(obj[0]), 1e-16),
+            styles[alg],
+            color=col,
+            label=f"{name}, {alg}",
+        )
 for name, col in zip(priors, EXAMPLE_COLORS):
     h = ref_history[name]
-    ax[2].semilogy(np.maximum((h - f_star[name]) / (h[0] - f_star[name]), 1e-12), ":", color=col, lw=1.5,
-                   label=f"{name}, prec. L-BFGS-B")
+    ax[2].semilogy(
+        np.maximum((h - f_star[name]) / (h[0] - f_star[name]), 1e-12),
+        ":",
+        color=col,
+        lw=1.5,
+        label=f"{name}, prec. L-BFGS-B",
+    )
     obj = results[name]["MAP-EM"][1]
-    ax[2].semilogy((obj - f_star[name]) / (obj[0] - f_star[name]), "-", color=col, label=f"{name}, MAP-EM")
+    ax[2].semilogy(
+        (obj - f_star[name]) / (obj[0] - f_star[name]),
+        "-",
+        color=col,
+        label=f"{name}, MAP-EM",
+    )
 ax[2].set_xlabel("iteration / evaluation (one forward + back projection)")
 ax[2].set_ylabel(r"$(\Phi - \Phi^*) / (\Phi_0 - \Phi^*)$")
 ax[2].set_ylim(1e-10, 2)
@@ -391,7 +435,9 @@ fig.show()
 for name, runs in results.items():
     x_em, x_pgd = (to_numpy_array(runs[a][0]) for a in ("MAP-EM", "PGD"))
     diff = np.abs(x_em - x_pgd).max() / np.abs(x_em).max()
-    print(f"{name:9s}: max |MAP-EM - PGD| / max MAP-EM after {num_iter} iterations: {diff:.1e}")
+    print(
+        f"{name:9s}: max |MAP-EM - PGD| / max MAP-EM after {num_iter} iterations: {diff:.1e}"
+    )
 
 # %%
 # The final iterates (central slice) of MAP-EM and PGD, the reference, and
@@ -414,7 +460,9 @@ for row, name in enumerate(priors):
     for a, (img, title) in zip(ax[row, :3], panels):
         im0 = a.imshow(img.T, cmap="Greys", vmin=0, vmax=vmax, origin="lower")
         a.set_title(title, fontsize=9)
-    for a, (img, title) in zip(ax[row, 3:], [(em - ref, "MAP-EM - reference"), (pg - ref, "PGD - reference")]):
+    for a, (img, title) in zip(
+        ax[row, 3:], [(em - ref, "MAP-EM - reference"), (pg - ref, "PGD - reference")]
+    ):
         im1 = a.imshow(img.T, cmap="RdBu_r", vmin=-0.5, vmax=0.5, origin="lower")
         a.set_title(title, fontsize=9)
 for a in ax.ravel():
@@ -440,20 +488,28 @@ sl = img_shape[2] // 2
 images = {"truth": xt, f"MLEM ({num_iter + 5} it.)": to_numpy_array(x_mlem)}
 images.update({name: to_numpy_array(r["MAP-EM"][0]) for name, r in results.items()})
 
-print(f"{'':16s} {'background CoV':>15s} {'hot insert mean':>16s} (truth {xt.max():.1f})")
+print(
+    f"{'':16s} {'background CoV':>15s} {'hot insert mean':>16s} (truth {xt.max():.1f})"
+)
 for name, img in images.items():
     if name != "truth":
-        print(f"{name:16s} {img[bg].std() / img[bg].mean():15.3f} {img[hot].mean():16.2f}")
+        print(
+            f"{name:16s} {img[bg].std() / img[bg].mean():15.3f} {img[hot].mean():16.2f}"
+        )
 
 i_hot = np.argwhere(hot[..., sl])[0]
 fig, ax = plt.subplots(1, 5, figsize=(15, 3.4), layout="constrained")
 for a, (name, img) in zip(ax[:4], images.items()):
-    im = a.imshow(img[..., sl].T, cmap="Greys", vmin=0, vmax=1.1 * xt.max(), origin="lower")
+    im = a.imshow(
+        img[..., sl].T, cmap="Greys", vmin=0, vmax=1.1 * xt.max(), origin="lower"
+    )
     a.set_title(name)
     a.set_axis_off()
 fig.colorbar(im, ax=ax[:4], fraction=0.02)
 for (name, img), col in zip(images.items(), ["k", "0.6"] + list(EXAMPLE_COLORS)):
-    ax[4].plot(img[:, i_hot[1], sl], color=col, lw=1.5 if name != "truth" else 1.0, label=name)
+    ax[4].plot(
+        img[:, i_hot[1], sl], color=col, lw=1.5 if name != "truth" else 1.0, label=name
+    )
 ax[4].set_title("profile through the hot insert")
 ax[4].legend(fontsize=7)
 fig.show()
@@ -472,7 +528,13 @@ for a, beta in zip(ax, betas):
     if beta == 3.0:
         img = images["RDP"]
     else:  # MAP-EM
-        img = to_numpy_array(map_em(make_prior(RelativeDifferencePotential(gamma=4.0, eps=1e-3), beta), x0, num_iter)[0])
+        img = to_numpy_array(
+            map_em(
+                make_prior(RelativeDifferencePotential(gamma=4.0, eps=1e-3), beta),
+                x0,
+                num_iter,
+            )[0]
+        )
     a.imshow(img[..., sl].T, cmap="Greys", vmin=0, vmax=1.1 * xt.max(), origin="lower")
     a.set_title(f"RDP, β = {beta:g}: hot insert {img[hot].mean():.2f}", fontsize=9)
     a.set_axis_off()
