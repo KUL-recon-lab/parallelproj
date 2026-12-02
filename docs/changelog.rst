@@ -65,6 +65,17 @@ New features
     Gaussian by < 1e-6 (relative to the maximum). The listmode forward
     projection uses 256 CUDA threads per block (faster with the table, #165).
 
+- **STIR Interfile images: new module ``parallelproj.io.interfile``.** (part of
+  `#208 <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_)
+  :func:`.read_image` reads 3D single-frame STIR Interfile images (``.hv``
+  header + raw data; float or integer, either byte order, data offset, image
+  scaling factor) and returns them in parallelproj's axis order ``(x, y, z)``
+  (STIR stores ``[z][y][x]``; the scanner axis last is also the fastest layout
+  for projections), with an :class:`.ImageGeometry` (shape, voxel size, first
+  pixel offset).  :func:`.write_image` writes images back in STIR's format,
+  :func:`.read_header` parses any Interfile header.  Unsupported keys raise an
+  error instead of being guessed.  Projection data (``.hs``) follow.
+
 - **Tabulated sinogram LOR descriptor.** (part of `#208
   <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_) New
   :class:`.TabulatedSinogramLORDescriptor`: a sinogram described by tables of

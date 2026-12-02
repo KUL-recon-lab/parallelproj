@@ -246,6 +246,8 @@ _IMPORT_MAP_MODULES = [
      "Turn detected events into sinograms; TOF-bin assignment from arrival times."),
     ("parallelproj.data", "api_data", "Data",
      "Memory-mapped subset helpers for large list-mode datasets."),
+    ("parallelproj.io.interfile", "api_io", "Input / output",
+     "STIR Interfile images (``.hv``): read in parallelproj's (x, y, z) axis order, and write."),
 ]
 
 
