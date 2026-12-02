@@ -57,6 +57,7 @@ The theory is in :doc:`/theory/mm`, :doc:`/theory/curvature` and
 import matplotlib.pyplot as plt
 import numpy as np
 from scipy.ndimage import binary_erosion, gaussian_filter
+from scipy.optimize import minimize
 
 import parallelproj.operators
 import parallelproj.pet_lors
@@ -187,7 +188,7 @@ kappa = kappa / float(xp.sqrt(xp.mean(kappa[x_true > 0] ** 2)))
 #   :math:`\varepsilon = 10^{-3}` of the background activity.
 #
 # The prior weights :math:`\beta` were chosen so that the two
-# reconstructions have about the same noise in the background (section 7).
+# reconstructions have about the same noise in the background (section 8).
 
 neighbours = NeighbourDifference(img_shape, "full", voxel_size=voxel_size, distance_weighting="inverse")
 
@@ -283,26 +284,79 @@ for name, prior in priors.items():
 x_mlem = mlem(x0, num_iter)
 
 # %%
-# 6. Convergence
+# 6. Reference optimum
+# --------------------
+#
+# To measure convergence we need the optimum :math:`\Phi^*`, from an
+# **independent** solver that converges much further than the runs we
+# compare: L-BFGS-B (SciPy, float64, bounds :math:`x \geq 0`).  Plain
+# L-BFGS-B suffers from the same bad scaling as unpreconditioned gradient
+# descent, so we apply it to scaled variables :math:`x = d \odot u` with
+# :math:`d = \sqrt{p}` and the same preconditioner :math:`p` as PGD (data
+# term *and* prior curvature): in :math:`u` the objective has a curvature of
+# about 1 in every voxel.  L-BFGS-B keeps the scaling fixed, so it is
+# restarted every 50 evaluations with :math:`d` recomputed at the best image
+# so far (the curvature of an edge-preserving prior changes as the edges
+# sharpen).  100 evaluations (each one forward and one back projection)
+# reach a relative accuracy of about :math:`10^{-7}`.
+
+
+def lbfgs_reference(prior: PairwisePrior, x: Array, num_eval: int = 100, restart: int = 50):
+    best = [np.inf, x]
+    history = [data_fidelity(A(x) + s) + prior(x)]  # best objective after every evaluation
+    for _ in range(num_eval // restart):
+        d = to_numpy_array(xp.sqrt(diagonal_em_preconditioner(best[1], S, prior, mask=fov))).astype(np.float64)
+        free = d > 0
+
+        def fun(u):
+            z = xp.asarray((d * u.reshape(d.shape)).astype(np.float32), device=dev)
+            ybar = A(z) + s
+            f = data_fidelity(ybar) + prior(z)
+            if f < best[0]:
+                best[:] = [f, z]
+            history.append(min(best[0], history[-1]))
+            grad = S - A.adjoint(y / ybar) + prior.gradient(z)
+            return f, (d * to_numpy_array(grad)).ravel()
+
+        u0 = np.where(free, to_numpy_array(best[1]) / np.where(free, d, 1.0), 0.0).ravel()
+        bounds = [(0.0, None) if f else (0.0, 0.0) for f in free.ravel()]
+        opts = dict(maxiter=restart, maxfun=restart, maxcor=20, ftol=0.0, gtol=0.0)
+        minimize(fun, u0, jac=True, method="L-BFGS-B", bounds=bounds, options=opts)
+    return best[1], np.asarray(history)
+
+
+f_star, ref_history = {}, {}
+for name, prior in priors.items():
+    _, ref_history[name] = lbfgs_reference(prior, x0)
+    f_star[name] = min(ref_history[name][-1], *(r[1].min() for r in results[name].values()))
+
+# %%
+# 7. Convergence
 # --------------
 #
-# Left: the objective relative to its start, :math:`(\Phi(x^k) - \Phi^*) /
-# (\Phi(x^0) - \Phi^*)`, with :math:`\Phi^*` the lowest value of a run with
-# twice the iterations (PGD).  Right: the change in every iteration; MAP-EM
+# Left: the relative objective gap :math:`(\Phi(x^k) - \Phi^*) /
+# (\Phi(x^0) - \Phi^*)`.  Middle: the change in every iteration; MAP-EM
 # decreases the objective in every iteration (the curvature majorizes the
 # prior), PGD in practice as well.  The curves of the two algorithms nearly
 # coincide, as expected from their relation (section 5), and so do the images
 # (printed below).  Both converge slowly with one forward and one back
 # projection per iteration; subsets speed this up
 # (:ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`).
-
-f_star = {}
-for name, prior in priors.items():
-    _, obj_ref = pgd(prior, x0, 2 * num_iter)
-    f_star[name] = min(obj_ref.min(), *(r[1].min() for r in results[name].values()))
+#
+# Right: the preconditioned L-BFGS-B reference per evaluation (dotted; same
+# cost per step as one iteration: one forward and one back projection), with
+# MAP-EM for comparison (the reference curves end in a drop to 0 because
+# their last value *is* :math:`\Phi^*`).  L-BFGS-B converges much faster per
+# projection: a quasi-Newton method with the same diagonal scaling learns the
+# coupling between neighbouring voxels from its gradient history.  Why do the
+# later examples not use it?  It needs the *full* gradient in every step,
+# exact function values for its line search, and float64 on the host; it does
+# not combine with subsets, which give the largest speed-up for
+# realistic data sizes.  MAP-EM and PGD are the building blocks of the subset
+# methods (SAGA-EM, SVRG).
 
 styles = {"MAP-EM": "-", "PGD": "--"}
-fig, ax = plt.subplots(1, 2, figsize=(11, 4), layout="constrained")
+fig, ax = plt.subplots(1, 3, figsize=(16, 4.2), layout="constrained")
 for (name, runs), col in zip(results.items(), EXAMPLE_COLORS):
     for alg, (_, obj) in runs.items():
         increases = int(np.sum(np.diff(obj) > 1e-12 * np.abs(obj[1:])))
@@ -310,6 +364,16 @@ for (name, runs), col in zip(results.items(), EXAMPLE_COLORS):
         gap = (obj - f_star[name]) / (obj[0] - f_star[name])
         ax[0].semilogy(np.maximum(gap, 1e-12), styles[alg], color=col, label=f"{name}, {alg}")
         ax[1].semilogy(np.maximum(-np.diff(obj) / abs(obj[0]), 1e-16), styles[alg], color=col, label=f"{name}, {alg}")
+for name, col in zip(priors, EXAMPLE_COLORS):
+    h = ref_history[name]
+    ax[2].semilogy(np.maximum((h - f_star[name]) / (h[0] - f_star[name]), 1e-12), ":", color=col, lw=1.5,
+                   label=f"{name}, prec. L-BFGS-B")
+    obj = results[name]["MAP-EM"][1]
+    ax[2].semilogy((obj - f_star[name]) / (obj[0] - f_star[name]), "-", color=col, label=f"{name}, MAP-EM")
+ax[2].set_xlabel("iteration / evaluation (one forward + back projection)")
+ax[2].set_ylabel(r"$(\Phi - \Phi^*) / (\Phi_0 - \Phi^*)$")
+ax[2].set_ylim(1e-10, 2)
+ax[2].legend(fontsize=8)
 ax[0].set_xlabel("iteration k")
 ax[0].set_ylabel(r"$(\Phi(x^k) - \Phi^*) / (\Phi(x^0) - \Phi^*)$")
 ax[1].set_xlabel("iteration k")
@@ -325,7 +389,7 @@ for name, runs in results.items():
     print(f"{name:9s}: max |MAP-EM - PGD| / max MAP-EM after {num_iter} iterations: {diff:.1e}")
 
 # %%
-# 7. The two priors at the same noise level
+# 8. The two priors at the same noise level
 # -----------------------------------------
 #
 # Central slice of the reconstructions, and a profile through the hottest
@@ -360,7 +424,7 @@ ax[4].legend(fontsize=7)
 fig.show()
 
 # %%
-# 8. The prior weight
+# 9. The prior weight
 # -------------------
 #
 # The RDP for increasing :math:`\beta`: less noise, but also less contrast in

@@ -71,7 +71,9 @@ New features
   De Pierro's MAP-EM with preconditioned gradient descent (preconditioner
   :func:`.diagonal_em_preconditioner`, step size 1) for the log-cosh and the
   relative difference prior; the quadratic prior was dropped to shorten the
-  example.  The theory page :doc:`/theory/preconditioners` derives the
+  example.  The reference optimum comes from an independent solver,
+  L-BFGS-B on variables scaled with the square root of the same
+  preconditioner (restarted with a fresh scaling every 50 evaluations).  The theory page :doc:`/theory/preconditioners` derives the
   preconditioner :math:`\tilde x / (S + c(\tilde x)\, \tilde x)` step by
   step (inverse curvature of a separable model, curvatures add, the EM
   curvature :math:`S/x`, adding the prior) and shows that the preconditioned
