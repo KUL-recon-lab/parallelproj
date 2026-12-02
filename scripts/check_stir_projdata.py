@@ -148,7 +148,7 @@ def fit(f):
 t0 = time.time()
 f0 = forward(ld0)
 c0, yb0, dev0 = fit(f0)
-print(f"forward projection ({len(views_np)} views) in {time.time() - t0:.0f} s")
+print(f"forward projection ({len(views_np)} views) + fit in {time.time() - t0:.0f} s; each perturbation below takes about as long", flush=True)
 print(f"fitted scale c = {c0:.4f} (1 / voxel_size_x = {1 / geom.voxel_size[0]:.4f}); deviance per bin {dev0:.4f}")
 print(f"counts: data {y.sum():.4g}, model {yb0.sum():.4g}; additive part {(m * a).sum() / y.sum():.3f} of the data")
 
@@ -163,25 +163,28 @@ if not args.no_scan:
         "z shift -1/2 ring": dict(z_shift=-rs / 2),
         "mirror radial axis": dict(mirror_radial=True),
     }
+
+    def report(name, dv):
+        scan[name] = dv
+        print(f"  {name:22s} {dv:.4f}  ({'worse' if dv > dev0 else 'BETTER'} by {dv - dev0:+.4f})", flush=True)
+
+    print(f"perturbation scan, deviance per bin (unperturbed {dev0:.4f}):", flush=True)
     for name, kw in cases.items():
-        scan[name] = fit(forward(descriptor(**kw)))[2]
+        report(name, fit(forward(descriptor(**kw)))[2])
     if tof is not None:
-        scan["reverse TOF axis"] = fit(f0[..., ::-1])[2]
+        report("reverse TOF axis", fit(f0[..., ::-1])[2])
     if args.image_scan:
         o = np.asarray(geom.gantry_origin)
         for ax_, name in ((0, "x"), (1, "y")):
             for sgn in (+1, -1):
                 o2 = o.copy()
                 o2[ax_] += sgn * geom.voxel_size[ax_] / 2
-                scan[f"image {name} {'+' if sgn > 0 else '-'}1/2 voxel"] = fit(forward(ld0, origin=tuple(o2)))[2]
+                report(f"image {name} {'+' if sgn > 0 else '-'}1/2 voxel", fit(forward(ld0, origin=tuple(o2)))[2])
             # flip the image along the axis, about the gantry axis (coordinates -> -coordinates)
             n = geom.shape[ax_]
             o2 = o.copy()
             o2[ax_] = -(o[ax_] + (n - 1) * geom.voxel_size[ax_])
-            scan[f"image flipped in {name}"] = fit(forward(ld0, image=xp.asarray(np.ascontiguousarray(np.flip(img_np, axis=ax_)), device=dev), origin=tuple(o2)))[2]
-    print("perturbation scan, deviance per bin (unperturbed {:.4f}):".format(dev0))
-    for name, dv in scan.items():
-        print(f"  {name:20s} {dv:.4f}  ({'worse' if dv > dev0 else 'BETTER'} by {dv - dev0:+.4f})")
+            report(f"image flipped in {name}", fit(forward(ld0, image=xp.asarray(np.ascontiguousarray(np.flip(img_np, axis=ax_)), device=dev), origin=tuple(o2)))[2])
 
 if args.stir_fwd is not None:
     s_ = np.asarray(interfile.read_projdata(args.stir_fwd, views=views_np).data, dtype=np.float64)
