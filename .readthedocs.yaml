@@ -59,4 +59,11 @@ build:
         # 15 min limit (counted from the creation of the build, ~90 s before
         # sphinx-build starts) kills the build, so that RTD keeps the build
         # log, with the start / end time of every example.
-        - SPHINX_GALLERY_PARALLEL=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 pixi run -e docs timeout -k 10 750 sphinx-build -T -W --keep-going -b html -d docs/_build/doctrees -D language=en docs $READTHEDOCS_OUTPUT/html
+        #
+        # ``pixi run --as-is`` (= --frozen --no-install) uses the environment
+        # exactly as ``pixi install`` left it: no re-solve, no rebuild of the
+        # editable parallelproj package.  Some RTD builds hung for 15 min
+        # without any output even with the timeout below, i.e. before
+        # sphinx-build started.
+        - date -u +"%H:%M:%S starting sphinx-build"
+        - SPHINX_GALLERY_PARALLEL=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 pixi run --as-is -e docs timeout -k 10 750 sphinx-build -T -W --keep-going -b html -d docs/_build/doctrees -D language=en docs $READTHEDOCS_OUTPUT/html
