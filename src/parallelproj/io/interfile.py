@@ -5,7 +5,7 @@ of ``key := value`` lines, plus a raw binary data file.  This module reads the
 headers, images and projection data written by STIR
 (``!version of keys := STIR6.0``), e.g. the PETRIC challenge data sets:
 :func:`read_image` / :func:`write_image` for images, :func:`read_projdata`
-for the projection data of cylindrical scanners (LORs as a
+for the projection data of cylindrical and block-cylindrical scanners (LORs as a
 :class:`.TabulatedSinogramLORDescriptor`, TOF parameters, data in the fast
 ``VRP`` layout).
 
@@ -315,12 +315,14 @@ def read_projdata(
     cache_dir: str | os.PathLike | None = None,
     views: "Sequence[int] | None" = None,
 ) -> ProjData:
-    """Read STIR projection data (``.hs`` header + raw data) of a cylindrical scanner.
+    """Read STIR projection data (``.hs`` header + raw data) of a (block-)cylindrical scanner.
 
     Supported: non-arc-corrected projection data of STIR's ``Cylindrical``
     scanner geometry, non-TOF or TOF (odd number of TOF bins), any number of
     views (incl. mashed views) and tangential positions, any ring difference
-    range per segment (incl. axial compression / span and GE's layout).
+    range per segment (incl. axial compression / span and GE's layout); and
+    non-TOF projection data of STIR's ``BlocksOnCylindrical`` geometry
+    without view mashing or axial compression (span 1), e.g. the NeuroLF.
 
     **LORs.**  The LOR of every bin is computed with STIR's formulas
     (``ProjDataInfoCylindricalNoArcCorr``, STIR 6.3), from the values of the
@@ -338,6 +340,18 @@ def read_projdata(
     clips them to the FOV cylinder), and the same LOR midpoints for TOF.
     Coordinates are in mm in STIR's ``(x, y, z)`` frame, centred on the
     gantry; use :attr:`ImageGeometry.gantry_origin` as image origin.
+
+    **BlocksOnCylindrical.**  The crystals sit on flat blocks
+    (``GeometryBlocksOnCylindrical``, STIR 6.3): buckets of blocks of crystals
+    with the crystal and block spacings of the header, each bucket a flat
+    face at distance :math:`R` from the axis, the buckets rotated by
+    :math:`2\\pi / n_\\mathrm{buckets}` starting at the ``View offset``
+    (STIR's intrinsic tilt); rings in axial blocks, centred on the gantry.
+    The LOR of a bin connects the centres of its two crystals: the detector
+    pair of (view, tangential position) as for cylindrical scanners, the
+    ring pair of (segment, axial position) with the segment's ring
+    difference.  The axial block gaps make the ring positions non-uniform,
+    which the plane tables of the descriptor represent exactly.
 
     **TOF.**  ``tofbin_width`` = TOF mashing factor :math:`\\times` unmashed bin
     size, :math:`\\sigma` = timing resolution (FWHM) / 2.355, both converted
@@ -390,8 +404,8 @@ def read_projdata(
     xp_ = np if xp is None else xp
 
     geometry = h.get("scanner geometry (blocksoncylindrical/cylindrical/generic)", "Cylindrical").strip().lower()
-    if geometry != "cylindrical":
-        raise NotImplementedError(f"scanner geometry '{geometry}' is not supported (only 'Cylindrical')")
+    if geometry not in ("cylindrical", "blocksoncylindrical"):
+        raise NotImplementedError(f"scanner geometry '{geometry}' is not supported (only 'Cylindrical' and 'BlocksOnCylindrical')")
     if "arc" in h.get("applied corrections", "").lower():
         raise NotImplementedError("arc-corrected projection data are not supported")
     if int(_get(h, "number of time frames", "1")) != 1:
@@ -413,41 +427,28 @@ def read_projdata(
         raise ValueError("inconsistent number of segments in the header")
     num_tof = int(_get(h, "matrix size[5]")) if ndim == 5 else 1
 
-    num_det = int(_get(h, "number of detectors per ring"))
-    radius = 10 * (float(_get(h, "inner ring diameter (cm)")) / 2 + float(_get(h, "average depth of interaction (cm)", "0")))
-    ring_spacing = 10 * float(_get(h, "distance between rings (cm)"))
-    view_offset = np.deg2rad(float(_get(h, "view offset (degrees)", "0")))
-
-    # --- transaxial tables (view, radial, 2): STIR's p2 (start) and p1 (end) on the detector cylinder
-    phi = np.arange(num_views) * np.pi / num_views + view_offset
-    i_rad = np.arange(num_rad) - num_rad // 2
-    s_rad = radius * np.sin(i_rad * np.pi / num_det)
-    a_rad = np.sqrt(radius**2 - s_rad**2)
-    cphi, sphi = np.cos(phi)[:, None], np.sin(phi)[:, None]
-    p1 = np.stack([s_rad * cphi + a_rad * sphi, s_rad * sphi - a_rad * cphi], axis=-1)
-    p2 = np.stack([s_rad * cphi - a_rad * sphi, s_rad * sphi + a_rad * cphi], axis=-1)
-
-    # --- axial tables (plane): m -/+ delta * ring_spacing / 2 for p1 / p2
-    z_p1, z_p2, segment_planes = [], [], []
-    for n_ax, dmin, dmax in zip(num_axial, rd_min, rd_max):
+    for dmin, dmax in zip(rd_min, rd_max):
         if dmin > dmax:
             raise ValueError(f"minimum ring difference {dmin} > maximum ring difference {dmax}")
-        sampling = ring_spacing / (2 if dmax != dmin else 1)
-        m = np.arange(n_ax) * sampling - (n_ax - 1) * sampling / 2
-        delta = (dmin + dmax) / 2
-        z_p1.append(m - delta * ring_spacing / 2)
-        z_p2.append(m + delta * ring_spacing / 2)
-        start = sum(len(z) for z in z_p1[:-1])
+    segment_planes = []
+    for n_ax in num_axial:
+        start = sum(sl.stop - sl.start for sl in segment_planes)
         segment_planes.append(slice(start, start + n_ax))
-    z_p1, z_p2 = np.concatenate(z_p1), np.concatenate(z_p2)
+
+    if geometry == "cylindrical":
+        t_start, t_end, z_start, z_end = _cylindrical_lor_tables(h, num_views, num_rad, num_axial, rd_min, rd_max)
+    else:
+        if ndim == 5:
+            raise NotImplementedError("TOF projection data of BlocksOnCylindrical scanners are not supported")
+        t_start, t_end, z_start, z_end = _blocks_lor_tables(h, num_views, num_rad, num_axial, rd_min, rd_max)
 
     lor_descriptor = TabulatedSinogramLORDescriptor(
         xp_,
         dev,
-        transaxial_start=p2,
-        transaxial_end=p1,
-        plane_start_z=z_p2,
-        plane_end_z=z_p1,
+        transaxial_start=t_start,
+        transaxial_end=t_end,
+        plane_start_z=z_start,
+        plane_end_z=z_end,
         symmetry_axis=2,
         sinogram_order=SinogramSpatialAxisOrder.VRP,
     )
@@ -485,6 +486,110 @@ def read_projdata(
         segment_ring_differences=list(zip(rd_min, rd_max)),
         segment_planes=segment_planes,
     )
+
+
+def _cylindrical_lor_tables(h, num_views, num_rad, num_axial, rd_min, rd_max):
+    """LOR endpoint tables of STIR's ProjDataInfoCylindricalNoArcCorr (STIR 6.3).
+
+    Returns transaxial start / end (view, radial, 2) and plane start / end z
+    (plane): STIR's p2 (start) and p1 (end) on the detector cylinder.
+    """
+    num_det = int(_get(h, "number of detectors per ring"))
+    radius = 10 * (float(_get(h, "inner ring diameter (cm)")) / 2 + float(_get(h, "average depth of interaction (cm)", "0")))
+    ring_spacing = 10 * float(_get(h, "distance between rings (cm)"))
+    view_offset = np.deg2rad(float(_get(h, "view offset (degrees)", "0")))
+
+    # --- transaxial tables (view, radial, 2): STIR's p2 (start) and p1 (end) on the detector cylinder
+    phi = np.arange(num_views) * np.pi / num_views + view_offset
+    i_rad = np.arange(num_rad) - num_rad // 2
+    s_rad = radius * np.sin(i_rad * np.pi / num_det)
+    a_rad = np.sqrt(radius**2 - s_rad**2)
+    cphi, sphi = np.cos(phi)[:, None], np.sin(phi)[:, None]
+    p1 = np.stack([s_rad * cphi + a_rad * sphi, s_rad * sphi - a_rad * cphi], axis=-1)
+    p2 = np.stack([s_rad * cphi - a_rad * sphi, s_rad * sphi + a_rad * cphi], axis=-1)
+
+    # --- axial tables (plane): m -/+ delta * ring_spacing / 2 for p1 / p2
+    z_p1, z_p2 = [], []
+    for n_ax, dmin, dmax in zip(num_axial, rd_min, rd_max):
+        sampling = ring_spacing / (2 if dmax != dmin else 1)
+        m = np.arange(n_ax) * sampling - (n_ax - 1) * sampling / 2
+        delta = (dmin + dmax) / 2
+        z_p1.append(m - delta * ring_spacing / 2)
+        z_p2.append(m + delta * ring_spacing / 2)
+    return p2, p1, np.concatenate(z_p2), np.concatenate(z_p1)
+
+
+def _blocks_crystal_positions(h):
+    """crystal positions of STIR's GeometryBlocksOnCylindrical (STIR 6.3), in mm.
+
+    Returns the (x, y) position of every detector of a ring (num_det, 2) and
+    the z position of every ring (num_rings,), in the gantry-centred frame.
+    """
+    num_det = int(_get(h, "number of detectors per ring"))
+    num_rings = int(_get(h, "number of rings"))
+    radius = 10 * (float(_get(h, "inner ring diameter (cm)")) / 2 + float(_get(h, "average depth of interaction (cm)", "0")))
+    tilt = np.deg2rad(float(_get(h, "view offset (degrees)", "0")))  # STIR's intrinsic azimuthal tilt
+    nct = int(_get(h, "number of crystals per block in transaxial direction"))
+    nca = int(_get(h, "number of crystals per block in axial direction"))
+    nbt = int(_get(h, "number of blocks per bucket in transaxial direction"))
+    nba = int(_get(h, "number of blocks per bucket in axial direction"))
+    cs_t = 10 * float(_get(h, "distance between crystals in transaxial direction (cm)"))
+    cs_a = 10 * float(_get(h, "distance between crystals in axial direction (cm)"))
+    bs_t = 10 * float(_get(h, "distance between blocks in transaxial direction (cm)"))
+    bs_a = 10 * float(_get(h, "distance between blocks in axial direction (cm)"))
+    if num_det % (nct * nbt) != 0 or num_rings % (nca * nba) != 0:
+        raise ValueError("the numbers of detectors per ring / rings are not multiples of the bucket sizes")
+    num_buckets_t = num_det // (nct * nbt)
+    num_buckets_a = num_rings // (nca * nba)
+
+    # transaxial: buckets of flat blocks; a bucket starts perpendicular to the y axis at y = -radius
+    csi = np.pi / num_buckets_t
+    gap_t = bs_t - nct * cs_t
+    csi_minus_gaps = csi - (csi / bs_t * 2) * (cs_t / 2 + gap_t)
+    k = np.arange(num_det)
+    bucket, block, crystal = k // (nct * nbt), (k % (nct * nbt)) // nct, k % nct
+    x0 = -(((nbt - 1) / 2) * bs_t + ((nct - 1) / 2) * cs_t) + block * bs_t + crystal * cs_t
+    y0 = -radius
+    alpha = tilt + bucket * 2 * np.pi / num_buckets_t + csi_minus_gaps
+    xy = np.stack([-np.sin(alpha) * y0 + np.cos(alpha) * x0, np.cos(alpha) * y0 + np.sin(alpha) * x0], axis=-1)
+
+    # axial: blocks of crystals, centred on the gantry
+    gap_a = bs_a - (nca - 1) * cs_a
+    r = np.arange(num_rings)
+    z = -(bs_a * nba * num_buckets_a - gap_a) / 2 + (r // nca) * bs_a + (r % nca) * cs_a
+    return xy, z
+
+
+def _blocks_lor_tables(h, num_views, num_rad, num_axial, rd_min, rd_max):
+    """LOR endpoint tables of STIR's ProjDataInfoBlocksOnCylindricalNoArcCorr (STIR 6.3).
+
+    The LOR of a bin connects the centres of its two crystals.  The detector
+    pair of (view, tangential position) is STIR's (as for cylindrical
+    scanners), the ring pair of (segment, axial position) has the ring
+    difference of the segment (span 1 only).
+    """
+    num_det = int(_get(h, "number of detectors per ring"))
+    num_rings = int(_get(h, "number of rings"))
+    if num_views != num_det // 2:
+        raise NotImplementedError("mashed views of BlocksOnCylindrical scanners are not supported")
+    xy, z = _blocks_crystal_positions(h)
+
+    v = np.arange(num_views)[:, None]
+    t = (np.arange(num_rad) - num_rad // 2)[None, :]
+    det_a = (v + (t >> 1) + num_det) % num_det
+    det_b = (v - ((t + 1) >> 1) + num_det // 2) % num_det
+
+    z_a, z_b = [], []
+    for n_ax, dmin, dmax in zip(num_axial, rd_min, rd_max):
+        if dmin != dmax:
+            raise NotImplementedError("axial compression (span > 1) of BlocksOnCylindrical scanners is not supported")
+        if n_ax != num_rings - abs(dmin):
+            raise ValueError(f"{n_ax} axial positions for ring difference {dmin}, expected {num_rings - abs(dmin)}")
+        ax = np.arange(n_ax)
+        ring_a, ring_b = (ax, ax + dmin) if dmin >= 0 else (ax - dmin, ax)
+        z_a.append(z[ring_a])
+        z_b.append(z[ring_b])
+    return xy[det_a], xy[det_b], np.concatenate(z_a), np.concatenate(z_b)
 
 
 def _select_views(block: np.ndarray, views: list[int] | None) -> np.ndarray:

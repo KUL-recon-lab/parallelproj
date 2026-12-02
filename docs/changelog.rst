@@ -79,7 +79,17 @@ New features
   :attr:`.ImageGeometry.gantry_origin` gives the image origin in the frame of
   these LORs.  ``scripts/check_stir_projdata.py`` checks the geometry against
   real data (forward projection of the reference image vs. the prompts, and a
-  perturbation scan).
+  perturbation scan) and, optionally, bin by bin against a STIR forward
+  projection.
+
+- **STIR projection data of BlocksOnCylindrical scanners:** :func:`.read_projdata`.
+  (part of `#208 <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_)
+  Also reads non-TOF, span-1, unmashed projection data of STIR's
+  ``BlocksOnCylindrical`` geometry (e.g. the NeuroLF): crystal positions on
+  flat blocks computed with STIR's ``GeometryBlocksOnCylindrical`` formulas
+  from the header, the LOR of a bin connecting the centres of its two
+  crystals.  Identical to STIR 6.3's LORs (to 0.003 mm) and forward
+  projections.
 
 - **STIR Interfile images: new module ``parallelproj.io.interfile``.** (part of
   `#208 <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_)

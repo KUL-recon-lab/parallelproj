@@ -311,7 +311,7 @@ def test_projdata_with_projector(tmp_path: Path, xp: ModuleType, dev: str) -> No
 @pytest.mark.parametrize(
     "kwargs, change, error, match",
     [
-        (dict(geometry="BlocksOnCylindrical"), None, NotImplementedError, "scanner geometry"),
+        (dict(geometry="Generic"), None, NotImplementedError, "scanner geometry"),
         (dict(tof_bins=2, mash=3), None, NotImplementedError, "even number"),
         (dict(tof_bins=3, mash=3), None, ValueError, "TOF bins"),
         (dict(), ("applied corrections := {None}", "applied corrections := {arc correction}"), NotImplementedError, "arc-corrected"),
@@ -367,3 +367,213 @@ def test_read_projdata_views(tmp_path: Path, xp: ModuleType, dev: str) -> None:
     np.testing.assert_array_equal(cached, full[[3, 1]])
     with pytest.raises(ValueError, match="views"):
         interfile.read_projdata(tmp_path / "p.hs", views=[4])
+
+
+# ---------------------------------------------------------------------------
+# projection data of BlocksOnCylindrical scanners
+# ---------------------------------------------------------------------------
+
+# the scanner of the PETRIC2 NeuroLF data (STIR 6.3 header), span 1
+NEUROLF_SCANNER = """  Scanner type := NeuroLF_15mm
+  Number of rings                          := 48
+  Number of detectors per ring             := 256
+  Inner ring diameter (cm)                 := 26.8
+  Average depth of interaction (cm)        := 0.826007
+  Distance between rings (cm)              := 0.3313
+  Default bin size (cm)                    := 0.16565
+  View offset (degrees)                    := -178.143
+  Maximum number of non-arc-corrected bins := 180
+  Default number of arc-corrected bins     := 180
+  Number of blocks per bucket in transaxial direction         := 4
+  Number of blocks per bucket in axial direction              := 6
+  Number of crystals per block in axial direction             := 8
+  Number of crystals per block in transaxial direction        := 8
+  Number of detector layers                                   := 1
+  Scanner geometry (BlocksOnCylindrical/Cylindrical/Generic)  := BlocksOnCylindrical
+  Distance between crystals in axial direction (cm)           := 0.3313
+  Distance between crystals in transaxial direction (cm)      := 0.3313
+  Distance between blocks in axial direction (cm)             := 2.736
+  Distance between blocks in transaxial direction (cm)        := 2.736
+"""
+
+# a small BlocksOnCylindrical scanner: 4 buckets of 2 blocks of 2 crystals (16 detectors), 4 rings in 2 axial blocks
+SMALL_BLOCKS_SCANNER = """  Scanner type := test
+  Number of rings                          := 4
+  Number of detectors per ring             := 16
+  Inner ring diameter (cm)                 := 20
+  Average depth of interaction (cm)        := 0.5
+  Distance between rings (cm)              := 0.4
+  Default bin size (cm)                    := 0.2
+  View offset (degrees)                    := 10
+  Maximum number of non-arc-corrected bins := 6
+  Default number of arc-corrected bins     := 6
+  Number of blocks per bucket in transaxial direction         := 2
+  Number of blocks per bucket in axial direction              := 1
+  Number of crystals per block in axial direction             := 2
+  Number of crystals per block in transaxial direction        := 2
+  Scanner geometry (BlocksOnCylindrical/Cylindrical/Generic)  := BlocksOnCylindrical
+  Distance between crystals in axial direction (cm)           := 0.4
+  Distance between crystals in transaxial direction (cm)      := 0.5
+  Distance between blocks in axial direction (cm)             := 1.0
+  Distance between blocks in transaxial direction (cm)        := 1.2
+"""
+
+
+def _blocks_header(scanner, num_rings, num_views, num_rad, data="p.s", ring_diffs=None, extra=""):
+    ring_diffs = list(range(-(num_rings - 1), num_rings)) if ring_diffs is None else ring_diffs
+    num_ax = [num_rings - abs(d) for d in ring_diffs]
+    lst = lambda v: "{ " + ",".join(str(i) for i in v) + "}"  # noqa: E731
+    return f"""!INTERFILE  :=
+!imaging modality := PT
+name of data file := {data}
+!version of keys := STIR6.0
+!GENERAL DATA :=
+!GENERAL IMAGE DATA :=
+!type of data := PET
+imagedata byte order := LITTLEENDIAN
+!PET STUDY (General) :=
+!PET data type := Emission
+applied corrections := {{None}}
+!number format := float
+!number of bytes per pixel := 4
+number of dimensions := 4
+{extra}matrix axis label [4] := segment
+!matrix size [4] := {len(ring_diffs)}
+matrix axis label [3] := view
+!matrix size [3] := {num_views}
+matrix axis label [2] := axial coordinate
+!matrix size [2] := {lst(num_ax)}
+matrix axis label [1] := tangential coordinate
+!matrix size [1] := {num_rad}
+minimum ring difference per segment := {lst(ring_diffs)}
+maximum ring difference per segment := {lst(ring_diffs)}
+Scanner parameters:=
+{scanner}End scanner parameters:=
+number of time frames := 1
+!END OF INTERFILE :=
+""", num_ax
+
+
+# LORs of the NeuroLF data computed by STIR 6.3 (ProjDataInfo.get_LOR, intersected with a cylinder of radius 200 mm):
+# (segment, axial position, view, tangential index from 0), and the two (x, y, z) points in mm
+NEUROLF_STIR_LORS = [
+    ((0, 0, 0, 0), (132.0089, 150.2453, -79.9960), (122.8232, -157.8432, -79.9960)),
+    ((0, 0, 37, 90), (155.4224, -125.8724, -79.9960), (-155.4225, 125.8724, -79.9960)),
+    ((1, 0, 100, 179), (-10.6059, -199.7186, -82.3048), (198.2078, 26.7148, -74.4963)),
+    ((1, 20, 64, 45), (-182.4001, 82.0378, -12.8644), (188.3342, 67.3071, -7.8686)),
+    ((10, 3, 127, 133), (59.5273, -190.9359, -78.6500), (83.5357, 181.7190, -27.6119)),
+    ((47, 0, 5, 10), (114.0120, 164.3206, -152.0164), (129.7188, -152.2269, 164.7588)),
+    ((-47, 0, 90, 170), (-51.0750, -193.3684, 152.0150), (200.0000, 0.0486, -164.7605)),
+    ((25, 11, 50, 95), (181.8444, -83.2623, 60.0263), (-188.3937, 67.1403, -59.7834)),
+]
+
+
+def _cylinder_intersections(p, q, radius):
+    u = q - p
+    a = u[0] ** 2 + u[1] ** 2
+    b = 2 * (p[0] * u[0] + p[1] * u[1])
+    c = p[0] ** 2 + p[1] ** 2 - radius**2
+    disc = np.sqrt(b**2 - 4 * a * c)
+    return p + (-b - disc) / (2 * a) * u, p + (-b + disc) / (2 * a) * u
+
+
+def test_read_projdata_blocks_neurolf_matches_stir(tmp_path: Path, xp: ModuleType, dev: str) -> None:
+    """the LORs of the NeuroLF header are STIR's (reference values computed with STIR 6.3)"""
+    text, num_ax = _blocks_header(NEUROLF_SCANNER, 48, 128, 180)
+    (tmp_path / "p.hs").write_text(text)
+    pd = interfile.read_projdata(tmp_path / "p.hs", xp=xp, dev=dev, read_data=False)
+    ld = pd.lor_descriptor
+    assert ld.spatial_sinogram_shape == (128, 180, 48 * 48)
+    assert len(pd.segment_planes) == 95 and pd.segment_ring_differences[0] == (-47, -47)
+    xs, xe = (to_numpy_array(c).astype(np.float64) for c in ld.get_lor_coordinates())
+    first_plane = {d: sl.start for d, sl in zip(range(-47, 48), pd.segment_planes)}
+    for (seg, ax, view, rad), s1, s2 in NEUROLF_STIR_LORS:
+        plane = first_plane[seg] + ax
+        e1, e2 = _cylinder_intersections(xs[view, rad, plane], xe[view, rad, plane], 200.0)
+        ref = np.array([s1, s2])
+        # the same line (the order of the two points does not matter for non-TOF data)
+        err = min(np.abs(np.array([e1, e2]) - ref).max(), np.abs(np.array([e2, e1]) - ref).max())
+        assert err < 0.01, (seg, ax, view, rad, err)
+
+
+def test_read_projdata_blocks_crystal_geometry(tmp_path: Path, xp: ModuleType, dev: str) -> None:
+    """crystals on flat blocks: block faces at the effective radius, crystal and block spacing, ring positions"""
+    from parallelproj.io.interfile import _blocks_crystal_positions
+
+    text, _ = _blocks_header(SMALL_BLOCKS_SCANNER, 4, 8, 6)
+    h = interfile.read_header(_write(tmp_path / "p.hs", text))
+    xy, z = _blocks_crystal_positions(h)
+    assert xy.shape == (16, 2)
+    radius = 100.0 + 5.0
+    for bucket in range(4):  # 2 blocks of 2 crystals per bucket, all on one flat face
+        c = xy[4 * bucket : 4 * bucket + 4]
+        face = c[1] - c[0]
+        normal = np.array([-face[1], face[0]]) / np.linalg.norm(face)
+        np.testing.assert_allclose(np.abs(c @ normal), radius, atol=1e-6)  # face at distance R from the axis
+        np.testing.assert_allclose(np.linalg.norm(np.diff(c, axis=0), axis=1), [5.0, 12.0 - 5.0, 5.0], atol=1e-6)
+    # buckets rotated by 90 degrees
+    np.testing.assert_allclose(np.linalg.norm(xy[:4], axis=1), np.linalg.norm(xy[4:8], axis=1), atol=1e-6)
+    # rings: 2 axial blocks of 2 crystals (spacing 4 mm, block spacing 10 mm), centred on the gantry
+    np.testing.assert_allclose(z, [-7.0, -3.0, 3.0, 7.0], atol=1e-6)
+
+
+def _write(path, text):
+    path.write_text(text)
+    return path
+
+
+def test_read_projdata_blocks_layout_and_lors(tmp_path: Path, xp: ModuleType, dev: str) -> None:
+    from parallelproj.io.interfile import _blocks_crystal_positions
+
+    text, num_ax = _blocks_header(SMALL_BLOCKS_SCANNER, 4, 8, 6)
+    (tmp_path / "p.hs").write_text(text)
+    parts = []  # STIR order [segment][view][axial][tangential], value 1000 seg + 100 view + 10 ax + tang
+    for seg, n_ax in enumerate(num_ax):
+        v, a, r = np.meshgrid(np.arange(8), np.arange(n_ax), np.arange(6), indexing="ij")
+        parts.append((1000 * seg + 100 * v + 10 * a + r).ravel())
+    np.concatenate(parts).astype("<f4").tofile(tmp_path / "p.s")
+    pd = interfile.read_projdata(tmp_path / "p.hs", xp=xp, dev=dev)
+    assert pd.tof_parameters is None
+    assert pd.data.shape == (8, 6, 16)
+    assert pd.segment_ring_differences == [(d, d) for d in range(-3, 4)]
+    for plane, (seg, ax) in enumerate([(s, a) for s, n in enumerate(num_ax) for a in range(n)]):
+        v, r = np.meshgrid(np.arange(8), np.arange(6), indexing="ij")
+        np.testing.assert_array_equal(pd.data[:, :, plane], 1000 * seg + 100 * v + 10 * ax + r)
+
+    # LORs connect the crystal pairs of STIR's (view, tangential) -> detector mapping and the rings of the segment
+    xy, z = _blocks_crystal_positions(pd.header)
+    xs, xe = (to_numpy_array(c) for c in pd.lor_descriptor.get_lor_coordinates())
+    for view in range(8):
+        for rad in range(6):
+            t = rad - 3
+            det_a, det_b = (view + (t >> 1)) % 16, (view - ((t + 1) >> 1) + 8) % 16
+            np.testing.assert_allclose(xs[view, rad, 0, :2], xy[det_a], atol=1e-4)
+            np.testing.assert_allclose(xe[view, rad, 0, :2], xy[det_b], atol=1e-4)
+    # segment -3 (plane 0): rings 3 -> 0; segment +3 (last plane): rings 0 -> 3; segment 0: same ring
+    np.testing.assert_allclose([xs[0, 0, 0, 2], xe[0, 0, 0, 2]], [z[3], z[0]], atol=1e-5)
+    np.testing.assert_allclose([xs[0, 0, -1, 2], xe[0, 0, -1, 2]], [z[0], z[3]], atol=1e-5)
+    seg0 = pd.segment_planes[3]
+    np.testing.assert_allclose(to_numpy_array(pd.lor_descriptor.plane_start_z)[seg0], z, atol=1e-5)
+    np.testing.assert_allclose(to_numpy_array(pd.lor_descriptor.plane_end_z)[seg0], z, atol=1e-5)
+
+
+@pytest.mark.parametrize(
+    "kwargs, change, error, match",
+    [
+        (dict(num_views=4), None, NotImplementedError, "mashed views"),
+        (dict(ring_diffs=[-1, 0, 1]), ("maximum ring difference per segment := { -1,0,1}", "maximum ring difference per segment := { 0,0,1}"), NotImplementedError, "span"),
+        (dict(), ("!matrix size [2] := { 1,2,3,4,3,2,1}", "!matrix size [2] := { 1,2,3,3,3,2,1}"), ValueError, "axial positions"),
+        (dict(num_views=9), ("Number of detectors per ring             := 16", "Number of detectors per ring             := 18"), ValueError, "multiples"),
+        (dict(extra="matrix axis label [5] := timing positions\n!matrix size [5] := 1\n"), ("number of dimensions := 4", "number of dimensions := 5"), NotImplementedError, "TOF"),
+    ],
+)
+def test_read_projdata_blocks_invalid(tmp_path: Path, xp: ModuleType, dev: str, kwargs, change, error, match) -> None:
+    kwargs = dict(kwargs)
+    num_views = kwargs.pop("num_views", 8)
+    text, _ = _blocks_header(SMALL_BLOCKS_SCANNER, 4, num_views, 6, **kwargs)
+    if change is not None:
+        assert change[0] in text
+        text = text.replace(*change)
+    (tmp_path / "p.hs").write_text(text)
+    with pytest.raises(error, match=match):
+        interfile.read_projdata(tmp_path / "p.hs", read_data=False)
