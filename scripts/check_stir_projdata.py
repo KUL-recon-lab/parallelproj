@@ -166,9 +166,9 @@ if not args.no_scan:
 
     def report(name, dv):
         scan[name] = dv
-        print(f"  {name:22s} {dv:.4f}  ({'worse' if dv > dev0 else 'BETTER'} by {dv - dev0:+.4f})", flush=True)
+        print(f"  {name:22s} {dv:.6f}  ({'worse' if dv > dev0 else 'BETTER'} by {dv - dev0:+.6f}, {(dv - dev0) / dev0:+.2%})", flush=True)
 
-    print(f"perturbation scan, deviance per bin (unperturbed {dev0:.4f}):", flush=True)
+    print(f"perturbation scan, deviance per bin (unperturbed {dev0:.6f}):", flush=True)
     for name, kw in cases.items():
         report(name, fit(forward(descriptor(**kw)))[2])
     if tof is not None:
