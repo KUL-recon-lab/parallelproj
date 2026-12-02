@@ -297,14 +297,19 @@ x_mlem = mlem(x0, num_iter)
 # about 1 in every voxel.  L-BFGS-B keeps the scaling fixed, so it is
 # restarted every 50 evaluations with :math:`d` recomputed at the best image
 # so far (the curvature of an edge-preserving prior changes as the edges
-# sharpen).  100 evaluations (each one forward and one back projection)
-# reach a relative accuracy of about :math:`10^{-7}`.
+# sharpen).  The reference has to be much more accurate than the smallest
+# gap we plot, which shrinks with the number of iterations, so it gets
+# ``min(100, 2 * num_iter)`` evaluations (each one forward and one back
+# projection): 30 on the CPU (a relative accuracy of about
+# :math:`10^{-4}` for the RDP, :math:`10^{-7}` for log-cosh), 100 on a GPU
+# (about :math:`10^{-7}`).
 
 
-def lbfgs_reference(prior: PairwisePrior, x: Array, num_eval: int = 100, restart: int = 50):
+def lbfgs_reference(prior: PairwisePrior, x: Array, num_eval: int, restart: int = 50):
     best = [np.inf, x]
     history = [data_fidelity(A(x) + s) + prior(x)]  # best objective after every evaluation
-    for _ in range(num_eval // restart):
+    for start in range(0, num_eval, restart):
+        n = min(restart, num_eval - start)
         d = to_numpy_array(xp.sqrt(diagonal_em_preconditioner(best[1], S, prior, mask=fov))).astype(np.float64)
         free = d > 0
 
@@ -320,14 +325,14 @@ def lbfgs_reference(prior: PairwisePrior, x: Array, num_eval: int = 100, restart
 
         u0 = np.where(free, to_numpy_array(best[1]) / np.where(free, d, 1.0), 0.0).ravel()
         bounds = [(0.0, None) if f else (0.0, 0.0) for f in free.ravel()]
-        opts = dict(maxiter=restart, maxfun=restart, maxcor=20, ftol=0.0, gtol=0.0)
+        opts = dict(maxiter=n, maxfun=n, maxcor=20, ftol=0.0, gtol=0.0)
         minimize(fun, u0, jac=True, method="L-BFGS-B", bounds=bounds, options=opts)
     return best[1], np.asarray(history)
 
 
 f_star, ref_history = {}, {}
 for name, prior in priors.items():
-    _, ref_history[name] = lbfgs_reference(prior, x0)
+    _, ref_history[name] = lbfgs_reference(prior, x0, num_eval=min(100, 2 * num_iter))
     f_star[name] = min(ref_history[name][-1], *(r[1].min() for r in results[name].values()))
 
 # %%
