@@ -2,8 +2,12 @@
 
 Interfile is a text header (``.hv`` for images, ``.hs`` for projection data)
 of ``key := value`` lines, plus a raw binary data file.  This module reads the
-headers and images written by STIR (``!version of keys := STIR6.0``), e.g. the
-images of the PETRIC challenge data sets.
+headers, images and projection data written by STIR
+(``!version of keys := STIR6.0``), e.g. the PETRIC challenge data sets:
+:func:`read_image` / :func:`write_image` for images, :func:`read_projdata`
+for the projection data of cylindrical scanners (LORs as a
+:class:`.TabulatedSinogramLORDescriptor`, TOF parameters, data in the fast
+``VRP`` layout).
 
 **Image axis order.** STIR stores images as ``[z][y][x]`` (x fastest in the
 file).  :func:`read_image` returns them in parallelproj's order
@@ -30,6 +34,7 @@ import dataclasses
 import os
 import re
 from pathlib import Path
+from collections.abc import Sequence
 from types import ModuleType
 
 import numpy as np
@@ -274,7 +279,7 @@ def _int_list(value: str) -> list[int]:
 class ProjData:
     """STIR projection data read by :func:`read_projdata`.
 
-    Attributes
+    Parameters
     ----------
     lor_descriptor : TabulatedSinogramLORDescriptor
         the LORs (in mm, gantry-centred frame, symmetry axis 2), sinogram
@@ -308,6 +313,7 @@ def read_projdata(
     dev: str | None = None,
     read_data: bool = True,
     cache_dir: str | os.PathLike | None = None,
+    views: "Sequence[int] | None" = None,
 ) -> ProjData:
     """Read STIR projection data (``.hs`` header + raw data) of a cylindrical scanner.
 
@@ -365,6 +371,11 @@ def read_projdata(
         this directory (reused on later reads of the same, unchanged file)
         and returned as a read-only memmap -- for data sets larger than the
         memory; by default (None) the reordered data are kept in memory
+    views : sequence of int or None, optional
+        read only the data of these views (in this order), e.g. a view
+        subset of a large data set; the LOR descriptor still describes all
+        views -- project with ``proj.views = views``.  By default (None) all
+        views.
 
     Returns
     -------
@@ -460,7 +471,11 @@ def read_projdata(
             tofcenter_offset=0.0,
         )
 
-    data = _read_projdata_values(path, h, num_tof, num_views, num_axial, num_rad, cache_dir) if read_data else None
+    if views is not None:
+        views = [int(v) for v in views]
+        if any(v < 0 or v >= num_views for v in views):
+            raise ValueError(f"views must be in [0, {num_views - 1}]")
+    data = _read_projdata_values(path, h, num_tof, num_views, num_axial, num_rad, cache_dir, views) if read_data else None
 
     return ProjData(
         lor_descriptor=lor_descriptor,
@@ -472,7 +487,12 @@ def read_projdata(
     )
 
 
-def _read_projdata_values(path, h, num_tof, num_views, num_axial, num_rad, cache_dir):
+def _select_views(block: np.ndarray, views: list[int] | None) -> np.ndarray:
+    """the given views of a (view, axial, radial) block of a memmap (reads only those)"""
+    return block if views is None else block[views]
+
+
+def _read_projdata_values(path, h, num_tof, num_views, num_axial, num_rad, cache_dir, views=None):
     """STIR [TOF][segment][view][axial][tangential] -> (view, radial, plane[, TOF])"""
     dtype = _dtype(h)
     data_file = path.parent / _get(h, "name of data file")
@@ -481,7 +501,8 @@ def _read_projdata_values(path, h, num_tof, num_views, num_axial, num_rad, cache
     count = num_tof * num_views * num_planes * num_rad
     if data_file.stat().st_size - byte_offset < count * dtype.itemsize:
         raise ValueError(f"{data_file} is smaller than the {count} values described by the header")
-    out_shape = (num_views, num_rad, num_planes) + ((num_tof,) if num_tof > 1 else ())
+    num_out_views = num_views if views is None else len(views)
+    out_shape = (num_out_views, num_rad, num_planes) + ((num_tof,) if num_tof > 1 else ())
     scale = 1.0
     for key in ("image scaling factor[1]", "data rescale factor"):
         if key in h:
@@ -490,7 +511,7 @@ def _read_projdata_values(path, h, num_tof, num_views, num_axial, num_rad, cache
     cache_file = None
     if cache_dir is not None:
         st = data_file.stat()
-        key = f"v2|{data_file.resolve()}|{st.st_size}|{st.st_mtime_ns}|{byte_offset}|{dtype.str}|{scale}"
+        key = f"v2|{data_file.resolve()}|{st.st_size}|{st.st_mtime_ns}|{byte_offset}|{dtype.str}|{scale}|{views}"
         import hashlib
 
         cache_file = Path(cache_dir) / f"stir_projdata_{hashlib.sha1(key.encode()).hexdigest()[:16]}.npy"
@@ -512,7 +533,10 @@ def _read_projdata_values(path, h, num_tof, num_views, num_axial, num_rad, cache
         seg_offset = sum(seg_size[:iseg])
         block = np.stack(
             [
-                raw[t * tof_size + seg_offset : t * tof_size + seg_offset + seg_size[iseg]].reshape(num_views, n_ax, num_rad)
+                _select_views(
+                    raw[t * tof_size + seg_offset : t * tof_size + seg_offset + seg_size[iseg]].reshape(num_views, n_ax, num_rad),
+                    views,
+                )
                 for t in range(num_tof)
             ],
             axis=-1,

@@ -71,9 +71,11 @@ else:
 
 d = args.dataset
 t0 = time.time()
-prompts = interfile.read_projdata(d / "prompts.hs", xp=xp, dev=dev, cache_dir=args.cache_dir)
-mult = interfile.read_projdata(d / "mult_factors.hs", read_data=True, cache_dir=args.cache_dir).data
-add = interfile.read_projdata(d / "additive_term.hs", read_data=True, cache_dir=args.cache_dir).data
+num_views = interfile.read_projdata(d / "prompts.hs", read_data=False).lor_descriptor.num_views
+views_np = np.arange(0, num_views, args.view_step)  # read only these views (memory)
+prompts = interfile.read_projdata(d / "prompts.hs", xp=xp, dev=dev, cache_dir=args.cache_dir, views=views_np)
+mult = interfile.read_projdata(d / "mult_factors.hs", cache_dir=args.cache_dir, views=views_np).data
+add = interfile.read_projdata(d / "additive_term.hs", cache_dir=args.cache_dir, views=views_np).data
 image_file = Path(args.image) if args.image else (
     d / "PETRIC" / "reference_image.hv" if (d / "PETRIC" / "reference_image.hv").exists() else d / "OSEM_image.hv"
 )
@@ -83,11 +85,10 @@ print(f"  voxel size {geom.voxel_size}, gantry origin {tuple(round(v, 3) for v i
 
 ld0 = prompts.lor_descriptor
 tof = prompts.tof_parameters
-views_np = np.arange(0, ld0.num_views, args.view_step)
 views = xp.asarray(views_np, device=dev)
-y = np.asarray(prompts.data[views_np], dtype=np.float32)
-m = np.asarray(mult[views_np], dtype=np.float32)
-a = np.asarray(add[views_np], dtype=np.float32)
+y = np.asarray(prompts.data, dtype=np.float32)
+m = np.asarray(mult, dtype=np.float32)
+a = np.asarray(add, dtype=np.float32)
 img = xp.asarray(img_np, device=dev)
 
 

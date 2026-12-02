@@ -65,6 +65,22 @@ New features
     Gaussian by < 1e-6 (relative to the maximum). The listmode forward
     projection uses 256 CUDA threads per block (faster with the table, #165).
 
+- **STIR Interfile projection data:** :func:`.read_projdata`. (part of `#208
+  <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_) Reads STIR
+  projection data (``.hs``) of cylindrical scanners -- non-arc-corrected,
+  non-TOF or TOF, mashed views, any ring-difference range per segment (span,
+  GE layout) -- into a :class:`.TabulatedSinogramLORDescriptor` (LORs in mm,
+  computed with STIR's formulas from the header values only), the
+  :class:`.TOFParameters` (mashed bin width, :math:`\sigma` from the timing
+  resolution, truncation at :math:`4\sigma` as STIR) and the data, reordered
+  from STIR's ``[TOF][segment][view][axial][tangential]`` to the fast ``VRP``
+  layout with the TOF axis last.  Optionally a view subset only (``views``)
+  or a ``.npy`` memmap cache (``cache_dir``) for large data sets.
+  :attr:`.ImageGeometry.gantry_origin` gives the image origin in the frame of
+  these LORs.  ``scripts/check_stir_projdata.py`` checks the geometry against
+  real data (forward projection of the reference image vs. the prompts, and a
+  perturbation scan).
+
 - **STIR Interfile images: new module ``parallelproj.io.interfile``.** (part of
   `#208 <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_)
   :func:`.read_image` reads 3D single-frame STIR Interfile images (``.hv``

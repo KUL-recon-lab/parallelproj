@@ -354,3 +354,16 @@ def test_read_projdata_scaling_and_stale_cache(tmp_path: Path, xp: ModuleType, d
     np.save(cache_file, np.zeros((2, 2), dtype=np.float32))  # stale file with the wrong shape
     again = interfile.read_projdata(tmp_path / "p.hs", cache_dir=tmp_path / "c").data
     np.testing.assert_array_equal(again, scaled)
+
+
+def test_read_projdata_views(tmp_path: Path, xp: ModuleType, dev: str) -> None:
+    (tmp_path / "p.hs").write_text(_proj_header(tof=True))
+    _coded_stir_projdata(3).tofile(tmp_path / "p.s")
+    full = interfile.read_projdata(tmp_path / "p.hs").data
+    sub = interfile.read_projdata(tmp_path / "p.hs", views=[3, 1])
+    np.testing.assert_array_equal(sub.data, full[[3, 1]])
+    assert sub.lor_descriptor.num_views == 4  # the descriptor describes all views
+    cached = interfile.read_projdata(tmp_path / "p.hs", views=[3, 1], cache_dir=tmp_path / "c").data
+    np.testing.assert_array_equal(cached, full[[3, 1]])
+    with pytest.raises(ValueError, match="views"):
+        interfile.read_projdata(tmp_path / "p.hs", views=[4])
