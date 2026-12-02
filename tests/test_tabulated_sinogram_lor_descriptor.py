@@ -179,3 +179,20 @@ def test_regular_polygon_only_methods_and_plotting(xp: ModuleType, dev: str) -> 
     tab.show_lor_endpoints(ax, views=xp.asarray([0, 1], device=dev))
     proj.show_geometry(ax)
     plt.close(fig)
+
+
+def test_table_accessors(xp: ModuleType, dev: str) -> None:
+    reg = _regular_descriptor(xp, dev, sinogram_order=ppl.SinogramSpatialAxisOrder.RVP)
+    tab = ppl.TabulatedSinogramLORDescriptor.from_lor_descriptor(reg)
+    assert tuple(tab.transaxial_start.shape) == (reg.num_views, reg.num_rad, 2)
+    assert tuple(tab.transaxial_end.shape) == (reg.num_views, reg.num_rad, 2)
+    np.testing.assert_allclose(to_numpy_array(tab.plane_start_z), to_numpy_array(reg.start_plane_z), atol=1e-4)
+    np.testing.assert_allclose(to_numpy_array(tab.plane_end_z), to_numpy_array(reg.end_plane_z), atol=1e-4)
+    # the transaxial tables are the in-plane coordinates of plane 0 (symmetry axis 2: axes 0 and 1)
+    xs, xe = reg.get_lor_coordinates()  # RVP: (radial, view, plane, 3)
+    np.testing.assert_allclose(
+        to_numpy_array(tab.transaxial_start), np.transpose(to_numpy_array(xs)[:, :, 0, :2], (1, 0, 2)), atol=1e-4
+    )
+    np.testing.assert_allclose(
+        to_numpy_array(tab.transaxial_end), np.transpose(to_numpy_array(xe)[:, :, 0, :2], (1, 0, 2)), atol=1e-4
+    )
