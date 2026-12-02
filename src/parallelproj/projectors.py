@@ -31,6 +31,7 @@ from .operators import LinearOperator
 from .pet_lors import (
     Michelogram,
     RegularPolygonPETLORDescriptor,
+    TabulatedSinogramLORDescriptor,
     EqualBlockPETLORDescriptor,
 )
 from .tof import TOFParameters, _is_scalar
@@ -567,11 +568,15 @@ class ParallelViewProjector3D(LinearOperator):
 
 
 class RegularPolygonPETProjector(LinearOperator):
-    """geometric non-TOF and TOF sinogram projector for regular polygon PET scanners"""
+    """geometric non-TOF and TOF sinogram projector for regular polygon PET scanners
+
+    Also projects sinograms described by a :class:`.TabulatedSinogramLORDescriptor`
+    (tabulated LORs of any scanner).
+    """
 
     def __init__(
         self,
-        lor_descriptor: RegularPolygonPETLORDescriptor,
+        lor_descriptor: RegularPolygonPETLORDescriptor | TabulatedSinogramLORDescriptor,
         img_shape: tuple[int, int, int],
         voxel_size: tuple[float, float, float],
         img_origin: None | Array = None,
@@ -581,7 +586,7 @@ class RegularPolygonPETProjector(LinearOperator):
         """
         Parameters
         ----------
-        lor_descriptor : RegularPolygonPETLORDescriptor
+        lor_descriptor : RegularPolygonPETLORDescriptor or TabulatedSinogramLORDescriptor
             descriptor of the LOR start / end points
         img_shape : tuple[int, int, int]
             shape of the image to be projected
@@ -702,7 +707,7 @@ class RegularPolygonPETProjector(LinearOperator):
         self._out_shape = self._compute_out_shape()
 
     @property
-    def lor_descriptor(self) -> RegularPolygonPETLORDescriptor:
+    def lor_descriptor(self) -> RegularPolygonPETLORDescriptor | TabulatedSinogramLORDescriptor:
         """LOR descriptor"""
         return self._lor_descriptor
 
@@ -765,7 +770,7 @@ class RegularPolygonPETProjector(LinearOperator):
         """
         xp = self.xp
         dev = self._dev
-        sym_ax = self.lor_descriptor.scanner.symmetry_axis
+        sym_ax = self.lor_descriptor.symmetry_axis
         ax0, ax1 = [ax for ax in range(3) if ax != sym_ax]
 
         # midpoint of the first LOR of the first view in world coordinates
@@ -999,7 +1004,10 @@ class RegularPolygonPETProjector(LinearOperator):
             edgecolors=edgecolor,
         )
 
-        self.lor_descriptor.scanner.show_lor_endpoints(ax)
+        if isinstance(self.lor_descriptor, TabulatedSinogramLORDescriptor):
+            self.lor_descriptor.show_lor_endpoints(ax)
+        else:
+            self.lor_descriptor.scanner.show_lor_endpoints(ax)
 
     def convert_sinogram_to_crystal_index_events(
         self, sinogram: Array, shuffle: bool = False
@@ -1044,6 +1052,11 @@ class RegularPolygonPETProjector(LinearOperator):
             is only defined for span-1 descriptors.
         """
         lor_desc = self.lor_descriptor
+        if not isinstance(lor_desc, RegularPolygonPETLORDescriptor):
+            raise NotImplementedError(
+                "convert_sinogram_to_crystal_index_events requires a RegularPolygonPETLORDescriptor "
+                "(crystal indices are not defined for tabulated LORs)"
+            )
         if lor_desc.michelogram.span != 1:
             raise ValueError(
                 "convert_sinogram_to_crystal_index_events requires a span-1 LOR descriptor"

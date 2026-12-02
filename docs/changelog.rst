@@ -65,6 +65,24 @@ New features
     Gaussian by < 1e-6 (relative to the maximum). The listmode forward
     projection uses 256 CUDA threads per block (faster with the table, #165).
 
+- **Tabulated sinogram LOR descriptor.** (part of `#208
+  <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_) New
+  :class:`.TabulatedSinogramLORDescriptor`: a sinogram described by tables of
+  its LOR endpoints in mm -- transaxial endpoints per (view, radial bin), axial
+  endpoints per plane (the LORs of a sinogram are separable).  It describes
+  sinograms of any scanner whose LORs can be tabulated (e.g. data preprocessed
+  by STIR, with mashed views, arbitrary axial compression or detectors in
+  blocks) and works with :class:`.RegularPolygonPETProjector` (non-TOF, TOF,
+  view subsets, ``fov_mask``).  :meth:`.TabulatedSinogramLORDescriptor.from_lor_descriptor`
+  tabulates a :class:`.RegularPolygonPETLORDescriptor` (identical LORs and
+  projections).  Its default sinogram order is ``VRP``: in the new benchmark
+  ``benchmarks/05_sinogram_order_petric_scanners.py`` (mMR- and Vision-600-like
+  geometries, GPU), orders with the planes innermost and the scanner axis as
+  the last image axis were up to 21x faster than the others.  The sinogram
+  axis logic of :class:`.RegularPolygonPETLORDescriptor` moved into a shared
+  private mixin (no change in behaviour); it has a new ``symmetry_axis``
+  property.
+
 - **MAP-EM and preconditioned gradient descent example; preconditioner
   theory.** The sinogram example 02 (now
   :ref:`sphx_glr_auto_examples_03_algorithms_02_run_map_em_pgd.py`) compares

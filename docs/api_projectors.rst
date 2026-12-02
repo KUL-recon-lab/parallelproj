@@ -10,6 +10,9 @@ there are **two routes** depending on the scanner:
   single layer of LOR endpoints (the most common case):
   :class:`.RegularPolygonPETScannerGeometry` → :class:`.Michelogram` →
   :class:`.RegularPolygonPETLORDescriptor` → :class:`.RegularPolygonPETProjector`.
+* **Tabulated route** -- for sinograms whose LORs are given as tables (e.g. data
+  preprocessed by other software): :class:`.TabulatedSinogramLORDescriptor` →
+  :class:`.RegularPolygonPETProjector`.
 * **Equal-block route** -- for general modular geometries built from detector
   blocks (block / panel scanners, or any layout without cylindrical symmetry):
   :class:`.ModularizedPETScannerGeometry` (from :class:`.BlockPETScannerModule`
