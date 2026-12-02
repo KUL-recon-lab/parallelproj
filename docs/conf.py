@@ -247,7 +247,7 @@ _IMPORT_MAP_MODULES = [
     ("parallelproj.data", "api_data", "Data",
      "Memory-mapped subset helpers for large list-mode datasets."),
     ("parallelproj.io.interfile", "api_io", "Input / output",
-     "STIR Interfile images (``.hv``): read in parallelproj's (x, y, z) axis order, and write."),
+     "STIR Interfile images (``.hv``) and projection data (``.hs``): LORs, TOF and data for parallelproj's projectors."),
 ]
 
 

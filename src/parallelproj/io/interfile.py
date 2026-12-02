@@ -2,8 +2,12 @@
 
 Interfile is a text header (``.hv`` for images, ``.hs`` for projection data)
 of ``key := value`` lines, plus a raw binary data file.  This module reads the
-headers and images written by STIR (``!version of keys := STIR6.0``), e.g. the
-images of the PETRIC challenge data sets.
+headers, images and projection data written by STIR
+(``!version of keys := STIR6.0``), e.g. the PETRIC challenge data sets:
+:func:`read_image` / :func:`write_image` for images, :func:`read_projdata`
+for the projection data of cylindrical scanners (LORs as a
+:class:`.TabulatedSinogramLORDescriptor`, TOF parameters, data in the fast
+``VRP`` layout).
 
 **Image axis order.** STIR stores images as ``[z][y][x]`` (x fastest in the
 file).  :func:`read_image` returns them in parallelproj's order
@@ -30,13 +34,17 @@ import dataclasses
 import os
 import re
 from pathlib import Path
+from collections.abc import Sequence
 from types import ModuleType
 
 import numpy as np
 
 from .._backend import Array, to_numpy_array
 
-__all__ = ["ImageGeometry", "read_header", "read_image", "write_image"]
+__all__ = ["ImageGeometry", "ProjData", "read_header", "read_image", "read_projdata", "write_image"]
+
+#: speed of light / 2 in mm per ps (STIR's ``speed_of_light_in_mm_per_ps_div2``)
+_C_MM_PER_PS_DIV2 = 0.299792458 / 2
 
 _NUMBER_FORMATS = {
     ("float", 4): "f4",
@@ -134,6 +142,20 @@ class ImageGeometry:
         parallelproj projectors -- in this image's own frame (same as
         ``first_pixel_offset``)"""
         return self.first_pixel_offset
+
+    @property
+    def gantry_origin(self) -> tuple[float, float, float]:
+        """coordinates of voxel ``[0, 0, 0]`` in the gantry-centred frame of
+        the LORs read by :func:`read_projdata` -- the ``img_origin`` to use
+        with these LORs.
+
+        As STIR's parallelproj interface (``ParallelprojHelper``): x and y as
+        ``first_pixel_offset``, z shifted by half the axial image extent,
+        ``z0 - (nz - 1) / 2 * dz``, so that the image is centred axially on
+        the gantry.
+        """
+        x0, y0, z0 = self.first_pixel_offset
+        return (x0, y0, z0 - (self.shape[2] - 1) / 2 * self.voxel_size[2])
 
 
 def read_image(
@@ -247,3 +269,289 @@ def write_image(path: str | os.PathLike, image: Array, geometry: ImageGeometry) 
     lines += ["number of time frames := 1", "!END OF INTERFILE :="]
     path.write_text("\n".join(lines) + "\n")
     return path
+
+
+def _int_list(value: str) -> list[int]:
+    return [int(v) for v in re.findall(r"-?\d+", value)]
+
+
+@dataclasses.dataclass
+class ProjData:
+    """STIR projection data read by :func:`read_projdata`.
+
+    Parameters
+    ----------
+    lor_descriptor : TabulatedSinogramLORDescriptor
+        the LORs (in mm, gantry-centred frame, symmetry axis 2), sinogram
+        order ``VRP``
+    tof_parameters : TOFParameters or None
+        the TOF parameters, None for non-TOF data
+    data : numpy.ndarray or None
+        the data (float32) in the order of ``lor_descriptor``: shape
+        ``(num_views, num_rad, num_planes)`` plus a last TOF axis for TOF
+        data; a read-only memmap if read with a ``cache_dir``; None if read
+        with ``read_data=False``
+    header : dict[str, str]
+        the Interfile header (see :func:`read_header`)
+    segment_ring_differences : list[tuple[int, int]]
+        (minimum, maximum) ring difference of every segment, in plane order
+    segment_planes : list[slice]
+        the planes of every segment
+    """
+
+    lor_descriptor: object
+    tof_parameters: object
+    data: np.ndarray | None
+    header: dict[str, str]
+    segment_ring_differences: list[tuple[int, int]]
+    segment_planes: list[slice]
+
+
+def read_projdata(
+    path: str | os.PathLike,
+    xp: ModuleType | None = None,
+    dev: str | None = None,
+    read_data: bool = True,
+    cache_dir: str | os.PathLike | None = None,
+    views: "Sequence[int] | None" = None,
+) -> ProjData:
+    """Read STIR projection data (``.hs`` header + raw data) of a cylindrical scanner.
+
+    Supported: non-arc-corrected projection data of STIR's ``Cylindrical``
+    scanner geometry, non-TOF or TOF (odd number of TOF bins), any number of
+    views (incl. mashed views) and tangential positions, any ring difference
+    range per segment (incl. axial compression / span and GE's layout).
+
+    **LORs.**  The LOR of every bin is computed with STIR's formulas
+    (``ProjDataInfoCylindricalNoArcCorr``, STIR 6.3), from the values of the
+    header only (never from built-in scanner defaults): view angle
+    :math:`\\phi_v = v \\pi / n_v + \\phi_0` (``View offset``), tangential
+    position :math:`s_i = R \\sin(i \\pi / N)` with
+    :math:`i = -\\lfloor n_r / 2 \\rfloor, \\dots` (:math:`R` = inner ring
+    radius + average depth of interaction, :math:`N` detectors per ring),
+    axial position :math:`m = a \\Delta_a - m_0` (:math:`\\Delta_a` = ring
+    spacing, halved for segments with more than one ring difference;
+    :math:`m_0` centres the segment on the gantry) and average ring
+    difference :math:`\\delta` of the segment.  The endpoints are placed on
+    the detector cylinder (radius :math:`R`), where the axial coordinates
+    are :math:`m \\pm \\delta \\Delta_r / 2` -- the same lines as STIR's (which
+    clips them to the FOV cylinder), and the same LOR midpoints for TOF.
+    Coordinates are in mm in STIR's ``(x, y, z)`` frame, centred on the
+    gantry; use :attr:`ImageGeometry.gantry_origin` as image origin.
+
+    **TOF.**  ``tofbin_width`` = TOF mashing factor :math:`\\times` unmashed bin
+    size, :math:`\\sigma` = timing resolution (FWHM) / 2.355, both converted
+    with :math:`c/2`; Gaussian kernel truncated at :math:`4 \\sigma` (as
+    STIR).  The LOR start / end points are STIR's ``p2`` / ``p1``: STIR
+    calls parallelproj's TOF projectors with ``(p2, p1)``, so the TOF bins
+    keep STIR's order.
+
+    **Data layout.**  The data are reordered from STIR's
+    ``[TOF][segment][view][axial][tangential]`` (with a different number of
+    axial positions per segment) to ``(view, radial, plane[, TOF])`` -- the
+    sinogram order ``VRP`` (planes innermost) with the TOF axis last, the
+    fastest layout for projections, with every view contiguous for view
+    subsets.  The planes
+    are the axial positions of all segments, in the order of the file
+    (segments with increasing ring difference).
+
+    Parameters
+    ----------
+    path : str or os.PathLike
+        the ``.hs`` header; the data file (``name of data file``) is read
+        relative to the header's directory
+    xp : ModuleType or None, optional
+        array module of the LOR descriptor (tables), by default NumPy
+    dev : str or None, optional
+        device of the LOR descriptor, by default the default device of ``xp``
+    read_data : bool, optional
+        read the data, by default True; False only reads the geometry
+    cache_dir : str or os.PathLike or None, optional
+        if given, the reordered data are written once to a ``.npy`` file in
+        this directory (reused on later reads of the same, unchanged file)
+        and returned as a read-only memmap -- for data sets larger than the
+        memory; by default (None) the reordered data are kept in memory
+    views : sequence of int or None, optional
+        read only the data of these views (in this order), e.g. a view
+        subset of a large data set; the LOR descriptor still describes all
+        views -- project with ``proj.views = views``.  By default (None) all
+        views.
+
+    Returns
+    -------
+    ProjData
+        the LOR descriptor, TOF parameters, data and header
+    """
+    from ..pet_lors import SinogramSpatialAxisOrder, TabulatedSinogramLORDescriptor
+    from ..tof import TOFParameters
+
+    path = Path(path)
+    h = read_header(path)
+    xp_ = np if xp is None else xp
+
+    geometry = h.get("scanner geometry (blocksoncylindrical/cylindrical/generic)", "Cylindrical").strip().lower()
+    if geometry != "cylindrical":
+        raise NotImplementedError(f"scanner geometry '{geometry}' is not supported (only 'Cylindrical')")
+    if "arc" in h.get("applied corrections", "").lower():
+        raise NotImplementedError("arc-corrected projection data are not supported")
+    if int(_get(h, "number of time frames", "1")) != 1:
+        raise ValueError("only single-frame projection data are supported")
+
+    ndim = int(_get(h, "number of dimensions"))
+    labels = {i: h.get(f"matrix axis label[{i}]", "").strip().lower() for i in range(1, ndim + 1)}
+    expected = {1: "tangential coordinate", 2: "axial coordinate", 3: "view", 4: "segment", 5: "timing positions"}
+    if ndim not in (4, 5) or any(labels[i] != expected[i] for i in labels):
+        raise ValueError(f"unsupported projection data layout: {ndim} dimensions with axis labels {labels}")
+
+    num_rad = int(_get(h, "matrix size[1]"))
+    num_axial = _int_list(_get(h, "matrix size[2]"))
+    num_views = int(_get(h, "matrix size[3]"))
+    num_segments = int(_get(h, "matrix size[4]"))
+    rd_min = _int_list(_get(h, "minimum ring difference per segment"))
+    rd_max = _int_list(_get(h, "maximum ring difference per segment"))
+    if not (len(num_axial) == len(rd_min) == len(rd_max) == num_segments):
+        raise ValueError("inconsistent number of segments in the header")
+    num_tof = int(_get(h, "matrix size[5]")) if ndim == 5 else 1
+
+    num_det = int(_get(h, "number of detectors per ring"))
+    radius = 10 * (float(_get(h, "inner ring diameter (cm)")) / 2 + float(_get(h, "average depth of interaction (cm)", "0")))
+    ring_spacing = 10 * float(_get(h, "distance between rings (cm)"))
+    view_offset = np.deg2rad(float(_get(h, "view offset (degrees)", "0")))
+
+    # --- transaxial tables (view, radial, 2): STIR's p2 (start) and p1 (end) on the detector cylinder
+    phi = np.arange(num_views) * np.pi / num_views + view_offset
+    i_rad = np.arange(num_rad) - num_rad // 2
+    s_rad = radius * np.sin(i_rad * np.pi / num_det)
+    a_rad = np.sqrt(radius**2 - s_rad**2)
+    cphi, sphi = np.cos(phi)[:, None], np.sin(phi)[:, None]
+    p1 = np.stack([s_rad * cphi + a_rad * sphi, s_rad * sphi - a_rad * cphi], axis=-1)
+    p2 = np.stack([s_rad * cphi - a_rad * sphi, s_rad * sphi + a_rad * cphi], axis=-1)
+
+    # --- axial tables (plane): m -/+ delta * ring_spacing / 2 for p1 / p2
+    z_p1, z_p2, segment_planes = [], [], []
+    for n_ax, dmin, dmax in zip(num_axial, rd_min, rd_max):
+        if dmin > dmax:
+            raise ValueError(f"minimum ring difference {dmin} > maximum ring difference {dmax}")
+        sampling = ring_spacing / (2 if dmax != dmin else 1)
+        m = np.arange(n_ax) * sampling - (n_ax - 1) * sampling / 2
+        delta = (dmin + dmax) / 2
+        z_p1.append(m - delta * ring_spacing / 2)
+        z_p2.append(m + delta * ring_spacing / 2)
+        start = sum(len(z) for z in z_p1[:-1])
+        segment_planes.append(slice(start, start + n_ax))
+    z_p1, z_p2 = np.concatenate(z_p1), np.concatenate(z_p2)
+
+    lor_descriptor = TabulatedSinogramLORDescriptor(
+        xp_,
+        dev,
+        transaxial_start=p2,
+        transaxial_end=p1,
+        plane_start_z=z_p2,
+        plane_end_z=z_p1,
+        symmetry_axis=2,
+        sinogram_order=SinogramSpatialAxisOrder.VRP,
+    )
+
+    # --- TOF
+    tof_parameters = None
+    if ndim == 5:
+        mash = int(_get(h, "tof mashing factor"))
+        max_bins = int(_get(h, "maximum number of (unmashed) tof time bins"))
+        if max_bins // mash != num_tof:
+            raise ValueError(f"{num_tof} TOF bins in the data, but {max_bins} // {mash} in the scanner parameters")
+        if num_tof % 2 == 0:
+            raise NotImplementedError("an even number of TOF bins is not supported")
+        bin_ps = float(_get(h, "size of unmashed tof time bins (ps)"))
+        fwhm_ps = float(_get(h, "tof timing resolution (ps)"))
+        tof_parameters = TOFParameters(
+            num_tofbins=num_tof,
+            tofbin_width=mash * bin_ps * _C_MM_PER_PS_DIV2,
+            sigma_tof=fwhm_ps * _C_MM_PER_PS_DIV2 / 2.355,
+            num_sigmas=4.0,
+            tofcenter_offset=0.0,
+        )
+
+    if views is not None:
+        views = [int(v) for v in views]
+        if any(v < 0 or v >= num_views for v in views):
+            raise ValueError(f"views must be in [0, {num_views - 1}]")
+    data = _read_projdata_values(path, h, num_tof, num_views, num_axial, num_rad, cache_dir, views) if read_data else None
+
+    return ProjData(
+        lor_descriptor=lor_descriptor,
+        tof_parameters=tof_parameters,
+        data=data,
+        header=h,
+        segment_ring_differences=list(zip(rd_min, rd_max)),
+        segment_planes=segment_planes,
+    )
+
+
+def _select_views(block: np.ndarray, views: list[int] | None) -> np.ndarray:
+    """the given views of a (view, axial, radial) block of a memmap (reads only those)"""
+    return block if views is None else block[views]
+
+
+def _read_projdata_values(path, h, num_tof, num_views, num_axial, num_rad, cache_dir, views=None):
+    """STIR [TOF][segment][view][axial][tangential] -> (view, radial, plane[, TOF])"""
+    dtype = _dtype(h)
+    data_file = path.parent / _get(h, "name of data file")
+    byte_offset = int(_get(h, "data offset in bytes[1]", h.get("data offset in bytes", "0")))
+    num_planes = sum(num_axial)
+    count = num_tof * num_views * num_planes * num_rad
+    if data_file.stat().st_size - byte_offset < count * dtype.itemsize:
+        raise ValueError(f"{data_file} is smaller than the {count} values described by the header")
+    num_out_views = num_views if views is None else len(views)
+    out_shape = (num_out_views, num_rad, num_planes) + ((num_tof,) if num_tof > 1 else ())
+    scale = 1.0
+    for key in ("image scaling factor[1]", "data rescale factor"):
+        if key in h:
+            scale *= float(h[key])
+
+    cache_file = None
+    if cache_dir is not None:
+        st = data_file.stat()
+        key = f"v2|{data_file.resolve()}|{st.st_size}|{st.st_mtime_ns}|{byte_offset}|{dtype.str}|{scale}|{views}"
+        import hashlib
+
+        cache_file = Path(cache_dir) / f"stir_projdata_{hashlib.sha1(key.encode()).hexdigest()[:16]}.npy"
+        if cache_file.exists():
+            arr = np.load(cache_file, mmap_mode="r")
+            if arr.shape == out_shape:
+                return arr
+            del arr  # release the memory map of the stale file (Windows cannot replace an open file)
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache_file.with_suffix(f".{os.getpid()}.tmp.npy")
+        out = np.lib.format.open_memmap(tmp, mode="w+", dtype=np.float32, shape=out_shape)
+    else:
+        out = np.empty(out_shape, dtype=np.float32)
+
+    raw = np.memmap(data_file, dtype=dtype, mode="r", offset=byte_offset, shape=(count,))
+    seg_size = [num_views * n * num_rad for n in num_axial]
+    tof_size = sum(seg_size)
+    plane = 0
+    for iseg, n_ax in enumerate(num_axial):
+        seg_offset = sum(seg_size[:iseg])
+        block = np.stack(
+            [
+                _select_views(
+                    raw[t * tof_size + seg_offset : t * tof_size + seg_offset + seg_size[iseg]].reshape(num_views, n_ax, num_rad),
+                    views,
+                )
+                for t in range(num_tof)
+            ],
+            axis=-1,
+        )  # (view, axial, radial, TOF)
+        block = np.swapaxes(block, 1, 2)  # (view, radial, axial, TOF)
+        if num_tof == 1:
+            block = block[..., 0]
+        out[:, :, plane : plane + n_ax, ...] = block if scale == 1.0 else block * np.float32(scale)
+        plane += n_ax
+    del raw
+
+    if cache_file is None:
+        return out
+    out.flush()
+    del out
+    os.replace(tmp, cache_file)
+    return np.load(cache_file, mmap_mode="r")
