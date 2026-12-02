@@ -519,6 +519,7 @@ def _read_projdata_values(path, h, num_tof, num_views, num_axial, num_rad, cache
             arr = np.load(cache_file, mmap_mode="r")
             if arr.shape == out_shape:
                 return arr
+            del arr  # release the memory map of the stale file (Windows cannot replace an open file)
         cache_file.parent.mkdir(parents=True, exist_ok=True)
         tmp = cache_file.with_suffix(f".{os.getpid()}.tmp.npy")
         out = np.lib.format.open_memmap(tmp, mode="w+", dtype=np.float32, shape=out_shape)
