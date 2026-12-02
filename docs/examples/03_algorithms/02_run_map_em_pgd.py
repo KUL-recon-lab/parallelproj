@@ -330,9 +330,9 @@ def lbfgs_reference(prior: PairwisePrior, x: Array, num_eval: int, restart: int 
     return best[1], np.asarray(history)
 
 
-f_star, ref_history = {}, {}
+f_star, ref_history, x_ref = {}, {}, {}
 for name, prior in priors.items():
-    _, ref_history[name] = lbfgs_reference(prior, x0, num_eval=min(100, 2 * num_iter))
+    x_ref[name], ref_history[name] = lbfgs_reference(prior, x0, num_eval=min(100, 2 * num_iter))
     f_star[name] = min(ref_history[name][-1], *(r[1].min() for r in results[name].values()))
 
 # %%
@@ -392,6 +392,36 @@ for name, runs in results.items():
     x_em, x_pgd = (to_numpy_array(runs[a][0]) for a in ("MAP-EM", "PGD"))
     diff = np.abs(x_em - x_pgd).max() / np.abs(x_em).max()
     print(f"{name:9s}: max |MAP-EM - PGD| / max MAP-EM after {num_iter} iterations: {diff:.1e}")
+
+# %%
+# The final iterates (central slice) of MAP-EM and PGD, the reference, and
+# the differences to the reference.  MAP-EM and PGD are almost identical;
+# their difference to the optimum shows how far the iterations still are
+# from convergence -- mostly at edges and in small structures, which
+# converge last.
+
+sl = img_shape[2] // 2
+vmax = 1.1 * float(xp.max(x_true))
+fig, ax = plt.subplots(2, 5, figsize=(17, 6.6), layout="constrained")
+for row, name in enumerate(priors):
+    ref = to_numpy_array(x_ref[name])[..., sl]
+    em, pg = (to_numpy_array(results[name][a][0])[..., sl] for a in ("MAP-EM", "PGD"))
+    panels = [
+        (em, f"{name}: MAP-EM, {num_iter} it."),
+        (pg, f"{name}: PGD, {num_iter} it."),
+        (ref, f"{name}: reference (L-BFGS-B)"),
+    ]
+    for a, (img, title) in zip(ax[row, :3], panels):
+        im0 = a.imshow(img.T, cmap="Greys", vmin=0, vmax=vmax, origin="lower")
+        a.set_title(title, fontsize=9)
+    for a, (img, title) in zip(ax[row, 3:], [(em - ref, "MAP-EM - reference"), (pg - ref, "PGD - reference")]):
+        im1 = a.imshow(img.T, cmap="RdBu_r", vmin=-0.5, vmax=0.5, origin="lower")
+        a.set_title(title, fontsize=9)
+for a in ax.ravel():
+    a.set_axis_off()
+fig.colorbar(im0, ax=ax[:, 2], fraction=0.05, shrink=0.8)
+fig.colorbar(im1, ax=ax[:, 4], fraction=0.05, shrink=0.8)
+fig.show()
 
 # %%
 # 8. The two priors at the same noise level
@@ -477,4 +507,4 @@ fig.show()
 #
 # .. footbibliography::
 
-# sphinx_gallery_thumbnail_number = 2
+# sphinx_gallery_thumbnail_number = 3
