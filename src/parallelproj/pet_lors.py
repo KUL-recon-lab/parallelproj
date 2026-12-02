@@ -1369,7 +1369,98 @@ class EqualBlockPETLORDescriptor(PETLORDescriptor):
         ax.add_collection(lc)
 
 
-class RegularPolygonPETLORDescriptor(PETLORDescriptor):
+class _SinogramLayoutMixin:
+    """Sinogram axis logic shared by the sinogram LOR descriptors.
+
+    Requires ``sinogram_order``, ``num_planes``, ``num_views``, ``num_rad``,
+    ``xp`` and ``dev``.
+    """
+
+    sinogram_order: SinogramSpatialAxisOrder
+    num_planes: int
+    num_views: int
+    num_rad: int
+    xp: ModuleType
+    dev: str
+
+    @property
+    def plane_axis_num(self) -> int:
+        """the axis number of the plane axis"""
+        return self.sinogram_order.name.find("P")
+
+    @property
+    def radial_axis_num(self) -> int:
+        """the axis number of the radial axis"""
+        return self.sinogram_order.name.find("R")
+
+    @property
+    def view_axis_num(self) -> int:
+        """the axis number of the view axis"""
+        return self.sinogram_order.name.find("V")
+
+    @property
+    def spatial_sinogram_shape(self) -> tuple[int, ...]:
+        """the shape of the sinogram in spatial order"""
+        shape = [0, 0, 0]
+        shape[self.plane_axis_num] = self.num_planes
+        shape[self.view_axis_num] = self.num_views
+        shape[self.radial_axis_num] = self.num_rad
+        return tuple(shape)
+
+    def __str__(self) -> str:
+        """string representation"""
+
+        return (
+            self.__class__.__name__
+            + " with spatial sinogram shape ("
+            + ", ".join(
+                [
+                    f"{self.spatial_sinogram_shape[i]}{self.sinogram_order.name[i]}"
+                    for i in range(3)
+                ]
+            )
+            + ")"
+        )
+
+    def get_distributed_views_and_slices(
+        self, num_subsets: int, num_dim: int
+    ) -> tuple[list[Array], list[tuple[slice, ...]]]:
+        """distribute sinogram views numbers into subsets
+
+        Parameters
+        ----------
+        num_subsets : int
+            number of subsets
+        num_dim : int
+            number of dimensions of the sinogram
+            to setup the subset slices
+            (e.g. 3 for non-TOF, 4 for TOF)
+
+        Returns
+        -------
+        tuple[list[Array], list[tuple[slice, ...]]]
+            subset views numbers and subset slices
+        """
+        subset_nums = []
+
+        for i in range(num_subsets // 2):
+            subset_nums += [x for x in range(i, num_subsets, num_subsets // 2)]
+
+        subset_slices = []
+        subset_views = []
+        all_views = self.xp.arange(self.num_views, device=self.dev)
+
+        for i in subset_nums:
+            sl = num_dim * [slice(None)]
+            sl[self.view_axis_num] = slice(i, None, num_subsets)
+            sl = tuple(sl)
+            subset_slices.append(sl)
+            subset_views.append(all_views[sl[self.view_axis_num]])
+
+        return subset_views, subset_slices
+
+
+class RegularPolygonPETLORDescriptor(_SinogramLayoutMixin, PETLORDescriptor):
     """LOR descriptor for a regular polygon PET scanner where
     we have coincidences within and between "rings (polygons of modules)"
     The geometrical LORs can be sorted into a sinogram having a
@@ -1523,6 +1614,11 @@ class RegularPolygonPETLORDescriptor(PETLORDescriptor):
         """the scanner for which coincidences are described"""
         return self._scanner
 
+
+    @property
+    def symmetry_axis(self) -> int:
+        """the scanner (axial) axis: 0, 1 or 2"""
+        return self._scanner.symmetry_axis
     @property
     def radial_trim(self) -> int:
         """number of geometrial LORs to disregard in the radial direction"""
@@ -1646,45 +1742,6 @@ class RegularPolygonPETLORDescriptor(PETLORDescriptor):
         """detector-anchor shift ``m`` of the views (view 0's central bin
         connects ``((0 + m) mod N, (N/2 + m) mod N)``)"""
         return self._view0_shift
-
-    @property
-    def plane_axis_num(self) -> int:
-        """the axis number of the plane axis"""
-        return self.sinogram_order.name.find("P")
-
-    @property
-    def radial_axis_num(self) -> int:
-        """the axis number of the radial axis"""
-        return self.sinogram_order.name.find("R")
-
-    @property
-    def view_axis_num(self) -> int:
-        """the axis number of the view axis"""
-        return self.sinogram_order.name.find("V")
-
-    @property
-    def spatial_sinogram_shape(self) -> tuple[int, ...]:
-        """the shape of the sinogram in spatial order"""
-        shape = [0, 0, 0]
-        shape[self.plane_axis_num] = self.num_planes
-        shape[self.view_axis_num] = self.num_views
-        shape[self.radial_axis_num] = self.num_rad
-        return tuple(shape)
-
-    def __str__(self) -> str:
-        """string representation"""
-
-        return (
-            self.__class__.__name__
-            + " with spatial sinogram shape ("
-            + ", ".join(
-                [
-                    f"{self.spatial_sinogram_shape[i]}{self.sinogram_order.name[i]}"
-                    for i in range(3)
-                ]
-            )
-            + ")"
-        )
 
     def _setup_plane_data(self) -> None:
         """Project the Michelogram's per-plane data onto the scanner's xp/device.
@@ -2074,42 +2131,266 @@ class RegularPolygonPETLORDescriptor(PETLORDescriptor):
             compressed_lor_kwargs=compressed_lor_kwargs,
         )
 
-    def get_distributed_views_and_slices(
-        self, num_subsets: int, num_dim: int
-    ) -> tuple[list[Array], list[tuple[slice, ...]]]:
-        """distribute sinogram views numbers into subsets
+class TabulatedSinogramLORDescriptor(_SinogramLayoutMixin, PETLORDescriptor):
+    """Sinogram LOR descriptor defined by tables of LOR endpoints.
+
+    The LORs of a sinogram are **separable**: the transaxial endpoints depend
+    only on (view, radial bin), the axial endpoints only on the plane.  The LOR
+    of bin (view :math:`v`, radial bin :math:`r`, plane :math:`p`) runs from
+
+    .. math::
+
+        (\\text{transaxial\\_start}[v, r],\\; \\text{plane\\_start\\_z}[p])
+        \\quad\\text{to}\\quad
+        (\\text{transaxial\\_end}[v, r],\\; \\text{plane\\_end\\_z}[p]),
+
+    with the two transaxial coordinates placed on the axes other than
+    ``symmetry_axis`` (in increasing axis order) and the axial coordinate on
+    ``symmetry_axis``.  All coordinates are world coordinates in mm.
+
+    Unlike :class:`RegularPolygonPETLORDescriptor`, which derives the LORs from
+    a scanner geometry, this class takes the LORs as given.  This describes
+    sinograms of any scanner whose LORs can be tabulated -- e.g. data
+    preprocessed by other software (with mashed views, arbitrary axial
+    compression, detectors in blocks) -- with the same projector
+    (:class:`.RegularPolygonPETProjector`), TOF handling and view subsets.
+    The tables are small: :math:`4 \\cdot n_v n_r + 2 n_p` numbers.
+
+    :meth:`from_lor_descriptor` tabulates an existing
+    :class:`RegularPolygonPETLORDescriptor`.
+    """
+
+    def __init__(
+        self,
+        xp: ModuleType,
+        dev: str,
+        transaxial_start: Array,
+        transaxial_end: Array,
+        plane_start_z: Array,
+        plane_end_z: Array,
+        symmetry_axis: int = 2,
+        sinogram_order: SinogramSpatialAxisOrder = SinogramSpatialAxisOrder.VRP,
+    ) -> None:
+        """
+        Parameters
+        ----------
+        xp : ModuleType
+            array module (array API compatible, e.g. ``array_api_compat.numpy``)
+        dev : str
+            device of the tables and of the returned LOR coordinates
+        transaxial_start, transaxial_end : Array
+            transaxial LOR start / end points in mm, shape
+            ``(num_views, num_rad, 2)``; the last axis holds the coordinates
+            along the two axes other than ``symmetry_axis``, in increasing
+            axis order
+        plane_start_z, plane_end_z : Array
+            axial coordinate (along ``symmetry_axis``) of the LOR start / end
+            points in mm for every plane, shape ``(num_planes,)``
+        symmetry_axis : int, optional
+            the scanner (axial) axis of the world coordinates, by default 2
+        sinogram_order : SinogramSpatialAxisOrder, optional
+            order of the spatial sinogram axes, by default
+            ``SinogramSpatialAxisOrder.VRP`` (views outermost, planes
+            innermost: the fastest order for projections of images whose
+            scanner axis is the last axis, and contiguous views for view
+            subsets)
+        """
+        if symmetry_axis not in (0, 1, 2):
+            raise ValueError("symmetry_axis must be 0, 1 or 2")
+        if not isinstance(sinogram_order, SinogramSpatialAxisOrder):
+            raise TypeError("sinogram_order must be a SinogramSpatialAxisOrder")
+
+        def as_float(a: Array) -> Array:
+            return xp.asarray(a, dtype=xp.float32, device=dev)
+
+        ts, te = as_float(transaxial_start), as_float(transaxial_end)
+        zs, ze = as_float(plane_start_z), as_float(plane_end_z)
+        if ts.ndim != 3 or ts.shape[-1] != 2:
+            raise ValueError("transaxial_start must have shape (num_views, num_rad, 2)")
+        if te.shape != ts.shape:
+            raise ValueError("transaxial_end must have the shape of transaxial_start")
+        if zs.ndim != 1 or ze.shape != zs.shape:
+            raise ValueError("plane_start_z and plane_end_z must have the same shape (num_planes,)")
+
+        self._xp = xp
+        self._dev = dev
+        self._transaxial_start = ts
+        self._transaxial_end = te
+        self._plane_start_z = zs
+        self._plane_end_z = ze
+        self._symmetry_axis = int(symmetry_axis)
+        self._sinogram_order = sinogram_order
+
+    @classmethod
+    def from_lor_descriptor(
+        cls,
+        lor_descriptor: RegularPolygonPETLORDescriptor,
+        sinogram_order: SinogramSpatialAxisOrder | None = None,
+    ) -> "TabulatedSinogramLORDescriptor":
+        """Tabulate the LORs of a :class:`RegularPolygonPETLORDescriptor`.
 
         Parameters
         ----------
-        num_subsets : int
-            number of subsets
-        num_dim : int
-            number of dimensions of the sinogram
-            to setup the subset slices
-            (e.g. 3 for non-TOF, 4 for TOF)
+        lor_descriptor : RegularPolygonPETLORDescriptor
+            the descriptor to tabulate
+        sinogram_order : SinogramSpatialAxisOrder or None, optional
+            sinogram order of the new descriptor, by default (None) the one
+            of ``lor_descriptor``
 
         Returns
         -------
-        tuple[list[Array], list[tuple[slice, ...]]]
-            subset views numbers and subset slices
+        TabulatedSinogramLORDescriptor
+            descriptor with the same LORs (bin by bin, for every view subset)
         """
-        subset_nums = []
+        xp = lor_descriptor.xp
+        sym = lor_descriptor.symmetry_axis
+        trans = [i for i in range(3) if i != sym]
+        xs, xe = lor_descriptor.get_lor_coordinates()
+        perm = (lor_descriptor.view_axis_num, lor_descriptor.radial_axis_num, lor_descriptor.plane_axis_num, 3)
+        xs = xp.permute_dims(xs, perm)  # (view, radial, plane, 3)
+        xe = xp.permute_dims(xe, perm)
+        return cls(
+            xp,
+            lor_descriptor.dev,
+            transaxial_start=xp.stack([xs[:, :, 0, trans[0]], xs[:, :, 0, trans[1]]], axis=-1),
+            transaxial_end=xp.stack([xe[:, :, 0, trans[0]], xe[:, :, 0, trans[1]]], axis=-1),
+            plane_start_z=xs[0, 0, :, sym],
+            plane_end_z=xe[0, 0, :, sym],
+            symmetry_axis=sym,
+            sinogram_order=lor_descriptor.sinogram_order if sinogram_order is None else sinogram_order,
+        )
 
-        for i in range(num_subsets // 2):
-            subset_nums += [x for x in range(i, num_subsets, num_subsets // 2)]
+    @property
+    def xp(self) -> ModuleType:
+        """array module of the tables and of the returned LOR coordinates"""
+        return self._xp
 
-        subset_slices = []
-        subset_views = []
-        all_views = self.xp.arange(self.num_views, device=self.dev)
+    @property
+    def dev(self) -> str:
+        """device of the tables and of the returned LOR coordinates"""
+        return self._dev
 
-        for i in subset_nums:
-            sl = num_dim * [slice(None)]
-            sl[self.view_axis_num] = slice(i, None, num_subsets)
-            sl = tuple(sl)
-            subset_slices.append(sl)
-            subset_views.append(all_views[sl[self.view_axis_num]])
+    @property
+    def scanner(self) -> None:
+        """None: a tabulated descriptor has no scanner geometry"""
+        return None
 
-        return subset_views, subset_slices
+    @property
+    def symmetry_axis(self) -> int:
+        """the scanner (axial) axis of the world coordinates: 0, 1 or 2"""
+        return self._symmetry_axis
+
+    @property
+    def sinogram_order(self) -> SinogramSpatialAxisOrder:
+        """order of the spatial sinogram axes"""
+        return self._sinogram_order
+
+    @property
+    def num_views(self) -> int:
+        """number of views"""
+        return int(self._transaxial_start.shape[0])
+
+    @property
+    def num_rad(self) -> int:
+        """number of radial bins"""
+        return int(self._transaxial_start.shape[1])
+
+    @property
+    def num_planes(self) -> int:
+        """number of planes"""
+        return int(self._plane_start_z.shape[0])
+
+    @property
+    def transaxial_start(self) -> Array:
+        """transaxial LOR start points, shape ``(num_views, num_rad, 2)``"""
+        return self._transaxial_start
+
+    @property
+    def transaxial_end(self) -> Array:
+        """transaxial LOR end points, shape ``(num_views, num_rad, 2)``"""
+        return self._transaxial_end
+
+    @property
+    def plane_start_z(self) -> Array:
+        """axial LOR start coordinate of every plane, shape ``(num_planes,)``"""
+        return self._plane_start_z
+
+    @property
+    def plane_end_z(self) -> Array:
+        """axial LOR end coordinate of every plane, shape ``(num_planes,)``"""
+        return self._plane_end_z
+
+    def get_lor_coordinates(self, views: None | Array = None) -> tuple[Array, Array]:
+        """return the start and end coordinates of all LORs / or a subset of views
+
+        Parameters
+        ----------
+        views : None | Array, optional
+            the views to consider, by default None means all views
+
+        Returns
+        -------
+        xstart : Array
+            Float array of shape ``(*spatial_sinogram_shape, 3)`` (with the
+            number of selected views on the view axis) containing the LOR
+            start coordinates.
+        xend : Array
+            Float array of the same shape as ``xstart`` containing the LOR
+            end coordinates.
+        """
+        xp = self.xp
+        if views is None:
+            views = xp.arange(self.num_views, device=self.dev)
+
+        order = self.sinogram_order.name  # e.g. "VRP"
+        v_ax, r_ax, p_ax = order.index("V"), order.index("R"), order.index("P")
+
+        def assemble(trans: Array, z: Array) -> Array:
+            t = xp.take(trans, views, axis=0)  # (nv, nr, 2)
+            shape = [0, 0, 0]
+            shape[v_ax], shape[r_ax], shape[p_ax] = t.shape[0], t.shape[1], z.shape[0]
+            # transaxial coordinate k as (nv, nr) placed on the view / radial axes
+            vr_shape = [1, 1, 1]
+            vr_shape[v_ax], vr_shape[r_ax] = t.shape[0], t.shape[1]
+            vr_perm = (0, 1) if v_ax < r_ax else (1, 0)
+            p_shape = [1, 1, 1]
+            p_shape[p_ax] = z.shape[0]
+            comps = []
+            k = 0
+            for ax in range(3):
+                if ax == self._symmetry_axis:
+                    c = xp.reshape(z, tuple(p_shape))
+                else:
+                    c = xp.reshape(xp.permute_dims(t[:, :, k], vr_perm), tuple(vr_shape))
+                    k += 1
+                comps.append(xp.broadcast_to(c, tuple(shape)))
+            # stacking along a new last axis gives a C-contiguous array
+            return xp.stack(comps, axis=-1)
+
+        return (
+            assemble(self._transaxial_start, self._plane_start_z),
+            assemble(self._transaxial_end, self._plane_end_z),
+        )
+
+    def show_lor_endpoints(self, ax: Axes, views: None | Array = None, **kwargs) -> None:
+        """scatter plot of the transaxial LOR endpoints (3D axes)
+
+        Parameters
+        ----------
+        ax : Axes
+            3D matplotlib axes
+        views : None | Array, optional
+            views to show, by default all
+        **kwargs
+            passed to ``ax.scatter``
+        """
+        xs, xe = self.get_lor_coordinates(views)
+        pts = np.concatenate(
+            [np.reshape(to_numpy_array(xs), (-1, 3)), np.reshape(to_numpy_array(xe), (-1, 3))]
+        )
+        pts = np.unique(pts, axis=0)
+        kwargs.setdefault("s", 1)
+        ax.scatter(pts[:, 0], pts[:, 1], pts[:, 2], **kwargs)
 
 
 class SinogramAxialCompressionOperator(LinearOperator):
