@@ -36,8 +36,8 @@ RDP and, in short, for the log-cosh prior.  The theory is in
 - how to use spatially variant :math:`\\kappa_j \\kappa_k` weights.
 
 **Prerequisites:**
-:ref:`sphx_glr_auto_examples_03_algorithms_02_run_map_em.py` (MAP-EM with
-:class:`.PairwisePrior`).
+:ref:`sphx_glr_auto_examples_03_algorithms_02_run_map_em_pgd.py` (MAP-EM and
+preconditioned gradient descent with :class:`.PairwisePrior`).
 """
 
 # %%

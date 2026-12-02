@@ -65,6 +65,18 @@ New features
     Gaussian by < 1e-6 (relative to the maximum). The listmode forward
     projection uses 256 CUDA threads per block (faster with the table, #165).
 
+- **MAP-EM and preconditioned gradient descent example; preconditioner
+  theory.** The sinogram example 02 (now
+  :ref:`sphx_glr_auto_examples_03_algorithms_02_run_map_em_pgd.py`) compares
+  De Pierro's MAP-EM with preconditioned gradient descent (preconditioner
+  :func:`.diagonal_em_preconditioner`, step size 1) for the log-cosh and the
+  relative difference prior; the quadratic prior was dropped to shorten the
+  example.  The theory page :doc:`/theory/preconditioners` derives the
+  preconditioner :math:`\tilde x / (S + c(\tilde x)\, \tilde x)` step by
+  step (inverse curvature of a separable model, curvatures add, the EM
+  curvature :math:`S/x`, adding the prior) and shows that the preconditioned
+  gradient step is one Newton step on De Pierro's MAP-EM surrogate.
+
 - **Precomputed RDP majorizer tables ship with parallelproj.** (`#205
   <https://github.com/KUL-recon-lab/parallelproj/issues/205>`_) The tables of
   :math:`H(r, t; \gamma)` used by :class:`.RelativeDifferencePotential` /

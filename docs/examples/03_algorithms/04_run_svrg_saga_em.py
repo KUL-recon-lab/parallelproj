@@ -29,8 +29,8 @@ The theory is in :doc:`/theory/subset_algorithms`.
 - how OS-MAP-EM, SVRG and SAGA-EM compare in data passes.
 
 **Prerequisites:**
-:ref:`sphx_glr_auto_examples_03_algorithms_02_run_map_em.py` (MAP-EM with
-:class:`.PairwisePrior`) and
+:ref:`sphx_glr_auto_examples_03_algorithms_02_run_map_em_pgd.py` (MAP-EM and
+preconditioned gradient descent with :class:`.PairwisePrior`) and
 :ref:`sphx_glr_auto_examples_03_algorithms_03_run_majorizer_curvature.py` (the
 curvature of the prior and the preconditioner floor).
 
@@ -221,7 +221,7 @@ kappa = kappa / float(xp.sqrt(xp.mean(kappa[x_true > 0] ** 2)))
 #
 # The RDP as a :class:`.PairwisePrior` with the full 3 x 3 x 3 neighbourhood
 # (inverse-distance weights) and :math:`\kappa`, as in
-# :ref:`sphx_glr_auto_examples_03_algorithms_02_run_map_em.py`.  The prior
+# :ref:`sphx_glr_auto_examples_03_algorithms_02_run_map_em_pgd.py`.  The prior
 # costs no projections, so all algorithms below use its **exact** gradient
 # and majorizer curvature in every update; only the data term is split into
 # subsets.  The objective :math:`\Phi = D + \beta R` (with :math:`D` summed in

@@ -1,6 +1,6 @@
 """
-MAP-EM with a smooth prior
-==========================
+MAP-EM and preconditioned gradient descent with a smooth prior
+==============================================================
 
 :bdg-primary:`reconstruction` :bdg-secondary:`intermediate` :bdg-light:`CPU or GPU`
 
@@ -11,25 +11,34 @@ the reconstruction into a well-posed MAP problem,
 
     \\hat x = \\operatorname*{argmin}_{x \\geq 0}\\; D(x) + \\beta R(x),
 
-with the negative Poisson log-likelihood :math:`D`.  De Pierro's **MAP-EM**
-algorithm :footcite:p:`DePierro1995` keeps the simplicity of MLEM: every
-iteration minimises a separable surrogate of the objective in closed form,
-needs no step size and never increases the objective.
+with the negative Poisson log-likelihood :math:`D`.  This example solves it
+with the two basic algorithms for smooth priors, both with one forward and
+one back projection per iteration:
+
+- De Pierro's **MAP-EM** :footcite:p:`DePierro1995` keeps the simplicity of
+  MLEM: every iteration minimises a separable surrogate of the objective in
+  closed form, needs no step size and never increases the objective;
+- **preconditioned gradient descent (PGD)** takes a projected gradient step
+  with the diagonal EM-type preconditioner :math:`x / (S + c(x)\, x)` and step
+  size 1.  It needs only the gradient of the prior, and it is the building
+  block of the subset methods (SVRG) of the later examples.
 
 **You will learn**
 
 - how to build smooth priors of neighbouring voxels with
-  :class:`.PairwisePrior`: a pair potential (quadratic, log-cosh, relative
+  :class:`.PairwisePrior`: a pair potential (log-cosh, relative
   difference), a neighbourhood with distance weights
   (:class:`.NeighbourDifference`) and spatially variant :math:`\\kappa`
   weights,
 - how to write De Pierro's MAP-EM update with the separable majorizer of the
   prior (:meth:`.PairwisePrior.separable_majorizer_curvature`),
-- how the three priors compare at the same noise level, and what the prior
+- how to write PGD with :func:`.diagonal_em_preconditioner`, and why it is
+  closely related to MAP-EM,
+- how the two priors compare at the same noise level, and what the prior
   weight :math:`\\beta` does.
 
-The theory behind the update is in :doc:`/theory/mm` and
-:doc:`/theory/curvature`.
+The theory is in :doc:`/theory/mm`, :doc:`/theory/curvature` and
+:doc:`/theory/preconditioners`.
 
 **Prerequisites:**
 :ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py`
@@ -64,23 +73,23 @@ from parallelproj.functions import (
     LogCoshPotential,
     NegPoissonLogL,
     PairwisePrior,
-    QuadraticPotential,
     RelativeDifferencePotential,
+    diagonal_em_preconditioner,
 )
 from parallelproj.operators import NeighbourDifference
 
 # to choose explicitly, e.g. suggest_array_backend_and_device("numpy", "cpu")
 xp, dev = suggest_array_backend_and_device()
 
-num_iter = iterations_for_device(dev, cpu=15, gpu=200, what="MAP-EM iterations")
+num_iter = iterations_for_device(dev, cpu=15, gpu=200, what="iterations")
 
 # %%
 # 1. Scanner, forward model and data
 # ----------------------------------
 #
 # The small scanner (16 sides, 5 rings) and the 55 x 55 x 8 image (2 mm
-# voxels) of the other examples, non-TOF (every MAP-EM iteration uses all
-# data; TOF is used with subsets in
+# voxels) of the other examples, non-TOF (every iteration uses all data;
+# TOF is used with subsets in
 # :ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`).  The
 # forward model :math:`A` combines a resolution model (2 mm FWHM), the
 # projector and attenuation; the contamination :math:`s` is constant (half
@@ -165,11 +174,10 @@ kappa = kappa / float(xp.sqrt(xp.mean(kappa[x_true > 0] ** 2)))
 # The neighbourhood is the full 3 x 3 x 3 neighbourhood (26 neighbours, every
 # pair counted once), with the neighbours weighted by their inverse distance
 # (:class:`.NeighbourDifference`); the pair weights are the distance weights
-# times :math:`\kappa_j \kappa_k`.  The potentials
-# (:doc:`/theory/problem`):
+# times :math:`\kappa_j \kappa_k`.  Two edge-preserving potentials
+# (:doc:`/theory/problem`; the quadratic potential
+# :class:`.QuadraticPotential` works the same way, but smooths edges):
 #
-# - **quadratic** :math:`\tfrac12 (x_k - x_j)^2`: smooths everything,
-#   including edges,
 # - **log-cosh** :math:`\delta \log\cosh((x_k - x_j)/\delta)`: quadratic for
 #   differences below :math:`\delta` (here 0.2, in units of the activity),
 #   linear above (edge preserving),
@@ -178,8 +186,8 @@ kappa = kappa / float(xp.sqrt(xp.mean(kappa[x_true > 0] ** 2)))
 #   penalises *relative* differences, :math:`\gamma = 4` (edge preserving),
 #   :math:`\varepsilon = 10^{-3}` of the background activity.
 #
-# The prior weights :math:`\beta` were chosen so that the three
-# reconstructions have about the same noise in the background (section 6).
+# The prior weights :math:`\beta` were chosen so that the two
+# reconstructions have about the same noise in the background (section 7).
 
 neighbours = NeighbourDifference(img_shape, "full", voxel_size=voxel_size, distance_weighting="inverse")
 
@@ -189,7 +197,6 @@ def make_prior(potential, beta: float) -> PairwisePrior:
 
 
 priors = {
-    "quadratic": make_prior(QuadraticPotential(), beta=3.0),
     "log-cosh": make_prior(LogCoshPotential(delta=0.2), beta=1.0),
     "RDP": make_prior(RelativeDifferencePotential(gamma=4.0, eps=1e-3), beta=3.0),
 }
@@ -229,46 +236,110 @@ def map_em(prior: PairwisePrior, x: Array, num: int):
     return x, np.asarray(objective)
 
 
+# %%
+# 5. Preconditioned gradient descent
+# ----------------------------------
+#
+# PGD takes the projected step
+#
+# .. math::
+#
+#     x^+ = \bigl[x - p \odot \nabla \Phi(x)\bigr]_+, \qquad
+#     \nabla \Phi(x) = S - A^T \frac{y}{\bar y(x)} + \beta \nabla R(x), \qquad
+#     p = \frac{\tilde x}{S + c(\tilde x)\, \tilde x},
+#
+# with step size 1 and the preconditioner of :func:`.diagonal_em_preconditioner`
+# (separable majorizer :math:`c` of the prior, floor
+# :math:`\tilde x = \max(x, 10^{-3} \bar x)`, 0 outside the field of view).
+# Here :math:`p` is recomputed in every iteration; it costs no projection.
+#
+# **Relation to MAP-EM** (:doc:`/theory/preconditioners`): one Newton step on
+# De Pierro's surrogate, starting at :math:`x`, is
+# :math:`x - x \odot \nabla\Phi(x) / (A^T(y/\bar y) + c\, x)`.  PGD is this
+# step with :math:`A^T(y/\bar y)` replaced by :math:`S` (equal at an MLEM fixed
+# point), which makes it exactly MLEM for :math:`\beta = 0`.  MAP-EM instead
+# minimises the surrogate exactly.  Close to the solution the two updates are
+# almost the same; far from it MAP-EM is guaranteed to decrease
+# :math:`\Phi`, PGD is not (the projection and the step size 1 come without
+# guarantee), but in practice it behaves well with the majorizer and the floor.
+
+
+def pgd(prior: PairwisePrior, x: Array, num: int):
+    objective = []
+    for _ in range(num):
+        ybar = A(x) + s
+        objective.append(data_fidelity(ybar) + prior(x))
+        grad = S - A.adjoint(y / ybar) + prior.gradient(x)
+        p = diagonal_em_preconditioner(x, S, prior, mask=fov)
+        x = xp.clip(x - p * grad, 0, None)
+    objective.append(data_fidelity(A(x) + s) + prior(x))
+    return x, np.asarray(objective)
+
+
 results = {}
 for name, prior in priors.items():
-    results[name] = map_em(prior, x0, num_iter)
-    print(f"{name:9s}: MAP-EM done")
+    results[name] = {"MAP-EM": map_em(prior, x0, num_iter), "PGD": pgd(prior, x0, num_iter)}
+    print(f"{name:9s}: MAP-EM and PGD done")
 x_mlem = mlem(x0, num_iter)
 
 # %%
-# 5. Monotone convergence
-# -----------------------
+# 6. Convergence
+# --------------
 #
-# The objective decreases in every iteration (the curvature majorizes the
-# prior).  The plot shows the decrease per iteration,
-# :math:`\Phi(x^k) - \Phi(x^{k+1}) > 0`, relative to :math:`|\Phi(x^0)|`:
-# monotone, but slower and slower -- MAP-EM needs many iterations.
+# Left: the objective relative to its start, :math:`(\Phi(x^k) - \Phi^*) /
+# (\Phi(x^0) - \Phi^*)`, with :math:`\Phi^*` the lowest value of a run with
+# twice the iterations (PGD).  Right: the change in every iteration; MAP-EM
+# decreases the objective in every iteration (the curvature majorizes the
+# prior), PGD in practice as well.  The curves of the two algorithms nearly
+# coincide, as expected from their relation (section 5), and so do the images
+# (printed below).  Both converge slowly with one forward and one back
+# projection per iteration; subsets speed this up
+# (:ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`).
 
-fig, ax = plt.subplots(figsize=(6, 4), layout="constrained")
-for (name, (_, obj)), col in zip(results.items(), EXAMPLE_COLORS):
-    increases = int(np.sum(np.diff(obj) > 1e-12 * np.abs(obj[1:])))
-    print(f"{name:9s}: objective increased in {increases} of {num_iter} iterations")
-    ax.semilogy(np.maximum(-np.diff(obj) / abs(obj[0]), 1e-16), color=col, label=name)
-ax.set_xlabel("MAP-EM iteration k")
-ax.set_ylabel(r"$(\Phi(x^k) - \Phi(x^{k+1})) / |\Phi(x^0)|$")
-ax.legend()
+f_star = {}
+for name, prior in priors.items():
+    _, obj_ref = pgd(prior, x0, 2 * num_iter)
+    f_star[name] = min(obj_ref.min(), *(r[1].min() for r in results[name].values()))
+
+styles = {"MAP-EM": "-", "PGD": "--"}
+fig, ax = plt.subplots(1, 2, figsize=(11, 4), layout="constrained")
+for (name, runs), col in zip(results.items(), EXAMPLE_COLORS):
+    for alg, (_, obj) in runs.items():
+        increases = int(np.sum(np.diff(obj) > 1e-12 * np.abs(obj[1:])))
+        print(f"{name:9s} {alg:6s}: objective increased in {increases} of {num_iter} iterations")
+        gap = (obj - f_star[name]) / (obj[0] - f_star[name])
+        ax[0].semilogy(np.maximum(gap, 1e-12), styles[alg], color=col, label=f"{name}, {alg}")
+        ax[1].semilogy(np.maximum(-np.diff(obj) / abs(obj[0]), 1e-16), styles[alg], color=col, label=f"{name}, {alg}")
+ax[0].set_xlabel("iteration k")
+ax[0].set_ylabel(r"$(\Phi(x^k) - \Phi^*) / (\Phi(x^0) - \Phi^*)$")
+ax[1].set_xlabel("iteration k")
+ax[1].set_ylabel(r"$(\Phi(x^k) - \Phi(x^{k+1})) / |\Phi(x^0)|$")
+for a in ax:
+    a.grid(True, which="both", alpha=0.3)
+ax[0].legend()
 fig.show()
 
+for name, runs in results.items():
+    x_em, x_pgd = (to_numpy_array(runs[a][0]) for a in ("MAP-EM", "PGD"))
+    diff = np.abs(x_em - x_pgd).max() / np.abs(x_em).max()
+    print(f"{name:9s}: max |MAP-EM - PGD| / max MAP-EM after {num_iter} iterations: {diff:.1e}")
+
 # %%
-# 6. The three priors at the same noise level
-# -------------------------------------------
+# 7. The two priors at the same noise level
+# -----------------------------------------
 #
 # Central slice of the reconstructions, and a profile through the hottest
-# insert.  The background noise (coefficient of variation in a region of
-# activity 1, at least 3 voxels away from any insert) is about the same; the
-# **edge-preserving priors keep more contrast**, the RDP the most.
+# insert (MAP-EM; the PGD images are visually the same).  The background noise
+# (coefficient of variation in a region of activity 1, at least 3 voxels away
+# from any insert) is about the same; the RDP keeps more contrast in the hot
+# insert.
 
 xt = to_numpy_array(x_true)
 bg = binary_erosion(xt == 1.0, iterations=3)
 hot = xt == xt.max()
 sl = img_shape[2] // 2
 images = {"truth": xt, f"MLEM ({num_iter + 5} it.)": to_numpy_array(x_mlem)}
-images.update({name: to_numpy_array(x) for name, (x, _) in results.items()})
+images.update({name: to_numpy_array(r["MAP-EM"][0]) for name, r in results.items()})
 
 print(f"{'':16s} {'background CoV':>15s} {'hot insert mean':>16s} (truth {xt.max():.1f})")
 for name, img in images.items():
@@ -276,20 +347,20 @@ for name, img in images.items():
         print(f"{name:16s} {img[bg].std() / img[bg].mean():15.3f} {img[hot].mean():16.2f}")
 
 i_hot = np.argwhere(hot[..., sl])[0]
-fig, ax = plt.subplots(1, 6, figsize=(17, 3.4), layout="constrained")
-for a, (name, img) in zip(ax[:5], images.items()):
+fig, ax = plt.subplots(1, 5, figsize=(15, 3.4), layout="constrained")
+for a, (name, img) in zip(ax[:4], images.items()):
     im = a.imshow(img[..., sl].T, cmap="Greys", vmin=0, vmax=1.1 * xt.max(), origin="lower")
     a.set_title(name)
     a.set_axis_off()
-fig.colorbar(im, ax=ax[:5], fraction=0.02)
-for (name, img), col in zip(images.items(), ["k"] + list(EXAMPLE_COLORS)):
-    ax[5].plot(img[:, i_hot[1], sl], color=col, lw=1.5 if name != "truth" else 1.0, label=name)
-ax[5].set_title("profile through the hot insert")
-ax[5].legend(fontsize=7)
+fig.colorbar(im, ax=ax[:4], fraction=0.02)
+for (name, img), col in zip(images.items(), ["k", "0.6"] + list(EXAMPLE_COLORS)):
+    ax[4].plot(img[:, i_hot[1], sl], color=col, lw=1.5 if name != "truth" else 1.0, label=name)
+ax[4].set_title("profile through the hot insert")
+ax[4].legend(fontsize=7)
 fig.show()
 
 # %%
-# 7. The prior weight
+# 8. The prior weight
 # -------------------
 #
 # The RDP for increasing :math:`\beta`: less noise, but also less contrast in
@@ -301,7 +372,7 @@ fig, ax = plt.subplots(1, len(betas), figsize=(13, 3.4), layout="constrained")
 for a, beta in zip(ax, betas):
     if beta == 3.0:
         img = images["RDP"]
-    else:
+    else:  # MAP-EM
         img = to_numpy_array(map_em(make_prior(RelativeDifferencePotential(gamma=4.0, eps=1e-3), beta), x0, num_iter)[0])
     a.imshow(img[..., sl].T, cmap="Greys", vmin=0, vmax=1.1 * xt.max(), origin="lower")
     a.set_title(f"RDP, β = {beta:g}: hot insert {img[hot].mean():.2f}", fontsize=9)
@@ -317,9 +388,12 @@ fig.show()
 #   :math:`\kappa` weights.
 # - De Pierro's MAP-EM is MLEM plus the separable majorizer of the prior: a
 #   closed-form, positive update per voxel, no step size, monotone.
-# - At the same noise level, the edge-preserving priors (log-cosh, RDP) keep
-#   more contrast than the quadratic prior.
-# - MAP-EM uses all data in every iteration and converges slowly; subset
+# - PGD with the preconditioner :math:`\tilde x / (S + c(\tilde x)\,
+#   \tilde x)` and step size 1 is (almost) one Newton step on the same
+#   surrogate.  It converges at about the same rate, needs only gradients, and
+#   it is what SVRG uses with subsets.
+# - At the same noise level, the RDP keeps more contrast than log-cosh.
+# - Both use all data in every iteration and converge slowly; subset
 #   methods that converge are shown in
 #   :ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`.
 #
