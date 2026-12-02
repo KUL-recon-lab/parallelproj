@@ -34,8 +34,8 @@ one back projection per iteration:
   prior (:meth:`.PairwisePrior.separable_majorizer_curvature`),
 - how to write PGD with :func:`.diagonal_em_preconditioner`, and why it is
   closely related to MAP-EM,
-- how the two priors compare at the same noise level, and what the prior
-  weight :math:`\\beta` does.
+- how to choose the prior weights :math:`\\beta` for approximately matched
+  background noise, and what :math:`\\beta` does.
 
 The theory is in :doc:`/theory/mm`, :doc:`/theory/curvature` and
 :doc:`/theory/preconditioners`.
@@ -197,8 +197,8 @@ kappa = kappa / float(xp.sqrt(xp.mean(kappa[x_true > 0] ** 2)))
 #   penalises *relative* differences, :math:`\gamma = 4` (edge preserving),
 #   :math:`\varepsilon = 10^{-3}` of the background activity.
 #
-# The prior weights :math:`\beta` were chosen so that the two
-# reconstructions have about the same noise in the background (section 8).
+# The prior weights :math:`\beta` were chosen so that the two converged
+# reconstructions have approximately the same background noise (section 8).
 
 neighbours = NeighbourDifference(
     img_shape, "full", voxel_size=voxel_size, distance_weighting="inverse"
@@ -472,14 +472,17 @@ fig.colorbar(im1, ax=ax[:, 4], fraction=0.05, shrink=0.8)
 fig.show()
 
 # %%
-# 8. The two priors at the same noise level
-# -----------------------------------------
+# 8. Reconstructions with matched background noise
+# ------------------------------------------------
 #
 # Central slice of the reconstructions, and a profile through the hottest
-# insert (MAP-EM; the PGD images are visually the same).  The background noise
-# (coefficient of variation in a region of activity 1, at least 3 voxels away
-# from any insert) is about the same; the RDP keeps more contrast in the hot
-# insert.
+# insert (MAP-EM; the PGD images are visually the same).  The table lists the
+# background noise (coefficient of variation in a region of activity 1, at
+# least 3 voxels away from any insert) and the mean value in every insert.
+# With the chosen :math:`\beta` the background noise of the two converged
+# reconstructions (200 iterations on a GPU) is approximately matched; with
+# the few CPU iterations of the documentation build the images are not
+# converged yet.
 
 xt = to_numpy_array(x_true)
 bg = binary_erosion(xt == 1.0, iterations=3)
@@ -488,14 +491,12 @@ sl = img_shape[2] // 2
 images = {"truth": xt, f"MLEM ({num_iter + 5} it.)": to_numpy_array(x_mlem)}
 images.update({name: to_numpy_array(r["MAP-EM"][0]) for name, r in results.items()})
 
-print(
-    f"{'':16s} {'background CoV':>15s} {'hot insert mean':>16s} (truth {xt.max():.1f})"
-)
+insert_values = [float(v) for v in np.unique(xt) if v not in (0.0, 1.0)]
+print(f"{'':16s} {'bg. CoV':>8s}" + "".join(f"{'insert ' + format(v, 'g'):>12s}" for v in insert_values))
 for name, img in images.items():
     if name != "truth":
-        print(
-            f"{name:16s} {img[bg].std() / img[bg].mean():15.3f} {img[hot].mean():16.2f}"
-        )
+        means = "".join(f"{img[xt == v].mean():12.2f}" for v in insert_values)
+        print(f"{name:16s} {img[bg].std() / img[bg].mean():8.3f}{means}")
 
 i_hot = np.argwhere(hot[..., sl])[0]
 fig, ax = plt.subplots(1, 5, figsize=(15, 3.4), layout="constrained")
@@ -520,7 +521,8 @@ fig.show()
 #
 # The RDP for increasing :math:`\beta`: less noise, but also less contrast in
 # small structures.  :math:`\beta` has to be chosen for the task; for a
-# comparable effect across count levels, scale it with the counts.
+# comparable effect at a different number of counts for the same activity
+# (e.g. a longer acquisition), scale it with the counts.
 
 betas = (1.0, 3.0, 10.0, 30.0)
 fig, ax = plt.subplots(1, len(betas), figsize=(13, 3.4), layout="constrained")
@@ -553,7 +555,6 @@ fig.show()
 #   \tilde x)` and step size 1 is (almost) one Newton step on the same
 #   surrogate.  It converges at about the same rate, needs only gradients, and
 #   it is what SVRG uses with subsets.
-# - At the same noise level, the RDP keeps more contrast than log-cosh.
 # - Both use all data in every iteration and converge slowly; subset
 #   methods that converge are shown in
 #   :ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`.
