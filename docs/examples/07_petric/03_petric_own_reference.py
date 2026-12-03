@@ -80,14 +80,15 @@ output_dir = dataset_dir / "parallelproj_reference"
 # 1. Settings
 # -----------
 #
-# :math:`\beta` (unit-free, see section 3), the RDP parameters :math:`\gamma`
+# :math:`\beta` (unit-free, see section 3: 0.03 corresponds to the
+# settings of PETRIC 2; larger values give smoother images), the RDP parameters :math:`\gamma`
 # and :math:`\varepsilon` (relative to the maximum of the smoothed OSEM
 # image), the FWHM of the filter for :math:`\kappa`, and the number of SVRG
 # epochs.  For a reference we take larger, slowly decreasing step sizes
 # (faster in practice) and many epochs; the objective and the change of the
 # image per epoch show the convergence.
 
-beta = 2.0
+beta = 0.03
 gamma = 2.0
 eps_rel = 1e-3
 kappa_filter_fwhm_mm = 8.0
@@ -143,6 +144,27 @@ print(f"{data.name}: {num_subsets} subsets")
 # (:math:`A^T (A 1 / \bar y) \propto 1 / x`), and since the curvature of the
 # RDP is :math:`\propto 1 / x` as well, hot and cold regions are smoothed
 # alike.
+#
+# **Choice of** :math:`\beta`.  Converted to this :math:`\kappa`, the
+# PETRIC settings correspond to (median over the object):
+#
+# ============================  ====================  ==============
+# data set                      penalisation factor   unit-free beta
+# ============================  ====================  ==============
+# Siemens mMR NEMA IQ (2025)    5.7e-5                0.025
+# NeuroLF Hoffman (2025)        2.9e-4                0.031
+# GE DMI3 torso (2024)          0.27                  0.020
+# Siemens mMR NEMA IQ (2024)    1.4e-3                0.079
+# Mediso NEMA IQ (2024)         1.4e-3                0.0048
+# NeuroLF Hoffman (2024)        1.4e-3                0.0016
+# ============================  ====================  ==============
+#
+# The penalisation factors span almost four orders of magnitude, but the
+# settings tuned for PETRIC 2 (and the hand-tuned DMI3) agree within a
+# factor 1.5 in unit-free :math:`\beta`; the default factor 1/700 of
+# PETRIC 1 is too strong for the mMR and much too weak for the NeuroLF and
+# Mediso data.  :math:`\beta = 0.03` (section 1) reproduces the PETRIC 2
+# settings.
 
 x_s = xp.clip(gaussian_smooth(data.osem, kappa_filter_fwhm_mm, data.voxel_size), 0, None)
 fisher = sum(
