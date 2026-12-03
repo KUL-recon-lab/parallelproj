@@ -324,7 +324,7 @@ def show_images(
     The images (NumPy, same units) share one colour scale from 0 to
     ``vmax`` (default: 1.1 times the maximum of the last image, e.g. the
     reference, smoothed with a Gaussian of 1 voxel to ignore single hot
-    voxels).  The square root compresses the dynamic range: hot
+    voxels; the outer 10 % of the axial planes are ignored).  The square root compresses the dynamic range: hot
     lesions and the background are both visible.  ``center``: the voxel
     the slices go through (default: the maximum of the smoothed last image).
     """
@@ -333,10 +333,16 @@ def show_images(
 
     # robust maximum: of the slightly smoothed image (ignores single hot voxels)
     last = gaussian_filter(np.asarray(list(images.values())[-1], dtype=np.float32), 1.0)
+    # ignore the outer axial planes (low sensitivity, highest noise)
+    nz = last.shape[2]
+    z0 = max(1, nz // 10)
+    inner = last[:, :, z0 : nz - z0] if nz > 2 * z0 else last
+    z0 = z0 if nz > 2 * z0 else 0
     if center is None:
-        center = np.unravel_index(np.argmax(last), last.shape)
+        ix, iy, iz = np.unravel_index(np.argmax(inner), inner.shape)
+        center = (ix, iy, iz + z0)
     ix, iy, iz = center
-    vmax = 1.1 * float(last.max()) if vmax is None else vmax
+    vmax = 1.1 * float(inner.max()) if vmax is None else vmax
     ext = [n * v for n, v in zip(geometry.shape, geometry.voxel_size)]
     h_t, h_c = ext[1], ext[2]  # heights of the transaxial and coronal panels
     n = len(images)
