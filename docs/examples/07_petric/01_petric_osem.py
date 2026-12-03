@@ -32,8 +32,9 @@ OSEM).
     This example needs a PETRIC data set and is **not run** when the
     documentation is built; see
     :ref:`sphx_glr_auto_examples_07_petric_00_petric_data.py` for the
-    download and the environment variables ``PETRIC_DATA`` and
-    ``PETRIC_DATASET``.  An epoch takes seconds on a GPU and minutes on a
+    download, the environment variables ``PETRIC_DATA`` and
+    ``PETRIC_DATASET`` and the helpers in `utils.py
+    <https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/examples/07_petric/utils.py>`_.  An epoch takes seconds on a GPU and minutes on a
     CPU (depending on the data set).
 """
 
@@ -56,6 +57,7 @@ from utils import (
 
 from parallelproj import to_numpy_array
 from parallelproj._examples_utils import suggest_array_backend_and_device
+from parallelproj.functions import NegPoissonLogL
 
 xp, dev = suggest_array_backend_and_device()
 
@@ -97,18 +99,26 @@ S_k = [Ak.adjoint(xp.ones(Ak.out_shape, dtype=xp.float32, device=dev)) for Ak in
 # .. math::
 #
 #     x \leftarrow \frac{x}{A_k^T 1} \odot A_k^T \frac{y_k}{A_k x + s_k}
+#     = x - \frac{x}{A_k^T 1} \odot \nabla D_k(x)
 #
 # for :math:`k = 1, \dots, n_s`, inside the FOV, starting from a uniform
-# image.  We keep the image after every epoch.
+# image: an EM-preconditioned gradient step on the negative Poisson
+# log-likelihood :math:`D_k(x) = f_k(A_k x + s_k)` of subset :math:`k`,
+# :math:`\nabla D_k(x) = A_k^T \nabla f_k(A_k x + s_k)`.  :math:`f_k` is a
+# :class:`.NegPoissonLogL` in its default ("safe") mode: it is finite
+# also in bins with :math:`\bar y = 0` (e.g. :math:`m = 0` in the gaps
+# between detectors), where :math:`y / \bar y` would give ``nan``.  One
+# global :math:`\varepsilon` for all subsets.
+
+eps_d = 1e-6 * float(xp.mean(data.prompts))
+f_k = [NegPoissonLogL(y, eps=eps_d) for y in y_k]  # f_k(ybar_k)
 
 x = xp.astype(fov, xp.float32)
-epoch_images = []
 t0 = time.time()
 for epoch in range(num_epochs):
     for k in range(num_subsets):
-        ratio = y_k[k] / (A_k[k](x) + s_k[k])
-        x = xp.where(fov, x * A_k[k].adjoint(ratio) / xp.where(S_k[k] > 0, S_k[k], 1.0), 0.0)
-    epoch_images.append(x)
+        grad = A_k[k].adjoint(f_k[k].gradient(A_k[k](x) + s_k[k]))  # grad D_k(x)
+        x = xp.where(fov, x - x / xp.where(S_k[k] > 0, S_k[k], 1.0) * grad, 0.0)
     print(f"epoch {epoch + 1}/{num_epochs} ({time.time() - t0:.0f} s)")
 
 x_osem = gaussian_smooth(x, post_filter_fwhm_mm, data.voxel_size)
@@ -119,7 +129,7 @@ x_osem = gaussian_smooth(x, post_filter_fwhm_mm, data.voxel_size)
 #
 # Our OSEM image (unsmoothed and post-smoothed), the OSEM image of the data
 # set (STIR) and the reference image of the challenge, in STIR units
-# (:meth:`PETRICData.to_stir_units`: parallelproj image times the x voxel
+# (``PETRICData.to_stir_units``: parallelproj image times the x voxel
 # size), with the same colour scale.  The slice through the hottest voxel of
 # the reference image (or of our image without a reference).
 

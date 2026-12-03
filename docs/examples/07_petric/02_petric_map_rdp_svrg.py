@@ -40,8 +40,9 @@ and its preconditioner).
     This example needs a PETRIC data set and is **not run** when the
     documentation is built; see
     :ref:`sphx_glr_auto_examples_07_petric_00_petric_data.py` for the
-    download and the environment variables ``PETRIC_DATA`` and
-    ``PETRIC_DATASET``.  It is meant to stay short: a few epochs give an
+    download, the environment variables ``PETRIC_DATA`` and
+    ``PETRIC_DATASET`` and the helpers in `utils.py
+    <https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/examples/07_petric/utils.py>`_.  It is meant to stay short: a few epochs give an
     image close to the reference; increase ``num_epochs`` to get closer.
     An epoch takes seconds on a GPU and minutes on a CPU.
 """
@@ -63,9 +64,15 @@ from utils import (
     subset_models,
 )
 
-from parallelproj import to_numpy_array
-from parallelproj._examples_utils import EXAMPLE_COLORS, suggest_array_backend_and_device
-from parallelproj.functions import RelativeDifferencePrior, diagonal_em_preconditioner
+from parallelproj._examples_utils import (
+    EXAMPLE_COLORS,
+    suggest_array_backend_and_device,
+)
+from parallelproj.functions import (
+    NegPoissonLogL,
+    RelativeDifferencePrior,
+    diagonal_em_preconditioner,
+)
 from parallelproj.operators import NeighbourDifference
 
 xp, dev = suggest_array_backend_and_device()
@@ -127,29 +134,37 @@ prior = RelativeDifferencePrior(
 print(f"beta {beta:.4g} (penalisation factor {data.penalisation_factor:.4g}), eps {eps:.4g}")
 
 
-def ratio_backprojection(k: int, x):
-    """r_k(x) = A_k^T (y_k / ybar_k(x)) and the data term of subset k"""
+# The data term :math:`D(x) = \sum_k D_k(x)`, :math:`D_k(x) = f_k(A_k x +
+# s_k)`, with :math:`f_k` a :class:`.NegPoissonLogL` in its default ("safe")
+# mode: finite also in bins
+# with :math:`\bar y = 0` (e.g. :math:`m = 0` in the gaps between
+# detectors), with one global :math:`\varepsilon` for all subsets.
+
+eps_d = 1e-6 * float(xp.mean(data.prompts))
+f_k = [NegPoissonLogL(y, eps=eps_d) for y in y_k]  # f_k(ybar_k)
+
+
+def subset_data_gradient(k: int, x):
+    """gradient of the data term of subset k, A_k^T grad D_k(A_k x + s_k), and its value"""
     ybar = A_k[k](x) + s_k[k]
-    data_term = float(xp.sum(xp.astype(ybar - y_k[k] * xp.log(ybar), xp.float64)))
-    return A_k[k].adjoint(y_k[k] / ybar), data_term
+    return A_k[k].adjoint(f_k[k].gradient(ybar)), f_k[k](ybar)
 
 
 # %%
 # 4. Preconditioned SVRG
 # ----------------------
 #
-# The gradient of the objective is :math:`\nabla \Phi(x) = S - \sum_k
-# r_k(x) + \beta \nabla R(x)` with :math:`S = A^T 1` and the subset back
-# projections :math:`r_k(x) = A_k^T (y_k / \bar y_k(x))`.  At the start of
-# every second epoch, SVRG computes and stores all :math:`r_k` at an
-# **anchor** :math:`\tilde x` (one data pass) and takes a full gradient
-# step; the other updates use the variance-reduced gradient
+# The gradient of the objective is :math:`\nabla \Phi(x) = \sum_k \nabla
+# D_k(x) + \beta \nabla R(x)` with the subset gradients :math:`\nabla D_k(x)
+# = A_k^T \nabla f_k(A_k x + s_k)`.  At the start of every second epoch,
+# SVRG computes and stores all :math:`\nabla D_k` at an **anchor**
+# :math:`\tilde x` (one data pass) and takes a full gradient step; the other
+# updates use the variance-reduced gradient
 #
 # .. math::
 #
-#     g = \nabla \Phi(\tilde x) - n_s \bigl(r_k(x) - r_k(\tilde x)\bigr)
-#     + \beta \bigl(\nabla R(x) - \nabla R(\tilde x)\bigr)
-#     = S - \sum_j r_j(\tilde x) - n_s \bigl(r_k(x) - r_k(\tilde x)\bigr)
+#     g = \sum_j \nabla D_j(\tilde x)
+#     + n_s \bigl(\nabla D_k(x) - \nabla D_k(\tilde x)\bigr)
 #     + \beta \nabla R(x), \qquad
 #     x \leftarrow [x - \alpha_t\, p \odot g]_+ ,
 #
@@ -158,8 +173,9 @@ def ratio_backprojection(k: int, x):
 # (:func:`.diagonal_em_preconditioner`: EM preconditioner plus the
 # separable majorizer curvature :math:`c` of the prior), updated at every
 # anchor.  The prior costs no projections and enters with its exact
-# gradient.  The objective is recorded at the anchors (the data term comes
-# for free with the :math:`r_k`).
+# gradient (the prior terms of the variance reduction cancel).  The
+# objective is recorded at the anchors (the data term comes for free with
+# the gradients).
 
 x = xp.where(fov, gaussian_smooth(data.osem, init_filter_fwhm_mm, data.voxel_size), 0.0)
 x = xp.clip(x, 0, None)
@@ -169,16 +185,16 @@ history = {"epoch": [0], "metrics": [petric_metrics(data, x)], "objective": []}
 update = 0  # update number t of the step size
 t0 = time.time()
 for epoch in range(num_epochs):
-    if epoch % 2 == 0:  # anchor: all subset back projections at the current image
-        r_anchor, data_terms = zip(*(ratio_backprojection(k, x) for k in range(num_subsets)))
+    if epoch % 2 == 0:  # anchor: all subset gradients at the current image
+        grad_anchor, data_terms = zip(*(subset_data_gradient(k, x) for k in range(num_subsets)))
         history["objective"].append((epoch, sum(data_terms) + float(prior(x))))
-        grad_data_anchor = S - sum(r_anchor)
+        grad_data_anchor = sum(grad_anchor)
         p = diagonal_em_preconditioner(x, S, prior, mask=fov)
         x = xp.clip(x - alpha0 / (1 + eta * update) * p * (grad_data_anchor + prior.gradient(x)), 0, None)
         update += 1
     for k in rng.permutation(num_subsets):
-        r, _ = ratio_backprojection(k, x)
-        g = grad_data_anchor - num_subsets * (r - r_anchor[k]) + prior.gradient(x)
+        grad, _ = subset_data_gradient(k, x)
+        g = grad_data_anchor + num_subsets * (grad - grad_anchor[k]) + prior.gradient(x)
         x = xp.clip(x - alpha0 / (1 + eta * update) * p * g, 0, None)
         update += 1
     history["epoch"].append(epoch + 1)
@@ -210,10 +226,10 @@ vmax = 1.2 * float(np.percentile(hot, 99.9))
 
 ncol = len(images) + (data.reference is not None)
 fig, ax = plt.subplots(2, ncol, figsize=(3.6 * ncol, 7), layout="constrained")
-panels = [(t, im, dict(cmap="Greys", vmin=0, vmax=vmax)) for t, im in images.items()]
+panels = [(t, im, {"cmap": "Greys", "vmin": 0, "vmax": vmax}) for t, im in images.items()]
 if data.reference is not None:
     diff = images[f"SVRG, {num_epochs} epochs"] - images["reference (PETRIC)"]
-    panels.append(("SVRG - reference", diff, dict(cmap="seismic", vmin=-0.2 * vmax, vmax=0.2 * vmax)))
+    panels.append(("SVRG - reference", diff, {"cmap": "seismic", "vmin": -0.2 * vmax, "vmax": 0.2 * vmax}))
 for i, (title, im, kw) in enumerate(panels):
     ax[0, i].imshow(im[:, ::-1, iz].T, origin="lower", extent=(0, ext[0], 0, ext[1]), **kw)
     ax[1, i].imshow(im[:, iy, :].T, origin="lower", extent=(0, ext[0], 0, ext[2]), **kw)

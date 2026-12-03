@@ -28,8 +28,10 @@ set.
   parallelproj's.
 
 **Prerequisites:**
-:ref:`sphx_glr_auto_examples_02_pet_sinogram_projections_00_run_projections.py`
-(sinogram projectors).
+:ref:`sphx_glr_auto_examples_02_pet_sinogram_projections_01_run_pet_non_tof_sinogram_projector.py`
+and
+:ref:`sphx_glr_auto_examples_02_pet_sinogram_projections_02_run_pet_tof_sinogram_projector.py`
+(sinogram projectors, non-TOF and TOF).
 
 .. note::
 
@@ -41,8 +43,9 @@ set.
     and choose it with the environment variables ``PETRIC_DATA`` (the
     directory of the data sets, default ``data``) and ``PETRIC_DATASET``
     (default ``Siemens_mMR_NEMA_IQ``).  All data sets of PETRIC 1 and 2 are
-    supported, non-TOF and TOF.  The helpers in ``utils.py`` (next to this
-    file) read the data and convert the units.
+    supported, non-TOF and TOF.  The helpers in `utils.py
+    <https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/examples/07_petric/utils.py>`_
+    (download it next to this file) read the data and convert the units.
 """
 
 # %%
@@ -62,7 +65,7 @@ xp, dev = suggest_array_backend_and_device()
 # 1. Read the data
 # ----------------
 #
-# :func:`.load_petric_data` (``utils.py``) reads the prompts, the
+# ``load_petric_data`` (``utils.py``) reads the prompts, the
 # multiplicative factors and the additive term with
 # :func:`~parallelproj.io.interfile.read_projdata`, the images with
 # :func:`~parallelproj.io.interfile.read_image`, and sets up a
@@ -144,7 +147,7 @@ fig.show()
 # and in the central and an off-centre TOF bin: the TOF bins select
 # different parts of the object along every LOR.
 
-seg0 = [i for i, (lo, hi) in enumerate(data.projdata.segment_ring_differences) if lo <= 0 <= hi][0]
+seg0 = next(i for i, (lo, hi) in enumerate(data.projdata.segment_ring_differences) if lo <= 0 <= hi)
 sl0 = data.projdata.segment_planes[seg0]
 plane = (sl0.start + sl0.stop) // 2
 y_np = to_numpy_array(data.prompts[:, :, plane, ...])
@@ -188,14 +191,14 @@ images = {"OSEM image": data.osem}
 if data.reference is not None:
     images["reference image"] = data.reference
 
-mosaic = [sum(([f"t{i}", f"c{i}"] for i in range(len(images))), []), sum(([f"t{i}", f"s{i}"] for i in range(len(images))), [])]
+mosaic = [[f"{p}{i}" for i in range(len(images)) for p in ("t", row)] for row in ("c", "s")]
 fig, ax = plt.subplot_mosaic(mosaic, figsize=(6.5 * len(images), 4.5), layout="constrained")
 ext = [n * v for n, v in zip(g.shape, g.voxel_size)]  # image extent in mm
 for i, (title, img) in enumerate(images.items()):
     im = to_numpy_array(img)
     vmax = np.percentile(im, 99.9)
     cx, cy, cz = (n // 2 for n in im.shape)
-    kw = dict(cmap="Greys", vmin=0, vmax=vmax, origin="lower")
+    kw = {"cmap": "Greys", "vmin": 0, "vmax": vmax, "origin": "lower"}
     ax[f"t{i}"].imshow(im[:, ::-1, cz].T, extent=(0, ext[0], 0, ext[1]), **kw)  # y pointing down
     ax[f"c{i}"].imshow(im[:, cy, :].T, extent=(0, ext[0], 0, ext[2]), **kw)
     ax[f"s{i}"].imshow(im[cx, :, :].T, extent=(0, ext[1], 0, ext[2]), **kw)
