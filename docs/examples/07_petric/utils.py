@@ -273,7 +273,13 @@ def subset_models(data: PETRICData, num_subsets: int):
         p.views = v
         A_k.append(
             parallelproj.operators.CompositeLinearOperator(
-                (parallelproj.operators.ElementwiseMultiplicationOperator(data.mult[sl]), p)
+                (
+                    # broadcast: the factors of TOF data are stored for one TOF bin only
+                    parallelproj.operators.ElementwiseMultiplicationOperator(
+                        data.xp.broadcast_to(data.mult[sl], p.out_shape)
+                    ),
+                    p,
+                )
             )
         )
         y_k.append(data.prompts[sl])
