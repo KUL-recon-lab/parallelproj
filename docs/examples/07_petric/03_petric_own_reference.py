@@ -100,7 +100,8 @@ output_dir = dataset_dir / "parallelproj_reference"
 #
 # - ``kappa_mode``: the spatially variant weights :math:`\kappa` (section 3):
 #   ``"none"`` (spatially constant; not recommended, see section 3),
-#   ``"fisher"`` (PETRIC's choice) or ``"uniform"`` (uniform resolution).
+#   ``"fisher"`` (PETRIC's choice) or ``"uniform"`` (default: the same
+#   resolution in hot regions as in the background).
 # - ``beta``: ``None`` chooses :math:`\beta` such that the local impulse
 #   response has the FWHM ``target_fwhm_mm`` (section 4); or a number
 #   (unit-free, see section 3).
