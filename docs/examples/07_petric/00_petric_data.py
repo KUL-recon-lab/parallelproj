@@ -40,10 +40,8 @@ and
 
         python scripts/download_petric_data.py Siemens_mMR_NEMA_IQ --outdir data
 
-    and choose it with the environment variables ``PETRIC_DATA`` (the
-    directory of the data sets, default ``data``) and ``PETRIC_DATASET``
-    (default ``Siemens_mMR_NEMA_IQ``).  All data sets of PETRIC 1 and 2 are
-    supported, non-TOF and TOF.  The helpers in `utils.py
+    and set ``dataset_dir`` below to its directory.  All data sets of
+    PETRIC 1 and 2 are supported, non-TOF and TOF.  The helpers in `utils.py
     <https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/examples/07_petric/utils.py>`_
     (download it next to this file) read the data and convert the units.
 """
@@ -52,14 +50,19 @@ and
 # 0. Setup
 # --------
 
+from pathlib import Path
+
 import matplotlib.pyplot as plt
 import numpy as np
-from utils import load_petric_data, petric_dataset_dir
+from utils import load_petric_data, show_images
 
 from parallelproj import to_numpy_array
 from parallelproj._examples_utils import suggest_array_backend_and_device
 
 xp, dev = suggest_array_backend_and_device()
+
+# the directory of the data set -- adapt it to your download
+dataset_dir = Path("data") / "Siemens_mMR_NEMA_IQ"
 
 # %%
 # 1. Read the data
@@ -77,7 +80,7 @@ xp, dev = suggest_array_backend_and_device()
 # Pass ``cache_dir=...`` to keep a reordered, memory-mapped copy of the
 # data: much faster for repeated reads.
 
-data = load_petric_data(petric_dataset_dir(), xp, dev)
+data = load_petric_data(dataset_dir, xp, dev)
 proj = data.projector
 lor_desc = proj.lor_descriptor
 tof = proj.tof_parameters
@@ -185,29 +188,16 @@ fig.show()
 #
 # The OSEM image of the data set (the start image of the challenge) and, if
 # present, the reference image (the challenge's MAP solution), both in
-# parallelproj units (STIR images divided by the x voxel size).
+# parallelproj units (STIR images divided by the x voxel size), through the
+# hottest voxel.  The colour scale goes up to the maximum (nothing
+# clipped); the square root (bottom rows) compresses the high dynamic
+# range of e.g. the NEMA phantoms, so that hot spheres and background are
+# both visible.
 
-images = {"OSEM image": data.osem}
+images = {"OSEM image": to_numpy_array(data.osem)}
 if data.reference is not None:
-    images["reference image"] = data.reference
-
-mosaic = [[f"{p}{i}" for i in range(len(images)) for p in ("t", row)] for row in ("c", "s")]
-fig, ax = plt.subplot_mosaic(mosaic, figsize=(6.5 * len(images), 4.5), layout="constrained")
-ext = [n * v for n, v in zip(g.shape, g.voxel_size)]  # image extent in mm
-for i, (title, img) in enumerate(images.items()):
-    im = to_numpy_array(img)
-    vmax = np.percentile(im, 99.9)
-    cx, cy, cz = (n // 2 for n in im.shape)
-    kw = {"cmap": "Greys", "vmin": 0, "vmax": vmax, "origin": "lower"}
-    ax[f"t{i}"].imshow(im[:, ::-1, cz].T, extent=(0, ext[0], 0, ext[1]), **kw)  # y pointing down
-    ax[f"c{i}"].imshow(im[:, cy, :].T, extent=(0, ext[0], 0, ext[2]), **kw)
-    ax[f"s{i}"].imshow(im[cx, :, :].T, extent=(0, ext[1], 0, ext[2]), **kw)
-    ax[f"t{i}"].set_title(f"{title}: transaxial")
-    ax[f"c{i}"].set_title("coronal")
-    ax[f"s{i}"].set_title("sagittal")
-for a in ax.values():
-    a.set_xticks([])
-    a.set_yticks([])
+    images["reference image"] = to_numpy_array(data.reference)
+fig, _ = show_images(images, g)
 fig.show()
 
 # %%

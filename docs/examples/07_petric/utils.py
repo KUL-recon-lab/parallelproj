@@ -50,30 +50,6 @@ import parallelproj.projectors
 from parallelproj import Array, to_numpy_array
 from parallelproj.io import interfile
 
-#: data set used if the environment variable ``PETRIC_DATASET`` is not set
-DEFAULT_DATASET = "Siemens_mMR_NEMA_IQ"
-
-
-def petric_dataset_dir(default: str = DEFAULT_DATASET) -> Path:
-    """Directory of the PETRIC data set to use.
-
-    ``$PETRIC_DATA/$PETRIC_DATASET`` with the defaults ``PETRIC_DATA=data``
-    and ``PETRIC_DATASET=Siemens_mMR_NEMA_IQ``; ``PETRIC_DATASET`` may also
-    be a full path.
-    """
-    name = os.environ.get("PETRIC_DATASET", default)
-    path = Path(name)
-    if not path.is_dir():
-        path = Path(os.environ.get("PETRIC_DATA", "data")) / name
-    if not (path / "prompts.hs").exists():
-        raise FileNotFoundError(
-            f"no PETRIC data set in '{path}' (prompts.hs missing). Download it, e.g. with "
-            "'python scripts/download_petric_data.py Siemens_mMR_NEMA_IQ --outdir data', and set "
-            "the environment variables PETRIC_DATA (directory of the data sets) and "
-            "PETRIC_DATASET (name of the data set)."
-        )
-    return path
-
 
 @dataclass
 class PETRICData:
@@ -186,6 +162,12 @@ def load_petric_data(
         repeated reads and keeps the host memory low
     """
     path = Path(path)
+    if not (path / "prompts.hs").exists():
+        raise FileNotFoundError(
+            f"no PETRIC data set in '{path}' (prompts.hs missing). Download one, e.g. with "
+            "'python scripts/download_petric_data.py Siemens_mMR_NEMA_IQ --outdir data', "
+            "and set dataset_dir at the top of the example to its directory."
+        )
     prompts = interfile.read_projdata(path / "prompts.hs", xp=xp, dev=dev, cache_dir=cache_dir)
     mult = interfile.read_projdata(path / "mult_factors.hs", cache_dir=cache_dir).data
     add = interfile.read_projdata(path / "additive_term.hs", cache_dir=cache_dir).data
@@ -327,3 +309,51 @@ def petric_metrics(data: PETRICData, x: Array) -> dict[str, float]:
         return out
     obj = ref > 0.05 * float(xp.max(ref))
     return {"RMSE_object": float(xp.sqrt(xp.mean(d2[obj]))) / float(xp.mean(ref[obj]))}
+
+
+def show_images(
+    images: dict[str, np.ndarray],
+    geometry: interfile.ImageGeometry,
+    center: tuple[int, int, int] | None = None,
+    vmax: float | None = None,
+    title: str | None = None,
+):
+    """Transaxial and coronal slices of images (columns), linear (top rows)
+    and square-root (bottom rows) colour scale.
+
+    The images (NumPy, same units) share one colour scale from 0 to
+    ``vmax`` (default: the maximum of the last image, e.g. the reference --
+    nothing is clipped).  The square root compresses the dynamic range: hot
+    lesions and the background are both visible.  ``center``: the voxel
+    the slices go through (default: the maximum of the last image).
+    """
+    import matplotlib.pyplot as plt
+
+    last = list(images.values())[-1]
+    if center is None:
+        center = np.unravel_index(np.argmax(last), last.shape)
+    ix, iy, iz = center
+    vmax = float(last.max()) if vmax is None else vmax
+    ext = [n * v for n, v in zip(geometry.shape, geometry.voxel_size)]
+    h_t, h_c = ext[1], ext[2]  # heights of the transaxial and coronal panels
+    n = len(images)
+    fig, ax = plt.subplots(
+        4, n, figsize=(3.2 * n, 3.2 * (2 * h_t + 2 * h_c) / ext[0] + 0.6), layout="constrained",
+        squeeze=False, gridspec_kw={"height_ratios": [h_t, h_c, h_t, h_c]},
+    )
+    for j, (name, im) in enumerate(images.items()):
+        for row, (f, vm) in enumerate([(lambda a: a, vmax), (np.sqrt, np.sqrt(vmax))]):
+            kw = {"cmap": "Greys", "vmin": 0, "vmax": vm, "origin": "lower", "interpolation": "none"}
+            ax[2 * row, j].imshow(f(np.clip(im[:, ::-1, iz], 0, None)).T, extent=(0, ext[0], 0, ext[1]), **kw)
+            ax[2 * row + 1, j].imshow(f(np.clip(im[:, iy, :], 0, None)).T, extent=(0, ext[0], 0, ext[2]), **kw)
+        ax[0, j].set_title(name, fontsize="medium")
+    ax[0, 0].set_ylabel(f"transaxial {iz}")
+    ax[1, 0].set_ylabel(f"coronal {iy}")
+    ax[2, 0].set_ylabel("transaxial, sqrt")
+    ax[3, 0].set_ylabel("coronal, sqrt")
+    for a in ax.ravel():
+        a.set_xticks([])
+        a.set_yticks([])
+    if title:
+        fig.suptitle(title)
+    return fig, (ix, iy, iz)

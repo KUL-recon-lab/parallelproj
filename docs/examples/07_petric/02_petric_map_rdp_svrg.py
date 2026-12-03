@@ -40,9 +40,9 @@ and its preconditioner).
     This example needs a PETRIC data set and is **not run** when the
     documentation is built; see
     :ref:`sphx_glr_auto_examples_07_petric_00_petric_data.py` for the
-    download, the environment variables ``PETRIC_DATA`` and
-    ``PETRIC_DATASET`` and the helpers in `utils.py
-    <https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/examples/07_petric/utils.py>`_.  It is meant to stay short: a few epochs give an
+    download and the helpers in `utils.py
+    <https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/examples/07_petric/utils.py>`_; set
+    ``dataset_dir`` below to the directory of your data set.  It is meant to stay short: a few epochs give an
     image close to the reference; increase ``num_epochs`` to get closer.
     An epoch takes seconds on a GPU and minutes on a CPU.
 """
@@ -52,15 +52,16 @@ and its preconditioner).
 # --------
 
 import time
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 from utils import (
     gaussian_smooth,
     load_petric_data,
-    petric_dataset_dir,
     petric_metrics,
     petric_num_subsets,
+    show_images,
     subset_models,
 )
 
@@ -77,19 +78,33 @@ from parallelproj.operators import NeighbourDifference
 
 xp, dev = suggest_array_backend_and_device()
 
+# the directory of the data set -- adapt it to your download
+dataset_dir = Path("data") / "Siemens_mMR_NEMA_IQ"
+
 # %%
 # 1. Settings
 # -----------
 #
 # The number of SVRG epochs (one epoch: one sweep over all subsets; 4--6
 # epochs give an image close to the solution, more epochs get closer), the
-# step sizes :math:`\alpha_t = \alpha_0 / (1 + \eta\, t)` (slowly decreasing
-# with the update number :math:`t`) and the FWHM of the Gaussian filter
-# applied to the OSEM start image (removes its noise).
+# step size :math:`\alpha_t` of update :math:`t` and the FWHM of the
+# Gaussian filter applied to the OSEM start image (removes its noise).
+#
+# With the preconditioner below, the step size 1 is the "natural" (and
+# safe) choice: for the data term alone, a step of size 1 from the anchor is
+# an EM update.  Larger steps that slowly decrease converge faster in
+# practice, e.g. :math:`\alpha_t = 3.5 / (1 + 0.01\, t)` (as in the
+# winning PETRIC 2 submission): on the mMR NEMA data set the metrics below
+# were about 5 times smaller after 5 epochs, but there is no guarantee.
 
 num_epochs = 5
-alpha0 = 1.0
-eta = 0.01
+
+
+def step_size(t: int) -> float:
+    """step size of update t"""
+    return 1.0  # faster, but not guaranteed: 3.5 / (1 + 0.01 * t)
+
+
 init_filter_fwhm_mm = 6.0
 
 # %%
@@ -100,7 +115,7 @@ init_filter_fwhm_mm = 6.0
 # models :math:`A_k x = m_k \odot (P_k x)` with prompts :math:`y_k` and
 # contamination :math:`s_k = m_k \odot a_k`.
 
-data = load_petric_data(petric_dataset_dir(), xp, dev)
+data = load_petric_data(dataset_dir, xp, dev)
 num_subsets = petric_num_subsets(data)
 A_k, y_k, s_k = subset_models(data, num_subsets)
 print(f"{data.name}: {data.projector.lor_descriptor.num_views} views -> {num_subsets} subsets")
@@ -190,12 +205,12 @@ for epoch in range(num_epochs):
         history["objective"].append((epoch, sum(data_terms) + float(prior(x))))
         grad_data_anchor = sum(grad_anchor)
         p = diagonal_em_preconditioner(x, S, prior, mask=fov)
-        x = xp.clip(x - alpha0 / (1 + eta * update) * p * (grad_data_anchor + prior.gradient(x)), 0, None)
+        x = xp.clip(x - step_size(update) * p * (grad_data_anchor + prior.gradient(x)), 0, None)
         update += 1
     for k in rng.permutation(num_subsets):
         grad, _ = subset_data_gradient(k, x)
         g = grad_data_anchor + num_subsets * (grad - grad_anchor[k]) + prior.gradient(x)
-        x = xp.clip(x - alpha0 / (1 + eta * update) * p * g, 0, None)
+        x = xp.clip(x - step_size(update) * p * g, 0, None)
         update += 1
     history["epoch"].append(epoch + 1)
     history["metrics"].append(petric_metrics(data, x))
@@ -210,7 +225,6 @@ for epoch in range(num_epochs):
 # The slices go through the hottest voxel of the reference image.
 
 g = data.image_geometry
-ext = [n * v for n, v in zip(g.shape, g.voxel_size)]
 x_init = xp.where(fov, gaussian_smooth(data.osem, init_filter_fwhm_mm, data.voxel_size), 0.0)
 images = {
     "start: smoothed OSEM": data.to_stir_units(x_init),
@@ -218,26 +232,27 @@ images = {
 }
 if data.reference is not None:
     images["reference (PETRIC)"] = data.to_stir_units(data.reference)
-    hot = images["reference (PETRIC)"]
-else:
-    hot = images[f"SVRG, {num_epochs} epochs"]
-ix, iy, iz = np.unravel_index(np.argmax(hot), hot.shape)
-vmax = 1.2 * float(np.percentile(hot, 99.9))
-
-ncol = len(images) + (data.reference is not None)
-fig, ax = plt.subplots(2, ncol, figsize=(3.6 * ncol, 7), layout="constrained")
-panels = [(t, im, {"cmap": "Greys", "vmin": 0, "vmax": vmax}) for t, im in images.items()]
-if data.reference is not None:
-    diff = images[f"SVRG, {num_epochs} epochs"] - images["reference (PETRIC)"]
-    panels.append(("SVRG - reference", diff, {"cmap": "seismic", "vmin": -0.2 * vmax, "vmax": 0.2 * vmax}))
-for i, (title, im, kw) in enumerate(panels):
-    ax[0, i].imshow(im[:, ::-1, iz].T, origin="lower", extent=(0, ext[0], 0, ext[1]), **kw)
-    ax[1, i].imshow(im[:, iy, :].T, origin="lower", extent=(0, ext[0], 0, ext[2]), **kw)
-    ax[0, i].set_title(title, fontsize="medium")
-for a in ax.ravel():
-    a.set_xticks([])
-    a.set_yticks([])
+fig, (ix, iy, iz) = show_images(images, g)
 fig.show()
+
+# %%
+# The difference to the reference (same slices; the colour scale is 10% of
+# the maximum of the reference).
+
+if data.reference is not None:
+    ref = images["reference (PETRIC)"]
+    diff = images[f"SVRG, {num_epochs} epochs"] - ref
+    vd = 0.1 * float(ref.max())
+    ext = [n * v for n, v in zip(g.shape, g.voxel_size)]
+    fig, ax = plt.subplots(1, 2, figsize=(8, 4), layout="constrained", width_ratios=[1, 1])
+    kw = {"cmap": "seismic", "vmin": -vd, "vmax": vd, "origin": "lower"}
+    ax[0].imshow(diff[:, ::-1, iz].T, extent=(0, ext[0], 0, ext[1]), **kw)
+    pi = ax[1].imshow(diff[:, iy, :].T, extent=(0, ext[0], 0, ext[2]), **kw)
+    fig.colorbar(pi, ax=ax, shrink=0.7, label="SVRG - reference (STIR units)")
+    for a in ax:
+        a.set_xticks([])
+        a.set_yticks([])
+    fig.show()
 
 # %%
 # A profile along x through the hottest voxel.

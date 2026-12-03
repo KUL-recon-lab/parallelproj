@@ -32,9 +32,9 @@ OSEM).
     This example needs a PETRIC data set and is **not run** when the
     documentation is built; see
     :ref:`sphx_glr_auto_examples_07_petric_00_petric_data.py` for the
-    download, the environment variables ``PETRIC_DATA`` and
-    ``PETRIC_DATASET`` and the helpers in `utils.py
-    <https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/examples/07_petric/utils.py>`_.  An epoch takes seconds on a GPU and minutes on a
+    download and the helpers in `utils.py
+    <https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/examples/07_petric/utils.py>`_; set
+    ``dataset_dir`` below to the directory of your data set.  An epoch takes seconds on a GPU and minutes on a
     CPU (depending on the data set).
 """
 
@@ -43,23 +43,26 @@ OSEM).
 # --------
 
 import time
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 from utils import (
     gaussian_smooth,
     load_petric_data,
-    petric_dataset_dir,
     petric_metrics,
     petric_num_subsets,
+    show_images,
     subset_models,
 )
 
-from parallelproj import to_numpy_array
 from parallelproj._examples_utils import suggest_array_backend_and_device
 from parallelproj.functions import NegPoissonLogL
 
 xp, dev = suggest_array_backend_and_device()
+
+# the directory of the data set -- adapt it to your download
+dataset_dir = Path("data") / "Siemens_mMR_NEMA_IQ"
 
 # %%
 # 1. Settings
@@ -84,7 +87,7 @@ post_filter_fwhm_mm = 5.0
 # projects only the views of the subset; :math:`s_k = m_k \odot a_k` is the
 # contamination of the subset.
 
-data = load_petric_data(petric_dataset_dir(), xp, dev)
+data = load_petric_data(dataset_dir, xp, dev)
 num_subsets = petric_num_subsets(data)
 A_k, y_k, s_k = subset_models(data, num_subsets)
 print(f"{data.name}: {data.projector.lor_descriptor.num_views} views -> {num_subsets} subsets")
@@ -130,8 +133,9 @@ x_osem = gaussian_smooth(x, post_filter_fwhm_mm, data.voxel_size)
 # Our OSEM image (unsmoothed and post-smoothed), the OSEM image of the data
 # set (STIR) and the reference image of the challenge, in STIR units
 # (``PETRICData.to_stir_units``: parallelproj image times the x voxel
-# size), with the same colour scale.  The slice through the hottest voxel of
-# the reference image (or of our image without a reference).
+# size), with the same colour scale from 0 to the maximum of the last image
+# (top: linear, bottom: square root to compress the dynamic range), through
+# its hottest voxel.
 
 images = {
     f"OSEM, {num_epochs} epochs x {num_subsets} subsets": data.to_stir_units(x),
@@ -141,20 +145,8 @@ images = {
 if data.reference is not None:
     images["reference image (PETRIC)"] = data.to_stir_units(data.reference)
 
-hot = to_numpy_array(data.reference if data.reference is not None else x_osem)
-ix, iy, iz = np.unravel_index(np.argmax(hot), hot.shape)
-vmax = 1.2 * float(np.percentile(list(images.values())[-1], 99.9))
-
-fig, ax = plt.subplots(2, len(images), figsize=(3.6 * len(images), 7), layout="constrained")
 g = data.image_geometry
-ext = [n * v for n, v in zip(g.shape, g.voxel_size)]
-for i, (title, im) in enumerate(images.items()):
-    ax[0, i].imshow(im[:, ::-1, iz].T, cmap="Greys", vmin=0, vmax=vmax, origin="lower", extent=(0, ext[0], 0, ext[1]))
-    ax[1, i].imshow(im[:, iy, :].T, cmap="Greys", vmin=0, vmax=vmax, origin="lower", extent=(0, ext[0], 0, ext[2]))
-    ax[0, i].set_title(title, fontsize="medium")
-for a in ax.ravel():
-    a.set_xticks([])
-    a.set_yticks([])
+fig, (ix, iy, iz) = show_images(images, g)
 fig.show()
 
 # %%
