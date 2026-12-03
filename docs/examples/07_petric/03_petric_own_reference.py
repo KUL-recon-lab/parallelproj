@@ -99,16 +99,17 @@ output_dir = dataset_dir / "parallelproj_reference"
 # -----------
 #
 # - ``kappa_mode``: the spatially variant weights :math:`\kappa` (section 3):
-#   ``"none"`` (spatially constant), ``"fisher"`` (PETRIC's choice) or
-#   ``"uniform"`` (uniform resolution).
+#   ``"none"`` (spatially constant; not recommended, see section 3),
+#   ``"fisher"`` (PETRIC's choice) or ``"uniform"`` (uniform resolution).
 # - ``beta``: ``None`` chooses :math:`\beta` such that the local impulse
 #   response has the FWHM ``target_fwhm_mm`` (section 4); or a number
 #   (unit-free, see section 3).
 # - the RDP parameters :math:`\gamma` and :math:`\varepsilon` (relative to the
 #   maximum of the smoothed OSEM image), the FWHM of the filter of the OSEM
 #   image that :math:`\kappa` is computed from,
-# - the number of L-BFGS-B evaluations (each one full forward and back
-#   projection) and how often the preconditioner is updated.
+# - the maximum number of L-BFGS-B evaluations (each one full forward and
+#   back projection; the run stops earlier when it no longer makes progress)
+#   and how often the preconditioner is updated.
 
 kappa_mode = "uniform"
 beta = None
@@ -116,7 +117,7 @@ target_fwhm_mm = 6.0
 gamma = 2.0
 eps_rel = 1e-3
 kappa_filter_fwhm_mm = 8.0
-num_evaluations = 60
+num_evaluations = 300
 restart_every = 20
 
 # %%
@@ -164,7 +165,7 @@ f_k = [NegPoissonLogL(y, eps=eps_d) for y in y_k]
 # ===========  =========================================================  =====================================
 # mode         :math:`\kappa^2`                                           effect
 # ===========  =========================================================  =====================================
-# ``none``     :math:`\overline{x_s F}` (one number)                      resolution depends on sensitivity
+# ``none``     :math:`\overline{x_s F}` (one number)                      hot voxels outside the object
 # ``fisher``   :math:`\bar x_s\, F` (PETRIC 2's :math:`\kappa`, scaled)   hot regions sharper, cold smoother
 # ``uniform``  :math:`\max(x_s, \bar x_s)\, F`                            uniform resolution in hot regions
 # ===========  =========================================================  =====================================
@@ -181,6 +182,25 @@ f_k = [NegPoissonLogL(y, eps=eps_d) for y in y_k]
 # (in the corners of the first and last planes), and with it the prior --
 # the PETRIC 1 reference of the GE DMI4 has about 200 isolated hot voxels
 # there.
+#
+# **In practice** (PETRIC 1 data, :math:`\beta` for an LIR FWHM of 6 mm,
+# converged): isolated hot voxels outside the object (> 20 % of the median
+# of the object, no neighbour above half their value):
+#
+# ===========  ===================  ===================
+# mode         Siemens mMR NEMA IQ  GE DMI4 NEMA IQ
+# ===========  ===================  ===================
+# ``none``     1875                 3714
+# ``fisher``   0                    0
+# ``uniform``  0                    0
+# ===========  ===================  ===================
+#
+# (PETRIC 1 reference of the DMI4: 181.)  Outside the object the data carry
+# little information, the constant :math:`\kappa` of ``none`` is far too
+# small there, and the RDP of an isolated voxel grows only linearly with its
+# height.  ``fisher`` and ``uniform`` differ only in regions hotter than the
+# mean: ``uniform`` blurs the hot spheres as much as the background,
+# ``fisher`` less.
 #
 # **Units.**  :math:`F` scales like counts / activity², :math:`x F` like
 # counts / activity, as the curvature of the data term relative to the RDP's
@@ -271,7 +291,13 @@ prior = rdp(beta)
 # with :math:`d` recomputed at the best image so far (the line search can
 # take a few evaluations more than requested).  Objective values are
 # summed in float64 (the line search compares small differences of large
-# numbers).
+# numbers).  The projections are computed in float32: once the remaining
+# decrease of the objective is below its rounding error, the line search
+# fails and nothing improves any more.  We stop when a whole restart does not
+# decrease the objective.  On the PETRIC 1 mMR and GE DMI4 data this
+# happened after 80 - 100 evaluations, with a relative change of the image
+# per iteration of about :math:`10^{-5}` before (4 and 12 minutes on a
+# GPU).
 
 
 def objective_and_gradient(x):
@@ -318,8 +344,12 @@ def lbfgsb_run(x_start, num_eval: int) -> None:
 x0 = xp.clip(xp.where(fov, gaussian_smooth(data.osem, 6.0, data.voxel_size), 0.0), 0, None)
 t0 = time.time()
 while len(history) < num_evaluations:
+    previous_best = best[0]
     lbfgsb_run(x0 if best[1] is None else best[1], min(restart_every, num_evaluations - len(history)))
     print(f"{len(history)}/{num_evaluations} evaluations ({time.time() - t0:.0f} s): objective {best[0]:.8e}")
+    if best[0] >= previous_best:
+        print("no decrease of the objective in the last restart: converged (float32 precision)")
+        break
 x = best[1]
 
 # %%
