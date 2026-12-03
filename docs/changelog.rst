@@ -91,6 +91,16 @@ New features
   crystals.  Identical to STIR 6.3's LORs (to 0.003 mm) and forward
   projections.
 
+- **Examples with real data: PETRIC.** (part of `#208
+  <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_) A new
+  gallery section reconstructs the data sets of the PETRIC challenges (1 and
+  2, non-TOF and TOF) without STIR: reading the data and checking the
+  forward model, early-stopped post-smoothed OSEM, and PETRIC's MAP problem
+  (Poisson + relative difference prior with STIR's parameters converted to
+  parallelproj units) with a few epochs of preconditioned SVRG.  The
+  examples need a downloaded data set (``scripts/download_petric_data.py``)
+  and are not run when the documentation is built.
+
 - **STIR Interfile images: new module ``parallelproj.io.interfile``.** (part of
   `#208 <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_)
   :func:`.read_image` reads 3D single-frame STIR Interfile images (``.hv``
