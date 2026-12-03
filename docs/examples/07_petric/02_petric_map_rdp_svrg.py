@@ -51,20 +51,12 @@ and its preconditioner).
 # 0. Setup
 # --------
 
+import os
 import time
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
-from utils import (
-    gaussian_smooth,
-    load_petric_data,
-    petric_metrics,
-    petric_num_subsets,
-    show_images,
-    subset_models,
-)
-
 from parallelproj._examples_utils import (
     EXAMPLE_COLORS,
     suggest_array_backend_and_device,
@@ -76,10 +68,21 @@ from parallelproj.functions import (
 )
 from parallelproj.operators import NeighbourDifference
 
+from utils import (
+    gaussian_smooth,
+    load_petric_data,
+    petric_metrics,
+    petric_num_subsets,
+    show_images,
+    subset_models,
+)
+
 xp, dev = suggest_array_backend_and_device()
 
-# the directory of the data set -- adapt it to your download
-dataset_dir = Path("data") / "Siemens_mMR_NEMA_IQ"
+# the directory of the data set: the environment variable
+# PARALLELPROJ_PETRIC_DATASETDIR if it is set, otherwise the default below
+# (adapt it to your download)
+dataset_dir = Path(os.environ.get("PARALLELPROJ_PETRIC_DATASETDIR", "data/Siemens_mMR_NEMA_IQ"))
 
 # %%
 # 1. Settings

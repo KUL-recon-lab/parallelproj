@@ -6,30 +6,37 @@ PETRIC data: our own MAP reference with portable settings
 
 The reference images of the PETRIC challenges are the solutions of a MAP
 problem whose settings were chosen per data set: the penalisation factor
-(STIR units, very different between data sets) and :math:`\\kappa` (in
-PETRIC 1 computed from the unsmoothed OSEM image).  This example computes
-**our own reference** with settings that can be transferred between data
-sets:
+(STIR units, very different between data sets) and :math:`\\kappa`.  This
+example computes **our own reference** with settings that can be transferred
+between data sets:
 
-- :math:`\\kappa` from a heavily smoothed OSEM image (as in PETRIC 2), but
-  normalised such that :math:`\\beta` is **independent of the units of the
-  image and of the number of counts**,
-- one :math:`\\beta` for all data sets,
+- three choices of the spatially variant weights :math:`\\kappa` of the RDP
+  (none, PETRIC's, and one for uniform resolution), all normalised such that
+  :math:`\\beta` is **independent of the units of the image and of the number
+  of counts**,
+- :math:`\\beta` **chosen automatically** for a target resolution: the FWHM
+  of the local impulse response of the MAP solution
+  :footcite:p:`Fessler1996`,
+- a solver that converges far: L-BFGS-B :footcite:p:`Byrd1995`,
+  preconditioned with the diagonal EM preconditioner.
 
-and runs (preconditioned) SVRG long enough to converge.  The result is
-written next to the data, with the settings needed to reproduce it.
+The result is written next to the data; the file names contain the settings.
 
 **You will learn**
 
-- how :math:`\\kappa` and :math:`\\beta` of the RDP interact with the units of
-  the image and the count level,
-- how to monitor the convergence of a long reconstruction,
+- what :math:`\\kappa` does, and how :math:`\\kappa` and :math:`\\beta` interact
+  with the units of the image and the count level,
+- how to predict the resolution of a MAP reconstruction before computing it,
+  and how to choose :math:`\\beta` with it,
+- how to run SciPy's L-BFGS-B with a diagonal preconditioner and a
+  non-negativity constraint,
 - how to write a reconstruction as STIR Interfile image
   (:func:`~parallelproj.io.interfile.write_image`).
 
 **Prerequisites:**
 :ref:`sphx_glr_auto_examples_07_petric_02_petric_map_rdp_svrg.py` (the
-PETRIC objective and SVRG).
+PETRIC objective) and :ref:`sphx_glr_auto_examples_03_algorithms_02_run_map_em_pgd.py`
+(preconditioned L-BFGS-B).
 
 .. note::
 
@@ -38,8 +45,10 @@ PETRIC objective and SVRG).
     :ref:`sphx_glr_auto_examples_07_petric_00_petric_data.py` for the
     download and the helpers in `utils.py
     <https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/examples/07_petric/utils.py>`_; set
-    ``dataset_dir`` below to the directory of your data set.  Converging
-    takes many epochs: minutes on a GPU, hours on a CPU.
+    ``dataset_dir`` below to the directory of your data set (or the
+    environment variable ``PARALLELPROJ_PETRIC_DATASETDIR``).  Every
+    L-BFGS-B evaluation is one full forward and back projection: minutes in
+    total on a GPU, hours on a CPU.
 """
 
 # %%
@@ -47,19 +56,13 @@ PETRIC objective and SVRG).
 # --------
 
 import json
+import os
 import time
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
-from utils import (
-    gaussian_smooth,
-    load_petric_data,
-    petric_num_subsets,
-    show_images,
-    subset_models,
-)
-
+from parallelproj import to_numpy_array
 from parallelproj._examples_utils import suggest_array_backend_and_device
 from parallelproj.functions import (
     NegPoissonLogL,
@@ -68,11 +71,26 @@ from parallelproj.functions import (
 )
 from parallelproj.io import interfile
 from parallelproj.operators import NeighbourDifference
+from scipy.optimize import Bounds, minimize
+
+from utils import (
+    beta_for_lir_fwhm,
+    gaussian_smooth,
+    lir_fwhm,
+    lir_spectra,
+    load_petric_data,
+    petric_num_subsets,
+    representative_voxel,
+    show_images,
+    subset_models,
+)
 
 xp, dev = suggest_array_backend_and_device()
 
-# the directory of the data set -- adapt it to your download
-dataset_dir = Path("data") / "Siemens_mMR_NEMA_IQ"
+# the directory of the data set: the environment variable
+# PARALLELPROJ_PETRIC_DATASETDIR if it is set, otherwise the default below
+# (adapt it to your download)
+dataset_dir = Path(os.environ.get("PARALLELPROJ_PETRIC_DATASETDIR", "data/Siemens_mMR_NEMA_IQ"))
 # where to write the reference image and its settings
 output_dir = dataset_dir / "parallelproj_reference"
 
@@ -80,31 +98,33 @@ output_dir = dataset_dir / "parallelproj_reference"
 # 1. Settings
 # -----------
 #
-# :math:`\beta` (unit-free, see section 3: 0.03 corresponds to the
-# settings of PETRIC 2; larger values give smoother images), the RDP parameters :math:`\gamma`
-# and :math:`\varepsilon` (relative to the maximum of the smoothed OSEM
-# image), the FWHM of the filter for :math:`\kappa`, and the number of SVRG
-# epochs.  As in
-# :ref:`sphx_glr_auto_examples_07_petric_02_petric_map_rdp_svrg.py`, the
-# safe step size 1 (a faster, decreasing schedule is commented out; in our
-# tests it did not converge reliably over many epochs); the objective and the
-# change of the image per epoch show the convergence.
+# - ``kappa_mode``: the spatially variant weights :math:`\kappa` (section 3):
+#   ``"none"`` (spatially constant), ``"fisher"`` (PETRIC's choice) or
+#   ``"uniform"`` (uniform resolution).
+# - ``beta``: ``None`` chooses :math:`\beta` such that the local impulse
+#   response has the FWHM ``target_fwhm_mm`` (section 4); or a number
+#   (unit-free, see section 3).
+# - the RDP parameters :math:`\gamma` and :math:`\varepsilon` (relative to the
+#   maximum of the smoothed OSEM image), the FWHM of the filter of the OSEM
+#   image that :math:`\kappa` is computed from,
+# - the number of L-BFGS-B evaluations (each one full forward and back
+#   projection) and how often the preconditioner is updated.
 
-beta = 0.03
+kappa_mode = "uniform"
+beta = None
+target_fwhm_mm = 6.0
 gamma = 2.0
 eps_rel = 1e-3
 kappa_filter_fwhm_mm = 8.0
-num_epochs = 40
-
-
-def step_size(t: int) -> float:
-    """step size of update t"""
-    return 1.0  # faster at first, but not guaranteed: 3.5 / (1 + 0.01 * t)
-
+num_evaluations = 60
+restart_every = 20
 
 # %%
 # 2. Data and subsets
 # -------------------
+#
+# The subsets only split the projections into manageable pieces; L-BFGS-B
+# uses the full objective.
 
 data = load_petric_data(dataset_dir, xp, dev)
 num_subsets = petric_num_subsets(data)
@@ -113,176 +133,256 @@ fov = data.fov_mask()
 S = sum(Ak.adjoint(xp.ones(Ak.out_shape, dtype=xp.float32, device=dev)) for Ak in A_k)  # A^T 1
 eps_d = 1e-6 * float(xp.mean(data.prompts))
 f_k = [NegPoissonLogL(y, eps=eps_d) for y in y_k]
-print(f"{data.name}: {num_subsets} subsets")
 
 # %%
-# 3. :math:`\kappa`: unit-free :math:`\beta`
-# ------------------------------------------
+# 3. :math:`\kappa`: what it does, and a unit-free :math:`\beta`
+# ---------------------------------------------------------------
 #
 # The RDP :math:`\beta \sum_{(j,k)} w_{jk} \kappa_j \kappa_k \phi(x_j,
-# x_k)` with :math:`\kappa_j^2 \approx` the diagonal of the Fisher
-# information (Hessian of the data term) :footcite:p:`Tsai2020`.  PETRIC 2
-# uses
+# x_k)` with :math:`\phi(x_j, x_k) = (x_j - x_k)^2 / (x_j + x_k + \gamma |x_j
+# - x_k| + \varepsilon)`.  **What** :math:`\kappa` **is for.**  With a
+# spatially constant :math:`\beta`, the resolution of a MAP reconstruction is
+# not uniform: it depends on the balance, voxel by voxel, between the
+# curvature of the prior and that of the data term (the Fisher information,
+# :math:`\approx F = A^T (A 1 / \bar y)`) :footcite:p:`Fessler1996`.  Where
+# the data carry little information (low sensitivity at the axial ends of the
+# scanner, hot regions: Poisson noise grows with the counts) the prior wins
+# and blurs more.  :math:`\kappa_j` rescales the prior locally to restore
+# the balance :footcite:p:`Tsai2020`.
 #
-# .. math::
+# **The RDP compensates for the activity by itself.**  Its curvature in a flat
+# region is :math:`\propto 1/x` (the denominator), like the Fisher
+# information of the Poisson data, :math:`F \approx \text{sensitivity} / x`.
+# The prior-to-data ratio is :math:`\propto \kappa^2 / (x F)`: for
+# uniform resolution :math:`\kappa^2 \propto x F`, i.e. roughly the
+# sensitivity, not :math:`F`.  PETRIC's :math:`\kappa^2 = F` (at the smoothed
+# OSEM image :math:`x_s`, 8 mm FWHM) **double-counts the activity**: it
+# makes hot regions sharper than the background and cold regions (and the
+# empty part of the FOV) much smoother.  We compare three choices, all scaled
+# to agree in the object:
 #
-#     \kappa^2 = A^T \frac{A 1}{\bar y(x_s)}, \qquad \bar y(x_s) = A x_s + s,
+# ===========  =========================================================  =====================================
+# mode         :math:`\kappa^2`                                           effect
+# ===========  =========================================================  =====================================
+# ``none``     :math:`\overline{x_s F}` (one number)                      resolution depends on sensitivity
+# ``fisher``   :math:`\bar x_s\, F` (PETRIC 2's :math:`\kappa`, scaled)   hot regions sharper, cold smoother
+# ``uniform``  :math:`\max(x_s, 0.1\, \bar x_s)\, F`                      nearly uniform resolution
+# ===========  =========================================================  =====================================
 #
-# with the OSEM image smoothed with an 8 mm FWHM Gaussian, :math:`x_s`.  The
-# data term is measured in counts; this :math:`\kappa^2` scales like
-# counts / activity², the RDP like activity.  The prior term then scales
-# with the inverse of the activity units (STIR's units differ between
-# scanners and calibrations) and :math:`\beta` has to be re-tuned for
-# every data set.  We keep this spatial :math:`\kappa` but multiply it by
-# one number, the mean :math:`\bar x_s` of :math:`x_s` in the object
-# (:math:`x_s > 10\%` of its maximum):
+# (:math:`\bar x_s`, :math:`\overline{x_s F}`: means over the object,
+# :math:`x_s > 10\%` of its maximum.)  The floor of ``uniform`` keeps the
+# prior from vanishing outside the object, where the data cannot hold a
+# voxel (without it, single voxels ran away in our tests).
 #
-# .. math::
-#
-#     \kappa^2 = \bar x_s\, A^T \frac{A 1}{\bar y(x_s)} .
-#
-# Now the prior term is measured in counts, like the data term: the same
-# :math:`\beta` gives the same balance between data and prior for any
-# activity units and any number of counts (both terms scale with the
-# counts).  (A voxel-wise factor :math:`x_s` instead of :math:`\bar x_s`
-# would also do this, but makes the prior vanish where :math:`x_s \approx
-# 0`; single voxels outside the object then ran away in our tests.)
-#
-# **Choice of** :math:`\beta`.  Converted to this :math:`\kappa`, the
-# PETRIC settings correspond to (median over the object of the ratio of the
-# PETRIC :math:`\kappa^2` to ours; this ratio varies by only a few % within
-# the object, except for the DMI3):
-#
-# ============================  ====================  ==============
-# data set                      penalisation factor   unit-free beta
-# ============================  ====================  ==============
-# Siemens mMR NEMA IQ (2025)    5.7e-5                0.022
-# NeuroLF Hoffman (2025)        2.9e-4                0.032
-# GE DMI3 torso (2024)          0.27                  0.020
-# Siemens mMR NEMA IQ (2024)    1.4e-3                0.059
-# Mediso NEMA IQ (2024)         1.4e-3                0.0050
-# NeuroLF Hoffman (2024)        1.4e-3                0.0018
-# ============================  ====================  ==============
-#
-# The penalisation factors span almost four orders of magnitude, but the
-# settings tuned for PETRIC 2 (and the hand-tuned DMI3) agree within a
-# factor 1.5 in unit-free :math:`\beta`; the default factor 1/700 of
-# PETRIC 1 is too strong for the mMR and much too weak for the NeuroLF and
-# Mediso data.  :math:`\beta = 0.03` (section 1) reproduces the PETRIC 2
-# settings.
+# **Units.**  :math:`F` scales like counts / activity², :math:`x F` like
+# counts / activity, as the curvature of the data term relative to the RDP's
+# :math:`1/x`.  With the factor :math:`x_s` (or :math:`\bar x_s`) the prior
+# term is measured in counts, like the data term: the same :math:`\beta`
+# gives the same balance for any activity units and any number of counts.
+# Converted to this scale, the PETRIC 2 settings correspond to
+# :math:`\beta \approx 0.02 - 0.03` (mode ``fisher``), and the PETRIC 1
+# defaults range from 0.002 to 0.06.
 
 x_s = xp.clip(gaussian_smooth(data.osem, kappa_filter_fwhm_mm, data.voxel_size), 0, None)
 fisher = sum(
     Ak.adjoint(Ak(xp.ones_like(x_s)) / xp.where((yb := Ak(x_s) + sk) > 0, yb, 1.0))
     for Ak, sk in zip(A_k, s_k)
 )
-x_bar = float(xp.mean(x_s[x_s > 0.1 * xp.max(x_s)]))
-kappa = xp.sqrt(x_bar * fisher)
+obj = x_s > 0.1 * xp.max(x_s)
+x_bar = float(xp.mean(x_s[obj]))
+if kappa_mode == "none":
+    kappa2 = xp.full(x_s.shape, float(xp.mean((x_s * fisher)[obj])), device=dev)
+elif kappa_mode == "fisher":
+    kappa2 = x_bar * fisher
+elif kappa_mode == "uniform":
+    kappa2 = xp.clip(x_s, 0.1 * x_bar, None) * fisher
+else:
+    raise ValueError(f"unknown kappa_mode {kappa_mode!r}")
+kappa = xp.sqrt(kappa2)
 eps = eps_rel * float(xp.max(x_s))
 
 neighbours = NeighbourDifference(
     data.image_geometry.shape, "full", voxel_size=data.voxel_size, distance_weighting="inverse"
 )
-prior = RelativeDifferencePrior(
-    data.image_geometry.shape, eps=eps, gamma=gamma, beta=beta, diff_op=neighbours, kappa=kappa
-)
+
+
+def rdp(beta: float) -> RelativeDifferencePrior:
+    return RelativeDifferencePrior(
+        data.image_geometry.shape, eps=eps, gamma=gamma, beta=beta, diff_op=neighbours, kappa=kappa
+    )
+
 
 # %%
-# 4. SVRG
-# -------
+# 4. :math:`\beta` for a target resolution
+# ----------------------------------------
 #
-# As in :ref:`sphx_glr_auto_examples_07_petric_02_petric_map_rdp_svrg.py`,
-# with the objective :math:`\Phi` at every anchor and the relative change of
-# the image per epoch, :math:`\|x_{e} - x_{e-1}\| / \|x_e\|` (in the FOV).
+# The local impulse response (LIR) of the MAP solution at voxel :math:`j`
+# is, for a quadratic approximation of the objective,
+# :math:`(F + \beta R)^{-1} F e_j` :footcite:p:`Fessler1996`, with the
+# Hessians :math:`F` of the data term (Fisher information at :math:`x_s`) and
+# :math:`R` of the prior (at a flat image).  Applied to an impulse, both are
+# nearly shift-invariant around :math:`j`: one forward and back projection
+# and one prior gradient give their kernels, and in Fourier space the LIR is
+# :math:`\hat F / (\hat F + \beta \hat R)` for **every** :math:`\beta`.  Its
+# FWHM is the blur that the prior adds to the resolution of the model; it
+# increases with :math:`\beta`, so the :math:`\beta` of a target FWHM
+# follows from a bisection.  We use a voxel of typical activity near the
+# centre of the object (:func:`representative_voxel` in ``utils.py``) and the
+# mean FWHM along x, y and z.  (For PETRIC 2's mMR and NeuroLF settings this
+# FWHM is about 6 mm.)
 
+voxel = representative_voxel(x_s)
+F_hat, R_hat = lir_spectra(A_k, s_k, x_s, rdp(1.0), voxel)
+if beta is None:
+    beta = beta_for_lir_fwhm(F_hat, R_hat, data.voxel_size, target_fwhm_mm)
+fwhm = lir_fwhm(F_hat, R_hat, beta, data.voxel_size)
+print(f"{data.name}: kappa {kappa_mode}, beta {beta:.4g}, LIR FWHM at {voxel}: {np.round(fwhm, 2)} mm")
 
-def subset_data_gradient(k: int, x):
-    ybar = A_k[k](x) + s_k[k]
-    return A_k[k].adjoint(f_k[k].gradient(ybar)), f_k[k](ybar)
+betas = np.logspace(np.log10(beta) - 1.5, np.log10(beta) + 1.5, 13)
+fig, ax = plt.subplots(figsize=(5, 3.5), layout="constrained")
+ax.semilogx(betas, [lir_fwhm(F_hat, R_hat, b, data.voxel_size).mean() for b in betas], "o-")
+ax.axvline(beta, color="k", ls=":")
+ax.set_xlabel(r"$\beta$")
+ax.set_ylabel("mean FWHM of the LIR (mm)")
+ax.grid(True, which="both", alpha=0.3)
+fig.show()
 
-
-x = xp.where(fov, gaussian_smooth(data.osem, 6.0, data.voxel_size), 0.0)
-x = xp.clip(x, 0, None)
-rng = np.random.default_rng(1)
-objective, change = [], []
-update = 0
-t0 = time.time()
-for epoch in range(num_epochs):
-    x_prev = x
-    if epoch % 2 == 0:
-        grad_anchor, data_terms = zip(*(subset_data_gradient(k, x) for k in range(num_subsets)))
-        objective.append((epoch, sum(data_terms) + float(prior(x))))
-        grad_data_anchor = sum(grad_anchor)
-        p = diagonal_em_preconditioner(x, S, prior, mask=fov)
-        x = xp.clip(x - step_size(update) * p * (grad_data_anchor + prior.gradient(x)), 0, None)
-        update += 1
-    for k in rng.permutation(num_subsets):
-        grad, _ = subset_data_gradient(k, x)
-        g = grad_data_anchor + num_subsets * (grad - grad_anchor[k]) + prior.gradient(x)
-        x = xp.clip(x - step_size(update) * p * g, 0, None)
-        update += 1
-    change.append(float(xp.linalg.vector_norm(x - x_prev)) / float(xp.linalg.vector_norm(x)))
-    print(f"epoch {epoch + 1}/{num_epochs} ({time.time() - t0:.0f} s): relative change {change[-1]:.2e}")
+prior = rdp(beta)
 
 # %%
-# Convergence: the objective at the anchors relative to its smallest value,
-# and the relative change of the image per epoch.
+# 5. Preconditioned L-BFGS-B
+# --------------------------
+#
+# As in :ref:`sphx_glr_auto_examples_03_algorithms_02_run_map_em_pgd.py`:
+# L-BFGS-B on the scaled variables :math:`x = d \odot u` (in the FOV) with
+# :math:`d = \sqrt{p}` and the diagonal EM preconditioner :math:`p` (data term
+# and prior curvature), bounds :math:`u \geq 0`.  The scaling is fixed during
+# a run of L-BFGS-B; it is restarted every ``restart_every`` evaluations
+# with :math:`d` recomputed at the best image so far (the line search can
+# take a few evaluations more than requested).  Objective values are
+# summed in float64 (the line search compares small differences of large
+# numbers).
 
-obj = np.array([o for _, o in objective])
+
+def objective_and_gradient(x):
+    value = float(prior(x))
+    grad = prior.gradient(x)
+    for Ak, sk, fk in zip(A_k, s_k, f_k):
+        ybar = Ak(x) + sk
+        value += float(fk(xp.astype(ybar, xp.float64)))
+        grad = grad + Ak.adjoint(fk.gradient(ybar))
+    return value, grad
+
+
+fov_np = np.asarray(to_numpy_array(fov), dtype=bool)
+best = [np.inf, None]  # best objective and image so far
+history, change = [], []  # objective per evaluation, relative change per iteration
+
+
+def lbfgsb_run(x_start, num_eval: int) -> None:
+    """num_eval evaluations of L-BFGS-B, scaled with the preconditioner at x_start"""
+    d = np.asarray(to_numpy_array(diagonal_em_preconditioner(x_start, S, prior, mask=fov)), np.float64)
+    d = np.sqrt(d[fov_np])
+
+    def fun(u):
+        z = np.zeros(fov_np.shape, dtype=np.float32)
+        z[fov_np] = d * u
+        x = xp.asarray(z, device=dev)
+        f, g = objective_and_gradient(x)
+        if f < best[0]:
+            best[:] = [f, x]
+        history.append(f)
+        return f, d * np.asarray(to_numpy_array(g), np.float64)[fov_np]
+
+    u_prev = [np.asarray(to_numpy_array(x_start), np.float64)[fov_np] / d]
+
+    def callback(u):
+        change.append(np.linalg.norm(d * (u - u_prev[0])) / np.linalg.norm(d * u))
+        u_prev[0] = u.copy()
+
+    options = {"maxiter": num_eval, "maxfun": num_eval, "maxcor": 10, "ftol": 0.0, "gtol": 0.0}
+    minimize(fun, u_prev[0].copy(), jac=True, method="L-BFGS-B", bounds=Bounds(0, np.inf),
+             callback=callback, options=options)
+
+
+x0 = xp.clip(xp.where(fov, gaussian_smooth(data.osem, 6.0, data.voxel_size), 0.0), 0, None)
+t0 = time.time()
+while len(history) < num_evaluations:
+    lbfgsb_run(x0 if best[1] is None else best[1], min(restart_every, num_evaluations - len(history)))
+    print(f"{len(history)}/{num_evaluations} evaluations ({time.time() - t0:.0f} s): objective {best[0]:.8e}")
+x = best[1]
+
+# %%
+# Convergence: the objective relative to its smallest value (per
+# evaluation) and the relative change of the image per L-BFGS-B iteration.
+
+h = np.array(history)
 fig, ax = plt.subplots(1, 2, figsize=(10, 4), layout="constrained")
-ax[0].semilogy([e for e, _ in objective], np.maximum(obj - obj.min(), 1e-3 * (obj[0] - obj.min())), "o-")
-ax[0].set_xlabel("epoch")
-ax[0].set_title(r"$\Phi - \min \Phi$ (at the anchors)")
-ax[1].semilogy(np.arange(1, num_epochs + 1), change, "o-")
-ax[1].set_xlabel("epoch")
-ax[1].set_title("relative change of the image per epoch")
+ax[0].semilogy(np.maximum(np.minimum.accumulate(h) - h.min(), 1e-6 * (h[0] - h.min())), "-")
+ax[0].set_xlabel("evaluation (forward + back projection)")
+ax[0].set_title(r"$\Phi - \min \Phi$ (best so far)")
+ax[1].semilogy(change, ".-")
+ax[1].set_xlabel("L-BFGS-B iteration")
+ax[1].set_title("relative change of the image")
 for a in ax:
     a.grid(True, which="both", alpha=0.3)
 fig.show()
 
 # %%
-# 5. Comparison with the PETRIC reference
+# 6. Comparison with the PETRIC reference
 # ---------------------------------------
 #
-# Our reference, the PETRIC reference (if present) and our :math:`\kappa`,
-# in STIR units.
+# Our reference, the PETRIC reference (if present) and the OSEM image, in STIR
+# units.
 
 images = {"OSEM image (STIR)": data.to_stir_units(data.osem)}
 if data.reference is not None:
     images["PETRIC reference"] = data.to_stir_units(data.reference)
-images[f"our reference, beta {beta:g}"] = data.to_stir_units(x)
+images[f"ours: kappa {kappa_mode}, beta {beta:.3g}"] = data.to_stir_units(x)
 fig, _ = show_images(images, data.image_geometry)
 fig.show()
 
 # %%
-# 6. Save
+# 7. Save
 # -------
 #
 # The reference image and :math:`\kappa` as STIR Interfile images, in STIR
-# units (image times :math:`\Delta x`), and the settings.  For STIR's RDP
-# (neighbour weights :math:`\Delta x / d` instead of :math:`d_0 / d`, see
+# units (image times :math:`\Delta x`), and the settings; the file names
+# contain the settings.  For STIR's RDP (neighbour weights :math:`\Delta x /
+# d` instead of :math:`d_0 / d`, see
 # :ref:`sphx_glr_auto_examples_07_petric_02_petric_map_rdp_svrg.py`), the
-# same objective needs ``kappa_stir.hv`` (:math:`\kappa / \sqrt{\Delta x}`),
-# the penalisation factor :math:`\beta d_0 / \Delta x` and
-# :math:`\varepsilon \Delta x`.
+# same objective needs the :math:`\kappa` file (:math:`\kappa /
+# \sqrt{\Delta x}`), the penalisation factor :math:`\beta d_0 / \Delta x`
+# and :math:`\varepsilon \Delta x`.
 
+stem = (
+    f"kappa-{kappa_mode}_beta-{beta:.4g}_gamma-{gamma:g}_epsrel-{eps_rel:g}"
+    f"_kappafwhm-{kappa_filter_fwhm_mm:g}mm_neval-{len(history)}"
+)
 output_dir.mkdir(parents=True, exist_ok=True)
 dx, d0 = data.stir_scale, min(data.voxel_size)
-interfile.write_image(output_dir / "reference_image.hv", x * dx, data.image_geometry)
-interfile.write_image(output_dir / "kappa_stir.hv", kappa / dx**0.5, data.image_geometry)
+interfile.write_image(output_dir / f"{stem}_image.hv", x * dx, data.image_geometry)
+interfile.write_image(output_dir / f"{stem}_kappa_stir.hv", kappa / dx**0.5, data.image_geometry)
 settings = {
+    "kappa_mode": kappa_mode,
     "beta": beta,
+    "target_fwhm_mm": target_fwhm_mm,
+    "lir_fwhm_mm": fwhm.tolist(),
+    "lir_voxel": list(voxel),
     "gamma": gamma,
     "eps": eps,
-    "kappa": f"sqrt(mean(x_s) * A^T (A 1 / (A x_s + s))), x_s = OSEM smoothed {kappa_filter_fwhm_mm} mm FWHM",
+    "eps_rel": eps_rel,
+    "kappa_filter_fwhm_mm": kappa_filter_fwhm_mm,
     "stir_penalisation_factor": beta * d0 / dx,
     "stir_epsilon": eps * dx,
-    "num_epochs": num_epochs,
+    "num_evaluations": len(history),
+    "restart_every": restart_every,
     "num_subsets": num_subsets,
+    "objective": best[0],
     "final_relative_change": change[-1],
 }
-(output_dir / "settings.json").write_text(json.dumps(settings, indent=2))
-print(f"wrote {output_dir}")
+(output_dir / f"{stem}.json").write_text(json.dumps(settings, indent=2))
+print(f"wrote {output_dir / stem}*")
 
 # %%
 # References

@@ -50,19 +50,22 @@ and
 # 0. Setup
 # --------
 
+import os
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
-from utils import load_petric_data, show_images
-
 from parallelproj import to_numpy_array
 from parallelproj._examples_utils import suggest_array_backend_and_device
 
+from utils import load_petric_data, show_images
+
 xp, dev = suggest_array_backend_and_device()
 
-# the directory of the data set -- adapt it to your download
-dataset_dir = Path("data") / "Siemens_mMR_NEMA_IQ"
+# the directory of the data set: the environment variable
+# PARALLELPROJ_PETRIC_DATASETDIR if it is set, otherwise the default below
+# (adapt it to your download)
+dataset_dir = Path(os.environ.get("PARALLELPROJ_PETRIC_DATASETDIR", "data/Siemens_mMR_NEMA_IQ"))
 
 # %%
 # 1. Read the data
