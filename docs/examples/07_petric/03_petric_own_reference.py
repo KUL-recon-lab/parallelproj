@@ -166,13 +166,21 @@ f_k = [NegPoissonLogL(y, eps=eps_d) for y in y_k]
 # ===========  =========================================================  =====================================
 # ``none``     :math:`\overline{x_s F}` (one number)                      resolution depends on sensitivity
 # ``fisher``   :math:`\bar x_s\, F` (PETRIC 2's :math:`\kappa`, scaled)   hot regions sharper, cold smoother
-# ``uniform``  :math:`\max(x_s, 0.1\, \bar x_s)\, F`                      nearly uniform resolution
+# ``uniform``  :math:`\max(x_s, \bar x_s)\, F`                            uniform resolution in hot regions
 # ===========  =========================================================  =====================================
 #
 # (:math:`\bar x_s`, :math:`\overline{x_s F}`: means over the object,
 # :math:`x_s > 10\%` of its maximum.)  The floor of ``uniform`` keeps the
-# prior from vanishing outside the object, where the data cannot hold a
-# voxel (without it, single voxels ran away in our tests).
+# prior as strong as with ``fisher`` in cold regions and outside the object.
+# There it is needed: far from other activity, the RDP of an isolated spike
+# grows only linearly with its height, and the OSEM images contain such
+# spikes (noise, data outliers).  With a floor of :math:`0.1\, \bar x_s` a
+# single voxel at the axial end of the mMR data grew to 60 % of the
+# maximum of the image.  For the same reason :math:`\kappa^2` gets a floor of
+# 10 % of its median in the object: :math:`F` vanishes with the sensitivity
+# (in the corners of the first and last planes), and with it the prior --
+# the PETRIC 1 reference of the GE DMI4 has about 200 isolated hot voxels
+# there.
 #
 # **Units.**  :math:`F` scales like counts / activity², :math:`x F` like
 # counts / activity, as the curvature of the data term relative to the RDP's
@@ -195,9 +203,11 @@ if kappa_mode == "none":
 elif kappa_mode == "fisher":
     kappa2 = x_bar * fisher
 elif kappa_mode == "uniform":
-    kappa2 = xp.clip(x_s, 0.1 * x_bar, None) * fisher
+    kappa2 = xp.clip(x_s, x_bar, None) * fisher
 else:
     raise ValueError(f"unknown kappa_mode {kappa_mode!r}")
+# floor: no vanishing prior where the sensitivity vanishes (axial end planes)
+kappa2 = xp.clip(kappa2, 0.1 * float(np.median(np.asarray(to_numpy_array(kappa2[obj])))), None)
 kappa = xp.sqrt(kappa2)
 eps = eps_rel * float(xp.max(x_s))
 
