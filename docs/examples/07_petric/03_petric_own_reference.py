@@ -84,9 +84,11 @@ output_dir = dataset_dir / "parallelproj_reference"
 # settings of PETRIC 2; larger values give smoother images), the RDP parameters :math:`\gamma`
 # and :math:`\varepsilon` (relative to the maximum of the smoothed OSEM
 # image), the FWHM of the filter for :math:`\kappa`, and the number of SVRG
-# epochs.  For a reference we take larger, slowly decreasing step sizes
-# (faster in practice) and many epochs; the objective and the change of the
-# image per epoch show the convergence.
+# epochs.  As in
+# :ref:`sphx_glr_auto_examples_07_petric_02_petric_map_rdp_svrg.py`, the
+# safe step size 1 (a faster, decreasing schedule is commented out; in our
+# tests it did not converge reliably over many epochs); the objective and the
+# change of the image per epoch show the convergence.
 
 beta = 0.03
 gamma = 2.0
@@ -97,7 +99,7 @@ num_epochs = 40
 
 def step_size(t: int) -> float:
     """step size of update t"""
-    return 3.5 / (1 + 0.01 * t)
+    return 1.0  # faster at first, but not guaranteed: 3.5 / (1 + 0.01 * t)
 
 
 # %%
@@ -131,32 +133,35 @@ print(f"{data.name}: {num_subsets} subsets")
 # counts / activity², the RDP like activity.  The prior term then scales
 # with the inverse of the activity units (STIR's units differ between
 # scanners and calibrations) and :math:`\beta` has to be re-tuned for
-# every data set.  With
+# every data set.  We keep this spatial :math:`\kappa` but multiply it by
+# one number, the mean :math:`\bar x_s` of :math:`x_s` in the object
+# (:math:`x_s > 10\%` of its maximum):
 #
 # .. math::
 #
-#     \kappa^2 = x_s \odot A^T \frac{A 1}{\bar y(x_s)}
+#     \kappa^2 = \bar x_s\, A^T \frac{A 1}{\bar y(x_s)} .
 #
-# the prior term is measured in counts, like the data term: the same
+# Now the prior term is measured in counts, like the data term: the same
 # :math:`\beta` gives the same balance between data and prior for any
 # activity units and any number of counts (both terms scale with the
-# counts).  In a uniform region :math:`\kappa^2` is then about constant
-# (:math:`A^T (A 1 / \bar y) \propto 1 / x`), and since the curvature of the
-# RDP is :math:`\propto 1 / x` as well, hot and cold regions are smoothed
-# alike.
+# counts).  (A voxel-wise factor :math:`x_s` instead of :math:`\bar x_s`
+# would also do this, but makes the prior vanish where :math:`x_s \approx
+# 0`; single voxels outside the object then ran away in our tests.)
 #
 # **Choice of** :math:`\beta`.  Converted to this :math:`\kappa`, the
-# PETRIC settings correspond to (median over the object):
+# PETRIC settings correspond to (median over the object of the ratio of the
+# PETRIC :math:`\kappa^2` to ours; this ratio varies by only a few % within
+# the object, except for the DMI3):
 #
 # ============================  ====================  ==============
 # data set                      penalisation factor   unit-free beta
 # ============================  ====================  ==============
-# Siemens mMR NEMA IQ (2025)    5.7e-5                0.025
-# NeuroLF Hoffman (2025)        2.9e-4                0.031
+# Siemens mMR NEMA IQ (2025)    5.7e-5                0.022
+# NeuroLF Hoffman (2025)        2.9e-4                0.032
 # GE DMI3 torso (2024)          0.27                  0.020
-# Siemens mMR NEMA IQ (2024)    1.4e-3                0.079
-# Mediso NEMA IQ (2024)         1.4e-3                0.0048
-# NeuroLF Hoffman (2024)        1.4e-3                0.0016
+# Siemens mMR NEMA IQ (2024)    1.4e-3                0.059
+# Mediso NEMA IQ (2024)         1.4e-3                0.0050
+# NeuroLF Hoffman (2024)        1.4e-3                0.0018
 # ============================  ====================  ==============
 #
 # The penalisation factors span almost four orders of magnitude, but the
@@ -171,7 +176,8 @@ fisher = sum(
     Ak.adjoint(Ak(xp.ones_like(x_s)) / xp.where((yb := Ak(x_s) + sk) > 0, yb, 1.0))
     for Ak, sk in zip(A_k, s_k)
 )
-kappa = xp.sqrt(x_s * fisher)
+x_bar = float(xp.mean(x_s[x_s > 0.1 * xp.max(x_s)]))
+kappa = xp.sqrt(x_bar * fisher)
 eps = eps_rel * float(xp.max(x_s))
 
 neighbours = NeighbourDifference(
@@ -268,7 +274,7 @@ settings = {
     "beta": beta,
     "gamma": gamma,
     "eps": eps,
-    "kappa": f"sqrt(x_s * A^T (A 1 / (A x_s + s))), x_s = OSEM smoothed {kappa_filter_fwhm_mm} mm FWHM",
+    "kappa": f"sqrt(mean(x_s) * A^T (A 1 / (A x_s + s))), x_s = OSEM smoothed {kappa_filter_fwhm_mm} mm FWHM",
     "stir_penalisation_factor": beta * d0 / dx,
     "stir_epsilon": eps * dx,
     "num_epochs": num_epochs,
