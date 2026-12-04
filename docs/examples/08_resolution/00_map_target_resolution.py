@@ -15,8 +15,8 @@ than in others.
 This example designs spatially variant prior weights :math:`\\kappa`
 :footcite:p:`Fessler1996` such that MAP reconstruction reaches the same
 **target resolution** everywhere, and checks this by measuring the resolution
-with small probes.  The prior is the relative difference prior (RDP)
-:footcite:p:`Nuyts2002` or, with one setting, a quadratic prior.
+with small probes.  The prior is a quadratic prior or, with one setting,
+the relative difference prior (RDP) :footcite:p:`Nuyts2002`.
 Post-smoothed OSEM is the reference.
 
 **You will learn**
@@ -35,8 +35,7 @@ Post-smoothed OSEM is the reference.
 **Runtime.** The example (nearly) converges seven MAP reconstructions of
 200 ps TOF data (preconditioned L-BFGS-B, at most 75 evaluations each) and
 takes a few minutes on a GPU, but hours on a CPU.  It is not executed in the
-online documentation; the numbers quoted in the text are from a run on a
-GPU.  It needs the helpers in ``utils.py`` (scanner, phantom, OSEM, the MAP
+online documentation: run it yourself.  It needs the helpers in ``utils.py`` (scanner, phantom, OSEM, the MAP
 solver and the figures) from the same directory.
 
 **Prerequisites:**
@@ -84,12 +83,12 @@ T0 = time.time()
 # PET images.  :math:`\beta` and the OSEM post-filter are chosen such that all
 # methods reach it at the centre of the body.
 
-prior_kind = "rdp"  # "rdp" or "quadratic"
+prior_kind = "quadratic"  # "quadratic" or "rdp"
 target_fwhm_mm = 6.0  # target transaxial resolution
-window_fwhm_mm = 60.0  # window of the local Fourier analysis (section 3)
+window_fwhm_mm = 60.0  # window of the local Fourier analysis (section 2)
 kappa_filter_fwhm_mm = 8.0  # smoothing of the pilot image for kappa
-rdp_gamma, rdp_floor = 2.0, 0.1  # RDP edge preservation, floor of its kappa
-osem_epochs = 10  # OSEM with 14 subsets (iterated longer: it is post-smoothed anyway)
+rdp_gamma, rdp_floor = 2.0, 0.1  # RDP only: edge preservation, floor of its kappa
+osem_epochs = 10  # OSEM with 14 subsets (long enough: it is post-smoothed)
 counts_low = 1e6  # count level of the noisy data (section 6)
 num_evals = iterations_for_device(dev, cpu=5, gpu=75, what="L-BFGS-B evaluations")
 
@@ -377,19 +376,20 @@ for method in METHODS:
         )
 
 # %%
-# In our run (GPU): *to be updated*.
+# **What to look for.**
 #
-# - Without :math:`\kappa` the resolution varies strongly across the field of
-#   view: the axial end of the scanner (fewer LORs) is blurrier; for the
-#   quadratic prior also the hot region (larger :math:`\bar y`: the Fisher
-#   information falls like 1 / activity), while the cold region is sharper.
-# - The designed :math:`\kappa` makes it nearly uniform, and the prediction
-#   (open markers) agrees with the measurement within a few tenths of a mm.
-# - Post-smoothed OSEM is nearly as uniform without any design: the EM update
-#   is scaled with :math:`x / A^T 1`, which compensates the sensitivity.  It is
-#   blurrier in the cold region, where the update (proportional to :math:`x`)
-#   is small and OSEM converges slowly.  MAP needs the designed :math:`\kappa`
-#   to match this.
+# - Without :math:`\kappa` the resolution varies across the field of view.
+#   The Fisher information is lower at the axial end of the scanner (fewer
+#   LORs) and in the hot region (it falls like 1 / activity), and higher in
+#   the cold region; for the RDP, whose curvature also falls like
+#   1 / activity, the activity dependence partly cancels.
+# - The designed :math:`\kappa` makes the *mean* transaxial resolution nearly
+#   uniform, and the prediction (open markers) can be compared with the
+#   measurement.
+# - Post-smoothed OSEM needs no design: its resolution is set mainly by the
+#   (shift-invariant, isotropic) post-filter, as long as OSEM has recovered
+#   the frequencies the filter passes.  Where OSEM converges slowly (the cold
+#   region, where the update is proportional to :math:`x`), it is blurrier.
 #
 # **The responses.**  Each column a probe, each pair of rows a method: the
 # transaxial (x-y) and the coronal (x-z) slice through the probe, 62.5 mm
@@ -409,7 +409,7 @@ plt.show()
 # information.  A scalar :math:`\kappa_j` scales the prior at voxel
 # :math:`j` equally in all directions: it can set the *mean* resolution, not
 # the ratio of x and y.  Correcting it needs directional weights
-# :footcite:p:`Stayman2000,Nuyts2003` (a topic for another example).
+# :footcite:p:`Stayman2000,Nuyts2003`.
 #
 # The **axial** resolution is about twice as fine.  In this short scanner
 # (44 mm axial FOV) all LORs are nearly perpendicular to z, and a projection
@@ -418,7 +418,11 @@ plt.show()
 # it.  (And our voxels are 2.0 mm axially, 2.5 mm transaxially.)  We set the
 # target only for the transaxial resolution.  The figure shows the
 # resolution per axis for MAP with the designed :math:`\kappa` (filled
-# circles) and for post-smoothed OSEM (open squares).
+# circles) and for post-smoothed OSEM (open squares).  OSEM is nearly
+# isotropic: its resolution comes mostly from the isotropic post-filter.
+# For MAP, the resolution in each direction is the balance of data and prior
+# *in that direction*; making it isotropic needs direction-dependent prior
+# weights (see the next example).
 
 fig, ax = plt.subplots(figsize=(10, 3.6), layout="constrained")
 for a, lab in enumerate(("x", "y", "z")):
@@ -448,12 +452,13 @@ ax.legend(ncols=3, fontsize="small")
 plt.show()
 
 # %%
-# **Contrast dependence.**  The prediction is for small signals.  The RDP
-# penalises *relative* differences: for a strong probe its curvature is lower
-# and the response sharper :footcite:p:`Ahn2008`; "the" resolution of an
-# edge-preserving prior depends on the object.  With the quadratic prior,
-# MAP is nearly linear around the solution (only the data term is not
-# quadratic).  Early-stopped OSEM is not linear either.
+# **Contrast dependence.**  The prediction is for small signals.  With the
+# quadratic prior, MAP is nearly linear around the solution (only the data
+# term is not quadratic): a 20 times stronger probe gives nearly the same
+# resolution.  The RDP penalises *relative* differences: for a strong probe
+# its curvature is lower and the response sharper :footcite:p:`Ahn2008`;
+# "the" resolution of an edge-preserving prior depends on the object.
+# Early-stopped OSEM is not linear either.
 
 for method in (METHODS[0], METHODS[2]):
     for a in (1.0, 20.0):
@@ -503,21 +508,19 @@ ph.show_images(images, PROBE_VOX["centre"][1])
 plt.show()
 
 # %%
-# In our run (GPU): *to be updated*.
+# **What to look for.**
 #
 # - With the quadratic prior, MAP at the same resolution is not less noisy
 #   than post-smoothed OSEM: MAP with a quadratic prior is not better than
 #   post-smoothed ML (or EM) at matched resolution :footcite:p:`Nuyts2003`.
 #   Its advantages are convergence (the result does not depend on the number
-#   of iterations) and the resolution design.
-# - The RDP produces **isolated hot voxels**, inside and outside the body.  A
-#   single voxel far above its neighbours costs the RDP little (it penalises
-#   relative differences), so once the noise is large, the image breaks up
-#   into spikes.  The prediction assumes small perturbations and cannot see
-#   this.  The low floor of the RDP :math:`\kappa`, which gives the cold
-#   region the target resolution, also means less smoothing in cold regions
-#   and outside the body.  The spikes are not an artefact of stopping early:
-#   they grow as the reconstruction converges.
+#   of iterations) and that the resolution can be designed.
+# - With the RDP (``prior_kind = "rdp"``), look for **isolated hot voxels**,
+#   inside and outside the body.  A single voxel far above its neighbours
+#   costs the RDP little (it penalises relative differences), so at low
+#   counts the image can break up into spikes, which grow as the
+#   reconstruction converges.  The prediction assumes small perturbations and
+#   cannot see this.
 #
 # **Summary**
 #
@@ -526,8 +529,9 @@ plt.show()
 #   makes it nearly uniform, and the local Fourier analysis predicts it well.
 # - Quote resolution as the FWHM of the Gaussian with the same MTF50: the
 #   FWHM of the sharply peaked LIR underestimates the blur.
-# - Resolution is anisotropic, and for edge-preserving priors it depends on
-#   the contrast: a single number is only a summary.
+# - Resolution is anisotropic (a scalar :math:`\kappa` cannot fix that),
+#   and for edge-preserving priors it depends on the contrast: a single
+#   number is only a summary.
 # - Model the resolution in the reconstruction (here: the same model as in
 #   the simulated data).
 

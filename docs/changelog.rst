@@ -400,8 +400,8 @@ Documentation
   part of `#208 <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_).
   A 3D TOF scanner with an elliptical body: predict the resolution of MAP
   reconstruction with :mod:`parallelproj.resolution`, measure it with probes,
-  and design :math:`\kappa` for uniform resolution.  The prior is the RDP by
-  default (switch to a quadratic prior with ``prior_kind``); post-smoothed
+  and design :math:`\kappa` for uniform resolution.  The prior is quadratic by
+  default (switch to the RDP with ``prior_kind``); post-smoothed
   OSEM is the reference.  Also shows anisotropy, contrast dependence and a
   noisy reconstruction with 1e6 counts.  The scanner, phantom, OSEM, the
   L-BFGS-B MAP solver and the figures are in ``08_resolution/utils.py``.  Not
