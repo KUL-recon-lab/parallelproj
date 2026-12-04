@@ -36,8 +36,9 @@ the reference.
   quadratic prior and post-smoothed OSEM are only noisy.
 
 **Runtime.** The example converges MAP reconstructions of 200 ps TOF data
-(SVRG with ordered subsets, tens of epochs each) and takes about 10 minutes on a
-GPU.  It is not executed in the online documentation.
+(SVRG with ordered subsets, 30 epochs each) and takes about 3 minutes on a
+GPU, but hours on a CPU.  It is not executed in the online documentation; the
+numbers quoted in the text are from a run on a GPU.
 
 **Prerequisites:**
 :ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py` (OSEM, the
@@ -658,15 +659,30 @@ for method, r in res.items():
         )
 
 # %%
-# - Without :math:`\kappa` the resolution varies by almost a factor 2: the
-#   axial end of the scanner (fewer LORs) is much blurrier, the cold region
-#   (fewer counts per LOR, less Poisson noise, more information) sharper.
-# - The designed :math:`\kappa` makes it nearly uniform, for the quadratic
-#   prior and for the RDP; the prediction (open markers) agrees with the
-#   measurement, except in the small cold region, which is not "locally
-#   uniform" on the scale of the window.
-# - Post-smoothed OSEM is not uniform either: after 4 epochs it is far from
-#   converged, and it converges at different speeds in different places.
+# In our run (GPU):
+#
+# ==========================  ======  ====  =====  ===  ===  ====  =========
+# transaxial resolution (mm)  centre  left  right  top  hot  cold  axial end
+# ==========================  ======  ====  =====  ===  ===  ====  =========
+# OSEM + filter (5.96 mm)     6.0     6.2   6.3    5.9  6.1  6.5   6.1
+# quadratic, no kappa         6.0     5.2   5.7    5.3  7.9  4.4   8.6
+# quadratic, designed kappa   5.9     6.5   6.6    5.8  6.2  5.7   6.0
+# RDP, designed kappa         5.8     6.7   6.5    5.6  6.2  5.7   5.9
+# ==========================  ======  ====  =====  ===  ===  ====  =========
+#
+# - Without :math:`\kappa` the resolution varies by a factor 2 (4.4 to
+#   8.6 mm): the axial end of the scanner (fewer LORs) and the hot region
+#   (more counts, more Poisson noise, less information per count) are much
+#   blurrier, the cold region is sharper.
+# - The designed :math:`\kappa` makes it nearly uniform (5.7 to 6.7 mm), for
+#   the quadratic prior and for the RDP.  The prediction (open markers)
+#   agrees with the measurement within 0.2 mm, except in the cold region
+#   (0.4 mm), which is small compared with the window of the local Fourier
+#   analysis.
+# - Post-smoothed OSEM is about as uniform (5.9 to 6.5 mm) without any
+#   design: the EM step :math:`x / A^T 1` is normalised by the sensitivity,
+#   so after a few epochs every region has converged about equally far.
+#   MAP needs the designed :math:`\kappa` to match this.
 #
 # **The responses.**  Each column a probe, each row a method (transaxial
 # slice through the probe, normalised to its maximum).
@@ -695,8 +711,15 @@ plt.show()
 # elliptical body (170 mm along y): they are attenuated more and carry less
 # information.  A scalar :math:`\kappa_j` scales the prior at voxel
 # :math:`j` equally in all directions: it can set the *mean* resolution, not
-# the ratio of x and y.  Correcting it needs directional weights
+# the ratio of x and y.  With the designed :math:`\kappa`, x is uniform
+# (5.4 to 5.9 mm), y is not (5.7 mm at the top, 7.5 and 7.8 mm at the left
+# and right ends of the body).  Correcting it needs directional weights
 # :footcite:p:`Stayman2000,Nuyts2003` (a topic for another example).
+#
+# The **axial** resolution is about twice as fine (2.8 to 3.7 mm): this short
+# scanner (44 mm axial FOV) measures axial frequencies with many more LORs
+# than transaxial ones (and our voxels are 2.0 mm axially, 2.5 mm
+# transaxially).  We set the target only for the transaxial resolution.
 
 r = res["quadratic, designed kappa"]
 fig, ax = plt.subplots(figsize=(10, 3.6), layout="constrained")
@@ -720,7 +743,8 @@ plt.show()
 # solution: a 20 times stronger probe gives a 20 times stronger, otherwise
 # identical response.  The RDP penalises relative differences: for the
 # strong probe its curvature is lower and the response is sharper
-# :footcite:p:`Ahn2008`.  OSEM is not linear either.  "The" resolution of an
+# :footcite:p:`Ahn2008`: 4.5 to 5.4 mm instead of 5.6 to 6.7 mm.  OSEM is
+# nearly linear here (0.1 to 0.3 mm sharper).  "The" resolution of an
 # edge-preserving prior depends on the object.
 
 print(f"{'transaxial resolution (mm)':34s}" + "".join(f"{k:>11s}" for k in names))
@@ -824,15 +848,35 @@ for i, counts in enumerate(counts_low):
 plt.show()
 
 # %%
-# - At the same resolution at the centre, the quadratic prior and
-#   post-smoothed OSEM give similar noise: with a quadratic prior, MAP is not
-#   better than post-smoothed (converged) ML at matched resolution
-#   :footcite:p:`Nuyts2003`.  Its advantage is the uniform resolution.
-# - At low counts the RDP produces **isolated hot voxels**: a single voxel far above its
-#   neighbours costs the RDP little (it penalises *relative* differences),
-#   so once the noise is large, it breaks up into spikes.  The prediction
-#   (section 3) assumes small perturbations and cannot see this.
+# In our run (GPU):
 #
+# =========  ==============  ====  ===============  ==========================
+# counts     method          CoV   isolated in/out  max outside (background 1)
+# =========  ==============  ====  ===============  ==========================
+# 3e6        OSEM + filter   0.17  0 / 0            0.3
+# 3e6        quadratic       0.20  0 / 0            0.3
+# 3e6        RDP             0.26  145 / 23         2.7
+# 3e5        OSEM + filter   0.49  0 / 0            0.6
+# 3e5        quadratic       0.56  0 / 0            0.8
+# 3e5        RDP             1.27  517 / 173        6.7
+# =========  ==============  ====  ===============  ==========================
+#
+# - At the same resolution at the centre, the quadratic prior is slightly
+#   *noisier* than post-smoothed OSEM.  With a quadratic prior, MAP is not
+#   better than post-smoothed ML at matched resolution
+#   :footcite:p:`Nuyts2003`; its advantages are convergence (the result
+#   does not depend on the number of iterations) and the resolution design.
+# - The RDP produces **isolated hot voxels**, inside and outside the body,
+#   already at 3e6 counts.  A single voxel far above its neighbours costs
+#   the RDP little (it penalises *relative* differences), so once the noise
+#   is large, the image breaks up into spikes.  The prediction (section 3)
+#   assumes small perturbations and cannot see this.  The low floor of the
+#   RDP :math:`\kappa` (0.1 of the mean activity), which gives the cold
+#   region the target resolution, also means less smoothing in cold regions
+#   and outside the body.
+# - At 3e5 counts, SVRG needed the safeguard (step size reduced): with few
+#   counts per subset, the subset gradients are very noisy.
+
 # **Summary**
 #
 # - The resolution of MAP reconstruction varies across a 3D TOF scanner;
