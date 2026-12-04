@@ -14,9 +14,8 @@ between data sets:
   (none, PETRIC's, and one for uniform resolution), all normalised such that
   :math:`\\beta` is **independent of the units of the image and of the number
   of counts**,
-- :math:`\\beta` **chosen automatically** for a target resolution: the FWHM
-  of the local impulse response of the MAP solution
-  :footcite:p:`Fessler1996`,
+- :math:`\\beta` **chosen automatically** for a target resolution of the
+  local impulse response of the MAP solution :footcite:p:`Fessler1996`,
 - a solver that converges far: L-BFGS-B :footcite:p:`Byrd1995`,
   preconditioned with the diagonal EM preconditioner.
 
@@ -103,8 +102,9 @@ output_dir = dataset_dir / "parallelproj_reference"
 #   ``"fisher"`` (PETRIC's choice) or ``"uniform"`` (default: the same
 #   resolution in hot regions as in the background).
 # - ``beta``: ``None`` chooses :math:`\beta` such that the local impulse
-#   response has the FWHM ``target_fwhm_mm`` (section 4); or a number
-#   (unit-free, see section 3).
+#   response has the transaxial resolution ``target_fwhm_mm`` (FWHM of the
+#   Gaussian with the same MTF50, section 4); or a number (unit-free, see
+#   section 3).
 # - the RDP parameters :math:`\gamma` and :math:`\varepsilon` (relative to the
 #   maximum of the smoothed OSEM image), the FWHM of the filter of the OSEM
 #   image that :math:`\kappa` is computed from,
@@ -114,7 +114,7 @@ output_dir = dataset_dir / "parallelproj_reference"
 
 kappa_mode = "uniform"
 beta = None
-target_fwhm_mm = 6.0
+target_fwhm_mm = 10.0
 gamma = 2.0
 eps_rel = 1e-3
 kappa_filter_fwhm_mm = 8.0
@@ -184,8 +184,8 @@ f_k = [NegPoissonLogL(y, eps=eps_d) for y in y_k]
 # the PETRIC 1 reference of the GE DMI4 has about 200 isolated hot voxels
 # there.
 #
-# **In practice** (PETRIC 1 data, :math:`\beta` for an LIR FWHM of 6 mm,
-# converged): isolated hot voxels outside the object (> 20 % of the median
+# **In practice** (PETRIC 1 data, :math:`\beta` = 0.020 for the mMR and
+# 0.077 for the DMI4, converged): isolated hot voxels outside the object (> 20 % of the median
 # of the object, no neighbour above half their value):
 #
 # ===========  ===================  ===================
@@ -254,27 +254,41 @@ def rdp(beta: float) -> RelativeDifferencePrior:
 # :math:`R` of the prior (at a flat image).  Applied to an impulse, both are
 # nearly shift-invariant around :math:`j`: one forward and back projection
 # and one prior gradient give their kernels, and in Fourier space the LIR is
-# :math:`\hat F / (\hat F + \beta \hat R)` for **every** :math:`\beta`.  Its
-# FWHM is the blur that the prior adds to the resolution of the model; it
-# increases with :math:`\beta`, so the :math:`\beta` of a target FWHM
-# follows from a bisection.  We use a voxel of typical activity near the
-# centre of the object (:func:`representative_voxel` in ``utils.py``) and the
-# mean FWHM along x, y and z.  (For PETRIC 2's mMR and NeuroLF settings this
-# FWHM is about 6 mm.)
+# :math:`\hat F / (\hat F + \beta \hat R)` for **every** :math:`\beta`.  It
+# is the blur that the prior adds to the resolution of the model.
+#
+# As resolution we use the FWHM of the Gaussian with the **same MTF50**: the
+# transfer function drops to 1/2 where data and prior have the same
+# curvature, :math:`\hat F = \beta \hat R`.  The FWHM of the LIR itself is
+# misleading: the LIR has a sharp peak (the :math:`1/r` singularity of the
+# Fisher kernel) on top of wide tails.  Its FWHM grows only slowly with
+# :math:`\beta` and underestimates the blur of structures by a factor of 2
+# to 3.  On the mMR, :math:`\beta` = 0.02 gives an LIR FWHM of 6.4 mm but an
+# MTF50-equivalent FWHM of 14 mm.  On the Vision600 Hoffman phantom, the
+# :math:`\beta` for an LIR FWHM of 6 mm gives a grey-to-white-matter ratio
+# of 1.15, that of the PETRIC reference smoothed with 16 mm.
+#
+# The resolution increases with :math:`\beta`, so the :math:`\beta` of a
+# target follows from a bisection.  We use a voxel of typical activity near
+# the centre of the object (:func:`representative_voxel` in ``utils.py``)
+# and the mean of the resolution along x and y (the axial resolution is
+# usually much finer).  On PETRIC 1 data, 10 mm gives :math:`\beta` = 0.006
+# for the mMR; 8 mm (:math:`\beta` = 0.002) gives noisy images that
+# converge slowly.
 
 voxel = representative_voxel(x_s)
 F_hat, R_hat = lir_spectra(A_k, s_k, x_s, rdp(1.0), voxel)
 if beta is None:
     beta = beta_for_lir_fwhm(F_hat, R_hat, data.voxel_size, target_fwhm_mm)
 fwhm = lir_fwhm(F_hat, R_hat, beta, data.voxel_size)
-print(f"{data.name}: kappa {kappa_mode}, beta {beta:.4g}, LIR FWHM at {voxel}: {np.round(fwhm, 2)} mm")
+print(f"{data.name}: kappa {kappa_mode}, beta {beta:.4g}, LIR resolution (x, y, z) at {voxel}: {np.round(fwhm, 2)} mm")
 
 betas = np.logspace(np.log10(beta) - 1.5, np.log10(beta) + 1.5, 13)
 fig, ax = plt.subplots(figsize=(5, 3.5), layout="constrained")
-ax.semilogx(betas, [lir_fwhm(F_hat, R_hat, b, data.voxel_size).mean() for b in betas], "o-")
+ax.semilogx(betas, [lir_fwhm(F_hat, R_hat, b, data.voxel_size)[:2].mean() for b in betas], "o-")
 ax.axvline(beta, color="k", ls=":")
 ax.set_xlabel(r"$\beta$")
-ax.set_ylabel("mean FWHM of the LIR (mm)")
+ax.set_ylabel("transaxial resolution of the LIR (mm)")
 ax.grid(True, which="both", alpha=0.3)
 fig.show()
 

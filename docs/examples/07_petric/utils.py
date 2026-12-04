@@ -416,35 +416,47 @@ def lir_spectra(A_k, s_k, x_s: Array, prior, voxel: tuple[int, int, int]):
 
 
 def lir_fwhm(F, R, beta: float, voxel_size) -> np.ndarray:
-    """FWHM (mm, along x, y, z) of the local impulse response
+    """Resolution (mm, along x, y, z) of the local impulse response
     :math:`(F + \\beta R)^{-1} F e_j` of the (quadratic approximation of
     the) MAP problem, with the spectra ``F``, ``R`` of :func:`lir_spectra`
-    (prior with :math:`\\beta = 1`).  It is the blur that the prior adds to the resolution of the
-    model; 0 for :math:`\\beta = 0`."""
-    lir = F / np.maximum(F + beta * R, 1e-30 * F.max())
+    (prior with :math:`\\beta = 1`): the FWHM of the Gaussian with the same
+    MTF50, i.e. the same frequency :math:`k_{50}` at which the transfer
+    function :math:`\\hat F / (\\hat F + \\beta \\hat R)` drops to 1/2
+    (where data and prior have the same curvature):
+    :math:`\\mathrm{FWHM} = 2 \\ln 2 / (\\pi k_{50})`.  It is the blur that the
+    prior adds to the resolution of the model.
+
+    The FWHM of the LIR itself is not used: the LIR has a sharp peak (the
+    :math:`1/r` singularity of the Fisher kernel) on top of wide tails, so its
+    FWHM grows only slowly with :math:`\\beta` and underestimates the blur of
+    structures by a factor of 2 to 3.  Where the transfer function stays
+    above 1/2 up to the Nyquist frequency, the value for :math:`k_{50}` at
+    the Nyquist frequency is returned (a bound)."""
+    T = F / np.maximum(F + beta * R, 1e-30 * F.max())
     fwhm = []
     for ax, vs in enumerate(voxel_size):
-        line = lir.sum(axis=tuple(a for a in range(3) if a != ax))
-        p = np.fft.fftshift(np.fft.ifft(line).real)
-        c = p.size // 2
-        half = 0.5 * p[c]
-        width = 0.0
-        for sgn in (1, -1):  # half-maximum crossing on both sides, linear interpolation
-            i = c
-            while 0 < i < p.size - 1 and p[i + sgn] > half:
-                i += sgn
-            width += abs(i - c) + (p[i] - half) / max(p[i] - p[i + sgn], 1e-30)
-        fwhm.append(width * vs)
+        line = T[tuple(slice(None) if a == ax else 0 for a in range(3))]
+        n = line.size
+        line = line[: n // 2 + 1]
+        k = np.arange(line.size) / (n * vs)  # cycles / mm
+        below = np.nonzero(line < 0.5)[0]
+        if below.size == 0:
+            k50 = k[-1]
+        else:
+            i = max(int(below[0]), 1)
+            k50 = k[i - 1] + (line[i - 1] - 0.5) / max(line[i - 1] - line[i], 1e-30) * (k[i] - k[i - 1])
+        fwhm.append(2 * np.log(2) / (np.pi * k50))
     return np.array(fwhm)
 
 
 def beta_for_lir_fwhm(F, R, voxel_size, target_fwhm_mm: float) -> float:
-    """the :math:`\\beta` whose LIR (:func:`lir_fwhm`, mean over the three
-    axes) has the FWHM ``target_fwhm_mm``: bisection in
-    :math:`\\log \\beta` (the FWHM increases with :math:`\\beta`)"""
+    """the :math:`\\beta` whose LIR has the transaxial resolution
+    ``target_fwhm_mm`` (:func:`lir_fwhm`, mean over x and y; the axial
+    resolution is usually much finer): bisection in :math:`\\log \\beta`
+    (the FWHM increases with :math:`\\beta`)"""
     lo, hi = -8.0, 4.0
     for _ in range(30):
         mid = 0.5 * (lo + hi)
-        f = lir_fwhm(F, R, 10**mid, voxel_size).mean()
+        f = lir_fwhm(F, R, 10**mid, voxel_size)[:2].mean()
         lo, hi = (mid, hi) if f < target_fwhm_mm else (lo, mid)
     return 10 ** (0.5 * (lo + hi))
