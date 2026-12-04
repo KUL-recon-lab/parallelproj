@@ -32,7 +32,7 @@ with the Fourier transforms :math:`\\hat F_j`, :math:`\\hat H_j` of the
 columns :math:`F e_j`, :math:`H e_j`.
 
 **Resolution measure.**  In (non-TOF) tomography
-:math:`\\hat F_j \\sim 1/|k|`.  TOF flattens :math:`\\hat F_j` only at low
+:math:`\\hat F_j \\sim 1/|k|` (times the squared MTF of a resolution model).  TOF flattens :math:`\\hat F_j` only at low
 frequencies, below :math:`k_\\mathrm{TOF} \\approx 2.5 / \\mathrm{CTR}`
 (cycles / mm, CTR in ps: 0.0125 cycles / mm at 200 ps), far below the
 frequencies that set a resolution of a few mm (:math:`k_{50} \\approx 0.07`
@@ -239,7 +239,7 @@ def lir_spectra(
     LOR, 42 mm at 200 ps), so the window matters less.  The Gaussian window (FWHM ``window_fwhm_mm``) makes this a
     *local* Fourier analysis.  (:math:`H e_j` of a pairwise prior is
     compact and is not tapered.)  60 mm predicted the measured resolution of a
-    TOF PET scanner within about 0.2 mm (example
+    TOF PET scanner within 0.2 to 0.4 mm (example
     ``09_map_target_resolution``); ``None`` disables the window.
 
     Parameters
@@ -341,8 +341,11 @@ def predicted_resolution(
     """Predicted resolution (mm) per axis of the local impulse response.
 
     The transfer function :math:`T = \\hat F_j / (\\hat F_j + \\beta \\hat
-    H_j)` along each frequency axis, and :func:`mtf50_fwhm` of it: the blur
-    that the prior adds to the resolution of the system model.
+    H_j)` along each frequency axis, and :func:`mtf50_fwhm` of it: the
+    resolution of the reconstruction relative to the true activity.  If the
+    system model includes the resolution of the scanner, the reconstruction
+    undoes it for :math:`\\beta \\to 0`, and the remaining blur is set by the
+    prior.
 
     Parameters
     ----------

@@ -35,7 +35,7 @@ the reference.
 - that at **low counts** the RDP creates isolated hot voxels, while the
   quadratic prior and post-smoothed OSEM are only noisy.
 
-**Runtime.** The example converges MAP reconstructions of 200 ps TOF data
+**Runtime.** The example (nearly) converges MAP reconstructions of 200 ps TOF data
 (preconditioned L-BFGS-B, at most 75 evaluations each) and takes a few
 minutes on a GPU, but hours on a CPU.  It is not executed in the online documentation; the
 numbers quoted in the text are from a run on a GPU.
@@ -97,8 +97,8 @@ def np_(x) -> np.ndarray:
 
 
 # %%
-# Settings.  The target resolution (6 mm) is about what clinical whole-body
-# scanners reach with modern TOF; :math:`\beta` and the OSEM post-filter are
+# Settings.  The target resolution (6 mm) is typical of clinical whole-body
+# PET images; :math:`\beta` and the OSEM post-filter are
 # chosen such that all methods reach it at the centre of the body.
 
 tof_ps = 200.0  # TOF resolution (FWHM, ps); 0: non-TOF
@@ -223,7 +223,7 @@ fov_np = np_(fov) > 0
 # %%
 # **Probes.**  We measure the resolution at eight positions: the centre, near
 # the left, right and top edges of the body, in the hot and in the cold region,
-# at the axial end of the scanner (z = -20 mm, the second-last plane), and in
+# at the axial end of the scanner (z = -20 mm, the second plane), and in
 # the uniform background region where we measure the noise in section 7.
 # Each probe is a single voxel; they are far enough apart to be measured in
 # one reconstruction (checked below).
@@ -369,19 +369,23 @@ def osem(y, s_, epochs=osem_epochs):
 # flattens it only below :math:`k_\mathrm{TOF} \approx 2.5/\mathrm{CTR}`
 # (cycles / mm, CTR in ps: 0.0125 cycles / mm at 200 ps), far below the
 # frequencies that matter here (:math:`k_{50} \approx 0.07` cycles / mm for
-# 6 mm).  So around :math:`k_{50}`, :math:`\hat F_j \sim 1/|k|` and
+# 6 mm).  So around :math:`k_{50}`, :math:`\hat F_j \sim 1/|k|` (times the
+# squared MTF of the resolution model, which makes it fall even faster) and
 # :math:`\hat H_j \sim |k|^2` (smoothing prior) give
 # :math:`\hat l \approx 1/(1 + c|k|^3)`: a sharp peak on wide tails.  Its
 # FWHM grows only slowly with :math:`\beta` and underestimates the blur that
 # one sees.  We instead quote the FWHM of the Gaussian with the same
 # **MTF50**, i.e. the same frequency :math:`k_{50}` at which the response
 # drops to one half (where data and prior have equal weight):
-# :math:`\mathrm{FWHM} = 2 \ln 2 / (\pi k_{50})`.  This is the blur the
-# prior adds on top of the resolution model.
+# :math:`\mathrm{FWHM} = 2 \ln 2 / (\pi k_{50})`.  It is the resolution of
+# the reconstruction relative to the true activity: the reconstruction uses
+# the same resolution model as the data, so without a prior
+# (:math:`\beta \to 0`) it would undo that blur (:math:`l^j \to e_j`); the
+# remaining blur is set by the prior.
 
 
 # The helpers are in :mod:`parallelproj.resolution`: :func:`.lir_spectra`
-# (the windowed spectra of :math:`F e_j` and :math:`H e_j`),
+# (the spectra of :math:`F e_j`, windowed, and :math:`H e_j`),
 # :func:`.predicted_resolution` (per axis, from the transfer function),
 # :func:`.beta_for_target_resolution` (bisection in :math:`\log \beta`) and
 # :func:`.measured_resolution` (per axis, from the line spread function of a
@@ -461,8 +465,8 @@ def probe_image(x_ref, amp):
 #   :math:`\kappa` finite where :math:`x_s \to 0`).
 #
 # With these :math:`\kappa`, :math:`\beta` is unit-free: it does not depend
-# on the count level or the activity scale.  We also clip :math:`\kappa^2` at
-# 10 % of its median in the body, to keep some smoothing outside.  "No
+# on the count level or the activity scale.  We also clip :math:`\kappa^2` from
+# below at 10 % of its median in the body, to keep some smoothing outside.  "No
 # :math:`\kappa`" uses the mean of the designed :math:`\kappa^2` in the body
 # everywhere.
 
@@ -642,17 +646,17 @@ for method, r in res.items():
 #
 # - Without :math:`\kappa` the resolution varies by a factor 2 (4.4 to
 #   8.7 mm): the axial end of the scanner (fewer LORs) and the hot region
-#   (more counts, more Poisson noise, less information per count) are much
-#   blurrier, the cold region is sharper.
+#   (larger :math:`\bar y`: the Fisher information falls like 1 / activity)
+#   are much blurrier, the cold region is sharper.
 # - The designed :math:`\kappa` makes it nearly uniform (5.5 to 6.7 mm), for
 #   the quadratic prior and for the RDP.  The prediction (open markers)
 #   agrees with the measurement within 0.2 mm in most places; the largest
-#   difference (0.4 mm) is in the cold region, which is small compared with
-#   the window of the local Fourier analysis.
+#   difference (0.4 mm) is in the cold region, which is not large compared
+#   with the window of the local Fourier analysis (60 mm).
 # - Post-smoothed OSEM is nearly as uniform (5.8 to 7.0 mm) without any
-#   design: the EM step :math:`x / A^T 1` is normalised by the sensitivity,
-#   so after a few epochs every region has converged about equally far.
-#   It is blurrier in the cold region, where OSEM converges slowly.  MAP
+#   design: the EM update is scaled with :math:`x / A^T 1`, which compensates
+#   the sensitivity.  It is blurrier in the cold region, where the update
+#   (proportional to :math:`x`) is small and OSEM converges slowly.  MAP
 #   needs the designed :math:`\kappa` to match this.
 #
 # **The responses.**  Each column a probe, each pair of rows a method: the
@@ -713,10 +717,12 @@ plt.show()
 # and right ends of the body).  Correcting it needs directional weights
 # :footcite:p:`Stayman2000,Nuyts2003` (a topic for another example).
 #
-# The **axial** resolution is about twice as fine (2.8 to 3.7 mm): this short
-# scanner (44 mm axial FOV) measures axial frequencies with many more LORs
-# than transaxial ones (and our voxels are 2.0 mm axially, 2.5 mm
-# transaxially).  We set the target only for the transaxial resolution.
+# The **axial** resolution is about twice as fine (2.8 to 3.7 mm).  In this
+# short scanner (44 mm axial FOV) all LORs are nearly perpendicular to z, and
+# a projection measures the frequencies perpendicular to its direction: every
+# LOR measures axial frequencies, but a transaxial frequency only the LORs
+# perpendicular to it.  (And our voxels are 2.0 mm axially, 2.5 mm
+# transaxially.)  We set the target only for the transaxial resolution.
 
 r = res["quadratic, designed kappa"]
 fig, ax = plt.subplots(figsize=(10, 3.6), layout="constrained")
@@ -736,12 +742,14 @@ ax.legend(ncols=3)
 plt.show()
 
 # %%
-# **Contrast dependence.**  The quadratic prior is linear around the
-# solution: a 20 times stronger probe gives a 20 times stronger, otherwise
-# identical response.  The RDP penalises relative differences: for the
+# **Contrast dependence.**  With the quadratic prior, MAP is nearly linear
+# around the solution (only the data term is not quadratic): a 20 times
+# stronger probe gives a 20 times stronger, nearly identical response (within
+# 0.2 mm).  The RDP penalises relative differences: for the
 # strong probe its curvature is lower and the response is sharper
-# :footcite:p:`Ahn2008`: 4.5 to 5.4 mm instead of 5.5 to 6.7 mm.  OSEM is
-# nearly linear here (0.2 to 0.6 mm sharper).  "The" resolution of an
+# :footcite:p:`Ahn2008`: 4.5 to 5.4 mm instead of 5.5 to 6.7 mm.  Early
+# stopped OSEM is not linear either: 0.2 to 0.6 mm sharper for the strong
+# probe.  "The" resolution of an
 # edge-preserving prior depends on the object.
 
 print(f"{'transaxial resolution (mm)':34s}" + "".join(f"{k:>11s}" for k in names))
@@ -782,9 +790,9 @@ plt.show()
 #
 # We report the noise (coefficient of variation in a uniform region), the
 # mean of the hot and cold regions, and the number of **isolated hot
-# voxels**: voxels above three times the background median with no neighbour
-# above half their value (inside the body), or above the background median
-# (outside).
+# voxels**: voxels with no neighbour above half their value that are above
+# three times the median in the body (inside the body), or above that median
+# (outside, at least 3 voxels from the body).
 
 uni = (((X + 40) / 25) ** 2 + ((Y + 45) / 20) ** 2 <= 1) & (np.abs(Z) < 15)
 hot_core = ((X + 50) ** 2 + (Y - 20) ** 2 <= 15**2) & (np.abs(Z) < 15)
@@ -865,7 +873,7 @@ plt.show()
 #
 # - At the same resolution at the centre, the quadratic prior is slightly
 #   *noisier* than post-smoothed OSEM.  With a quadratic prior, MAP is not
-#   better than post-smoothed ML at matched resolution
+#   better than post-smoothed ML (or EM) at matched resolution
 #   :footcite:p:`Nuyts2003`; its advantages are convergence (the result
 #   does not depend on the number of iterations) and the resolution design.
 # - The RDP produces **isolated hot voxels**, inside and outside the body,
@@ -889,8 +897,8 @@ plt.show()
 #   FWHM of the sharply peaked LIR underestimates the blur.
 # - Resolution is anisotropic, and for edge-preserving priors it depends on
 #   the contrast: a single number is only a summary.
-# - Always use the same resolution model for the data and the
-#   reconstruction.  (The PETRIC reference reconstructions use none.)
+# - Model the resolution in the reconstruction (here: the same model as in
+#   the simulated data).  (The PETRIC reference reconstructions use none.)
 
 print(f"total time {(time.time() - T0) / 60:.1f} min")
 
