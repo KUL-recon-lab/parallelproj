@@ -106,8 +106,16 @@ def test_kappa_for_uniform_resolution(xp: ModuleType, dev) -> None:
     k = ppr.kappa_for_uniform_resolution(F, x_s, rel_clip=0)
     x_bar = np.mean(x_np[x_np > 0.3])
     np.testing.assert_allclose(_np(k) ** 2, np.maximum(x_np, 0.1 * x_bar) * F_np, rtol=1e-12)
+    # explicit mask: median and mean over the first three voxels
+    m_np = np.array([True, True, True, False, False])
+    k = ppr.kappa_for_uniform_resolution(F, x_s, mask=xp.asarray(m_np, device=dev))
+    k2 = np.maximum(x_np, 0.1 * np.mean(x_np[m_np])) * F_np
+    k2 = np.maximum(k2, 0.1 * np.median(k2[m_np]))
+    np.testing.assert_allclose(_np(k) ** 2, k2, rtol=1e-12)
     with pytest.raises(ValueError):
         ppr.kappa_for_uniform_resolution(F, x_floor=-1)
+    with pytest.raises(ValueError):
+        ppr.kappa_for_uniform_resolution(F, mask=xp.asarray(np.zeros(5, dtype=bool), device=dev))
 
 
 def test_lir_spectra_identity(xp: ModuleType, dev) -> None:
