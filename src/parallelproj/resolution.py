@@ -65,7 +65,10 @@ __all__ = [
 
 
 def _as_lists(projectors, contaminations):
-    if isinstance(projectors, LinearOperator):
+    # a sequence of operators (list, tuple, LinearOperatorSequence) or a single
+    # operator; not isinstance(LinearOperator): reloading parallelproj.operators
+    # creates a new class
+    if not isinstance(projectors, Sequence):
         projectors, contaminations = [projectors], [contaminations]
     projectors, contaminations = list(projectors), list(contaminations)
     if len(projectors) != len(contaminations):
