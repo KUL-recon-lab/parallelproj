@@ -995,7 +995,8 @@ plt.show()
 # every subset step, and plot the objective :math:`f` relative to the lowest
 # value :math:`f^*` found (by a run with three times as many epochs).  The x
 # axis counts epochs: in every mode an anchor epoch costs one extra pass over
-# all subsets, and updating the preconditioner costs no projections.  An
+# all subsets, and updating the preconditioner costs no projections (only
+# the prior curvature, which for the RDP is not negligible).  An
 # upward jump is an anchor at which the objective increased: the safeguard
 # returns to the previous anchor and halves the step size.
 
@@ -1044,8 +1045,10 @@ plt.show()
 #   alike (about 1e-6).  For the RDP, updating the preconditioner before
 #   every subset step ends about 4 times closer (2e-5 instead of 7e-5): the
 #   RDP curvature changes quickly in low-activity voxels, and an outdated
-#   preconditioner forces smaller steps.  It costs no projections, so we
-#   use it by default (``precond_update``).
+#   preconditioner forces smaller steps.  It costs no projections, but
+#   evaluating the RDP curvature 14 times per epoch is not free (17 instead
+#   of 11 s for 50 epochs); at equal time it still wins clearly, so we use
+#   it by default (``precond_update``).
 # - A relative gap of 1e-4 is not converged for the RDP at low counts: the
 #   noise and the number of spikes still grow (section 7).  Fewer subsets
 #   or more epochs help.
