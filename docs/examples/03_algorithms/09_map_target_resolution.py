@@ -428,37 +428,48 @@ def measured_resolution(d, v):
 # (nearly) converged: we use SVRG :footcite:p:`Johnson2013` with the same 28
 # subsets as OSEM and the EM preconditioner with the majorizer curvature of
 # the prior (see
-# :ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`); the
-# second run is warm-started from the first and uses the same subset order,
-# so that the differences of the two runs come from the probes, not from the
-# algorithm.
+# :ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`), with
+# a safeguard against divergence at low counts (below).  The second run is
+# warm-started from the first and uses the same subset order, so that the
+# difference of the two runs comes from the probes, not from the algorithm.
 
 
 def solve(prior, y, s_, x_start, epochs, seed=0):
     """SVRG for min_x D(A x + s; y) + prior(x), x >= 0: an anchor every second
     epoch (all subset back projections stored, full preconditioned step,
-    preconditioner update), variance-reduced subset steps with step size 1"""
+    preconditioner update), variance-reduced subset steps.
+
+    Safeguard: the objective is evaluated at every anchor (from the forward
+    projections of the anchor pass, almost free).  If it increased since the
+    last anchor, we return to that anchor and halve the step size.  At low
+    counts, with few counts per subset, plain SVRG with step size 1 can
+    diverge."""
     y_k = [y[sl] for sl in slices]
     s_k = [s_[sl] for sl in slices]
-
-    def ratio_bp(k, x):
-        return A_sub[k].adjoint(y_k[k] / (A_sub[k](x) + s_k[k]))
-
     rng_ = np.random.default_rng(seed)
-    x = x_start
+    x, step, last = x_start, 1.0, None
     for epoch in range(epochs):
         if epoch % 2 == 0:
-            r_anchor = [ratio_bp(k, x) for k in range(num_subsets)]
+            r_anchor, obj = [], float(prior(x))
+            for k in range(num_subsets):
+                yb = A_sub[k](x) + s_k[k]
+                obj += float(xp.sum(xp.astype(yb - y_k[k] * xp.log(yb), xp.float64)))
+                r_anchor.append(A_sub[k].adjoint(y_k[k] / yb))
+            if last is not None and obj > last["obj"]:
+                step /= 2  # diverging: back to the last anchor, smaller steps
+                x, r_anchor, obj = last["x"], last["r"], last["obj"]
             grad_anchor = S - sum(r_anchor)
             p = diagonal_em_preconditioner(x, S, prior, mask=fov)
-            x = xp.clip(x - p * (grad_anchor + prior.gradient(x)), 0, None)
+            last = {"x": x, "r": r_anchor, "obj": obj}
+            x = xp.clip(x - step * p * (grad_anchor + prior.gradient(x)), 0, None)
         for k in rng_.permutation(num_subsets):
-            g = (
-                grad_anchor
-                - num_subsets * (ratio_bp(k, x) - r_anchor[k])
-                + prior.gradient(x)
+            yb = A_sub[k](x) + s_k[k]
+            g = grad_anchor - num_subsets * (
+                A_sub[k].adjoint(y_k[k] / yb) - r_anchor[k]
             )
-            x = xp.clip(x - p * g, 0, None)
+            x = xp.clip(x - step * p * (g + prior.gradient(x)), 0, None)
+    if step < 1:
+        print(f"  SVRG: step size reduced to {step:g}")
     return x
 
 
