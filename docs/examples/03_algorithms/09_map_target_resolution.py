@@ -355,12 +355,21 @@ def osem(y, s_, epochs=osem_epochs):
 # projection).  The data determine frequencies where
 # :math:`\hat F_j \gg \beta \hat H_j`; the prior suppresses the others.
 #
-# The Fisher kernel :math:`F e_j` falls off slowly (like :math:`1/r`); its
-# tails reach the edges of the body and of the image, and the FFT wraps them
-# around.  We therefore taper both kernels with a Gaussian window
+# Without TOF, the Fisher kernel :math:`F e_j` falls off slowly (like
+# :math:`1/r` in the transaxial plane); its tails reach the edges of the body
+# and of the image, and the FFT wraps them around.  With TOF it follows
+# :math:`1/r` only up to about the TOF resolution and then decays like a
+# Gaussian (along each LOR with :math:`\sqrt 2` times the TOF FWHM: 42 mm at
+# 200 ps).  In both cases :math:`\bar y` and the attenuation vary across the
+# body, so we taper :math:`F e_j` with a Gaussian window
 # (``window_fwhm_mm``) around voxel :math:`j`: a *local* Fourier analysis.
+# (:math:`H e_j` is compact and needs no window.)
 #
-# **Resolution measure.**  :math:`\hat F_j \sim 1/|k|` (tomography) and
+# **Resolution measure.**  Without TOF, :math:`\hat F_j \sim 1/|k|`.  TOF
+# flattens it only below :math:`k_\mathrm{TOF} \approx 2.5/\mathrm{CTR}`
+# (cycles / mm, CTR in ps: 0.0125 cycles / mm at 200 ps), far below the
+# frequencies that matter here (:math:`k_{50} \approx 0.07` cycles / mm for
+# 6 mm).  So around :math:`k_{50}`, :math:`\hat F_j \sim 1/|k|` and
 # :math:`\hat H_j \sim |k|^2` (smoothing prior) give
 # :math:`\hat l \approx 1/(1 + c|k|^3)`: a sharp peak on wide tails.  Its
 # FWHM grows only slowly with :math:`\beta` and underestimates the blur that

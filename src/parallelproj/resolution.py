@@ -31,9 +31,14 @@ domain
 with the Fourier transforms :math:`\\hat F_j`, :math:`\\hat H_j` of the
 columns :math:`F e_j`, :math:`H e_j`.
 
-**Resolution measure.**  In tomography :math:`\\hat F_j \\sim 1/|k|`, and a
-smoothing prior has :math:`\\hat H_j \\sim |k|^2`, so
-:math:`\\hat l \\approx 1/(1 + c |k|^3)`: a sharp peak on wide tails.  Its
+**Resolution measure.**  In (non-TOF) tomography
+:math:`\\hat F_j \\sim 1/|k|`.  TOF flattens :math:`\\hat F_j` only at low
+frequencies, below :math:`k_\\mathrm{TOF} \\approx 2.5 / \\mathrm{CTR}`
+(cycles / mm, CTR in ps: 0.0125 cycles / mm at 200 ps), far below the
+frequencies that set a resolution of a few mm (:math:`k_{50} \\approx 0.07`
+cycles / mm for 6 mm).  A smoothing prior has :math:`\\hat H_j \\sim |k|^2`,
+so around :math:`k_{50}`, :math:`\\hat l \\approx 1/(1 + c |k|^3)`: a sharp
+peak on wide tails.  Its
 FWHM grows only slowly with :math:`\\beta` and underestimates the blur of
 structures.  Instead we quote the FWHM of the Gaussian with the same
 **MTF50**, i.e. the same frequency :math:`k_{50}` at which the response
@@ -226,9 +231,12 @@ def lir_spectra(
     moved to the origin and Fourier transformed (:math:`F e_j` tapered with
     a Gaussian window).
 
-    **Window.**  :math:`F e_j` falls off slowly (like :math:`1/r`); its tails
-    reach the edges of the object and of the image, and the FFT wraps them
-    around.  The Gaussian window (FWHM ``window_fwhm_mm``) makes this a
+    **Window.**  Without TOF, :math:`F e_j` falls off slowly (like
+    :math:`1/r` in the transaxial plane); its tails reach the edges of the
+    object and of the image, and the FFT wraps them around.  With TOF it
+    follows :math:`1/r` only up to about the TOF resolution and then decays
+    like a Gaussian (FWHM :math:`\\sqrt{2}` times the TOF FWHM along each
+    LOR, 42 mm at 200 ps), so the window matters less.  The Gaussian window (FWHM ``window_fwhm_mm``) makes this a
     *local* Fourier analysis.  (:math:`H e_j` of a pairwise prior is
     compact and is not tapered.)  60 mm predicted the measured resolution of a
     TOF PET scanner within about 0.2 mm (example
