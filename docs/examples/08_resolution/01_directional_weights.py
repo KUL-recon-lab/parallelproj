@@ -389,10 +389,15 @@ plt.show()
 # - The design assumes a locally shift-invariant system and the
 #   :math:`\cos 2\varphi`, :math:`\sin 2\varphi` model of the angular
 #   information; where the anisotropy is strong, the factors :math:`g` are
-#   clipped.  Compare the predicted (open) and measured (filled) markers to
-#   see where these assumptions hold.  The axial weight is calibrated at the
-#   centre only; near the axial end, where the probe is in the second plane,
-#   the z profile is cut off by the end of the image (for every method).
+#   clipped.  The predicted resolution (open markers) is close to the target
+#   at *every* probe: by the local model, the design works everywhere.  Where
+#   the measurement (filled markers) departs from the prediction, the local
+#   model itself fails: where the system changes within the extent of the
+#   response (the small cold region, with other attenuation and activity
+#   than its surroundings) and near the end of the image (the axial-end probe
+#   is in the second plane; its z profile is cut off, for every method).  The
+#   long axial tails of the directional design make it more sensitive to
+#   both than the scalar :math:`\kappa`.
 # - Running the MAP reconstructions with 200 instead of 75 L-BFGS-B
 #   evaluations gives nearly the same responses: the differences are not
 #   due to convergence.
