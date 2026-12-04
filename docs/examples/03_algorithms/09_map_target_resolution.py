@@ -458,39 +458,53 @@ def measured_resolution(d, v):
 # difference of the two runs comes from the probes, not from the algorithm.
 
 
-def solve(prior, y, s_, x_start, epochs, seed=0):
+def objective(prior, x, y_k, s_k):
+    """Objective (Kullback-Leibler divergence + prior, in float64, zero data
+    term for a perfect fit, to keep the rounding error small) and the subset
+    back projections A_k^T (y_k / ybar_k) at x."""
+    r, obj = [], float(prior(x))
+    for k in range(num_subsets):
+        yb = A_sub[k](x) + s_k[k]
+        yb64 = xp.astype(yb, xp.float64)
+        y64 = xp.astype(y_k[k], xp.float64)
+        pos = y64 > 0
+        kl = (
+            yb64
+            - y64
+            + xp.where(pos, y64 * xp.log(xp.where(pos, y64, 1.0) / yb64), 0.0)
+        )
+        obj += float(xp.sum(kl))
+        r.append(A_sub[k].adjoint(y_k[k] / yb))
+    return obj, r
+
+
+def solve(prior, y, s_, x_start, epochs, seed=0, mode=None, history=None):
     """SVRG for min_x D(A x + s; y) + prior(x), x >= 0: an anchor every second
     epoch (all subset back projections stored, full preconditioned step,
     preconditioner update), variance-reduced subset steps.  The diagonal
-    preconditioner needs no projections; precond_update sets whether it is
-    recomputed only at the anchors, every epoch, or before every subset step.
+    preconditioner needs no projections; mode (default: precond_update) sets
+    whether it is recomputed only at the anchors ("anchor"), every epoch
+    ("epoch"), or before every subset step ("subset").
 
     Safeguard: the objective is evaluated at every anchor (from the forward
     projections of the anchor pass, almost free).  If it increased since the
     last anchor by more than a relative 1e-6 (rounding: close to convergence
     the changes are tiny), we return to that anchor and halve the step size.
     At low counts, with few counts per subset, plain SVRG with step size 1
-    can diverge.  The data term is evaluated in float64 as the Kullback-Leibler
-    divergence (zero for a perfect fit), to keep the rounding error small."""
+    can diverge.
+
+    If history is a list, (epoch, objective) is appended at every anchor and
+    at the end (one extra pass)."""
+    mode = precond_update if mode is None else mode
     y_k = [y[sl] for sl in slices]
     s_k = [s_[sl] for sl in slices]
     rng_ = np.random.default_rng(seed)
     x, step, last = x_start, 1.0, None
     for epoch in range(epochs):
         if epoch % 2 == 0:
-            r_anchor, obj = [], float(prior(x))
-            for k in range(num_subsets):
-                yb = A_sub[k](x) + s_k[k]
-                yb64 = xp.astype(yb, xp.float64)
-                y64 = xp.astype(y_k[k], xp.float64)
-                pos = y64 > 0
-                kl = (
-                    yb64
-                    - y64
-                    + xp.where(pos, y64 * xp.log(xp.where(pos, y64, 1.0) / yb64), 0.0)
-                )
-                obj += float(xp.sum(kl))
-                r_anchor.append(A_sub[k].adjoint(y_k[k] / yb))
+            obj, r_anchor = objective(prior, x, y_k, s_k)
+            if history is not None:
+                history.append((epoch, obj))
             if last is not None and obj > last["obj"] + 1e-6 * abs(last["obj"]):
                 step /= 2  # diverging: back to the last anchor, smaller steps
                 x, r_anchor, obj = last["x"], last["r"], last["obj"]
@@ -498,19 +512,20 @@ def solve(prior, y, s_, x_start, epochs, seed=0):
             p = diagonal_em_preconditioner(x, S, prior, mask=fov)
             last = {"x": x, "r": r_anchor, "obj": obj}
             x = xp.clip(x - step * p * (grad_anchor + prior.gradient(x)), 0, None)
-        elif precond_update == "epoch":
+        elif mode == "epoch":
             p = diagonal_em_preconditioner(x, S, prior, mask=fov)
         for k in rng_.permutation(num_subsets):
-            if precond_update == "subset":
+            if mode == "subset":
                 p = diagonal_em_preconditioner(x, S, prior, mask=fov)
             yb = A_sub[k](x) + s_k[k]
             g = grad_anchor - num_subsets * (
                 A_sub[k].adjoint(y_k[k] / yb) - r_anchor[k]
             )
             x = xp.clip(x - step * p * (g + prior.gradient(x)), 0, None)
-    print(
-        f"  SVRG ({precond_update}): objective at last anchor {last['obj']:.6e}, step {step:g}"
-    )
+    if history is not None:
+        history.append((epochs, objective(prior, x, y_k, s_k)[0]))
+    if step < 1:
+        print(f"  SVRG ({mode}): step size reduced to {step:g}")
     return x
 
 
@@ -873,6 +888,7 @@ def isolated_hot(x):
 
 rng = np.random.default_rng(1)
 low = {}
+conv_problems = {}  # for the convergence check (section 8)
 for counts in counts_low:
     fac = counts / counts_high
     y = xp.asarray(rng.poisson(np_(fac * ybar)).astype(np.float32), device=dev)
@@ -882,9 +898,9 @@ for counts in counts_low:
     }
     for method in ("quadratic, designed kappa", "RDP, designed kappa"):
         pf = make_prior(*METHODS[method], x_s, F, obj, x_bar)
-        imgs[method] = solve(
-            pf(res[method]["beta"]), y, fac * s, xp.where(fov, x_s, 0.0), num_epochs
-        )
+        problem = (pf(res[method]["beta"]), y, fac * s, xp.where(fov, x_s, 0.0))
+        imgs[method] = solve(*problem, num_epochs)
+        conv_problems[(counts, method)] = problem
     low[counts] = {}
     for method, im in imgs.items():
         xn = np_(im) / (fac * scale)  # in units of the true activity
@@ -962,6 +978,57 @@ plt.show()
 #   too large where the RDP curvature (:math:`\sim 1/x`) grows between
 #   anchors.  Step size 1 is a heuristic that works at high counts.
 
+# %%
+# 8. Convergence of SVRG
+# ----------------------
+#
+# How close to convergence are the low-count reconstructions after
+# ``num_epochs`` epochs, and does it matter how often the diagonal
+# preconditioner is updated?  We rerun the low-count problems with the
+# preconditioner recomputed only at the anchors, every epoch, and before
+# every subset step, and plot the objective :math:`f` relative to the lowest
+# value :math:`f^*` found (by a run with three times as many epochs).  The x
+# axis counts epochs: in every mode an anchor epoch costs one extra pass over
+# all subsets, and updating the preconditioner costs no projections.  An
+# upward jump is an anchor at which the objective increased: the safeguard
+# returns to the previous anchor and halves the step size.
+
+modes = ("anchor", "epoch", "subset")
+fig, axs = plt.subplots(
+    1, len(conv_problems), figsize=(3.6 * len(conv_problems), 3.6), layout="constrained"
+)
+for ax, ((counts, method), problem) in zip(np.atleast_1d(axs), conv_problems.items()):
+    hist = {}
+    for mode in modes:
+        hist[mode] = []
+        t0 = time.time()
+        solve(*problem, num_epochs, mode=mode, history=hist[mode])
+        print(
+            f"{counts:.0e} counts  {method:27s} {mode:7s} "
+            f"final objective {hist[mode][-1][1]:.8e}  ({time.time() - t0:.0f} s)"
+        )
+    ref = []
+    solve(*problem, 3 * num_epochs, mode="subset", history=ref)
+    f_star = min(o for h in [*hist.values(), ref] for _, o in h)
+    print(f"{counts:.0e} counts  {method:27s} lowest objective {f_star:.8e}")
+    for i, mode in enumerate(modes):
+        e, o = np.array(hist[mode]).T
+        ax.semilogy(
+            e,
+            np.maximum((o - f_star) / abs(f_star), 1e-12),
+            "o-",
+            ms=3,
+            color=EXAMPLE_COLORS[i],
+            label=f"update at {mode}",
+        )
+    ax.set_title(f"{method.split(',')[0]}, {counts:.0e} counts", fontsize="small")
+    ax.set_xlabel("epoch")
+    ax.grid(ls=":")
+np.atleast_1d(axs)[0].set_ylabel("(f - f*) / |f*|")
+np.atleast_1d(axs)[0].legend(fontsize="small")
+plt.show()
+
+# %%
 # **Summary**
 #
 # - The resolution of MAP reconstruction varies across a 3D TOF scanner;
