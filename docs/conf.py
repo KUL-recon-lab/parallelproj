@@ -240,6 +240,8 @@ _IMPORT_MAP_MODULES = [
      "Building blocks: resolution models, finite differences, compositions and stacking."),
     ("parallelproj.functions", "api_functions", "Functions",
      "Data-fidelity terms and priors: Poisson log-likelihood, squared-L2, log-cosh, affine objectives."),
+    ("parallelproj.resolution", "api_resolution", "Resolution of MAP reconstruction",
+     "Predict, measure and design the resolution of MAP reconstruction: local impulse response, beta for a target resolution, kappa for uniform resolution."),
     ("parallelproj.sinogram_symmetries", "api_pet_sino_symmetries", "PET sinogram symmetries",
      "Plane / view / radial symmetry classes and sinogram reduction / expansion helpers."),
     ("parallelproj.unlist", "api_pet_unlist", "PET LM unlisting",
