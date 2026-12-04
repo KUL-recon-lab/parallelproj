@@ -51,9 +51,10 @@ def np_(x) -> np.ndarray:
 class ResolutionPhantom:
     """Scanner, phantom, forward model and noise-free data.
 
-    - scanner: 600 mm diameter, 12 rings of 4 mm (44 mm axial FOV), all ring
+    - scanner: 600 mm diameter, ``num_rings`` rings of 4 mm (default 12:
+      44 mm between the first and last ring centre), all ring
       differences, TOF with ``tof_ps`` FWHM (0: non-TOF);
-    - image: 128 x 128 x 23 voxels of 2.5 x 2.5 x 2 mm;
+    - image: 128 x 128 x (2 ``num_rings`` - 1) voxels of 2.5 x 2.5 x 2 mm;
     - phantom: elliptical water body (260 x 170 mm) with a hot cylinder
       (activity 4) and a cold "lung" region (activity 0.25, lung
       attenuation), over the whole axial FOV;
@@ -64,13 +65,22 @@ class ResolutionPhantom:
       trues); everything scaled to ``counts`` expected counts (``ybar``).
     """
 
-    img_shape = (128, 128, 23)
     voxel_size = (2.5, 2.5, 2.0)
 
     def __init__(
-        self, xp, dev, *, tof_ps=200.0, res_fwhm_mm=4.0, counts=3e7, num_subsets=14
+        self,
+        xp,
+        dev,
+        *,
+        tof_ps=200.0,
+        res_fwhm_mm=4.0,
+        counts=3e7,
+        num_subsets=14,
+        num_rings=12,
     ):
         self.xp, self.dev = xp, dev
+        self.img_shape = (128, 128, 2 * num_rings - 1)
+        z_ring = 2.0 * (num_rings - 1)
         scanner = parallelproj.pet_scanners.RegularPolygonPETScannerGeometry(
             xp,
             dev,
@@ -78,13 +88,13 @@ class ResolutionPhantom:
             num_sides=28,
             num_lor_endpoints_per_side=16,
             lor_spacing=4.0,
-            ring_positions=xp.linspace(-22, 22, 12, device=dev),
+            ring_positions=xp.linspace(-z_ring, z_ring, num_rings, device=dev),
             symmetry_axis=2,
         )
         lor_desc = parallelproj.pet_lors.RegularPolygonPETLORDescriptor(
             scanner,
             parallelproj.pet_lors.Michelogram(
-                scanner.num_rings, max_ring_difference=11, span=1
+                scanner.num_rings, max_ring_difference=num_rings - 1, span=1
             ),
             radial_trim=100,
             sinogram_order=parallelproj.pet_lors.SinogramSpatialAxisOrder.RVP,
@@ -98,6 +108,9 @@ class ResolutionPhantom:
             (np.arange(n) - (n - 1) / 2) * vs
             for n, vs in zip(self.img_shape, self.voxel_size)
         ]
+        # probes; the axial-end probe in the second plane
+        self.probes = dict(PROBES)
+        self.probes["axial end"] = (*PROBES["axial end"][:2], float(self.coords[2][1]))
         X, Y, Z = np.meshgrid(*self.coords, indexing="ij")
         self.X, self.Y, self.Z = X, Y, Z
         self.body = ((X - 15) / 130) ** 2 + (Y / 85) ** 2 <= 1
