@@ -1,0 +1,395 @@
+"""Helpers for the resolution examples: a short 3D TOF scanner with an
+elliptical body phantom, simulated data, OSEM, a preconditioned L-BFGS-B
+MAP solver, probes and figures.
+
+Not an example itself (sphinx-gallery ignores ``utils.py``).
+"""
+
+from __future__ import annotations
+
+from copy import copy
+
+import matplotlib.pyplot as plt
+import numpy as np
+from scipy.ndimage import binary_dilation, maximum_filter
+from scipy.optimize import Bounds, minimize
+
+import parallelproj.operators
+import parallelproj.pet_lors
+import parallelproj.pet_scanners
+import parallelproj.projectors
+import parallelproj.tof
+from parallelproj import to_numpy_array
+from parallelproj._examples_utils import EXAMPLE_COLORS
+from parallelproj.functions import NegPoissonLogL, diagonal_em_preconditioner
+from parallelproj.resolution import measured_resolution
+
+
+def np_(x) -> np.ndarray:
+    """array of any backend -> NumPy float64"""
+    return np.asarray(to_numpy_array(x), dtype=np.float64)
+
+
+class ResolutionPhantom:
+    """Scanner, phantom, forward model and noise-free data.
+
+    - scanner: 600 mm diameter, 12 rings of 4 mm (44 mm axial FOV), all ring
+      differences, TOF with ``tof_ps`` FWHM (0: non-TOF);
+    - image: 128 x 128 x 23 voxels of 2.5 x 2.5 x 2 mm;
+    - phantom: elliptical water body (260 x 170 mm) with a hot cylinder
+      (activity 4) and a cold "lung" region (activity 0.25, lung
+      attenuation), over the whole axial FOV;
+    - forward model: attenuation x projector x Gaussian resolution model
+      (``res_fwhm_mm``), used for the data and the reconstruction;
+    - contamination: scatter (35 % of the trues, the attenuated projection of
+      the activity smoothed with 80 mm) and randoms (10 % of the mean
+      trues); everything scaled to ``counts`` expected counts (``ybar``).
+    """
+
+    img_shape = (128, 128, 23)
+    voxel_size = (2.5, 2.5, 2.0)
+
+    def __init__(
+        self, xp, dev, *, tof_ps=200.0, res_fwhm_mm=4.0, counts=3e7, num_subsets=14
+    ):
+        self.xp, self.dev = xp, dev
+        scanner = parallelproj.pet_scanners.RegularPolygonPETScannerGeometry(
+            xp,
+            dev,
+            radius=300.0,
+            num_sides=28,
+            num_lor_endpoints_per_side=16,
+            lor_spacing=4.0,
+            ring_positions=xp.linspace(-22, 22, 12, device=dev),
+            symmetry_axis=2,
+        )
+        lor_desc = parallelproj.pet_lors.RegularPolygonPETLORDescriptor(
+            scanner,
+            parallelproj.pet_lors.Michelogram(
+                scanner.num_rings, max_ring_difference=11, span=1
+            ),
+            radial_trim=100,
+            sinogram_order=parallelproj.pet_lors.SinogramSpatialAxisOrder.RVP,
+        )
+        proj = parallelproj.projectors.RegularPolygonPETProjector(
+            lor_desc, img_shape=self.img_shape, voxel_size=self.voxel_size
+        )
+
+        # phantom (NumPy, x y z)
+        self.coords = [
+            (np.arange(n) - (n - 1) / 2) * vs
+            for n, vs in zip(self.img_shape, self.voxel_size)
+        ]
+        X, Y, Z = np.meshgrid(*self.coords, indexing="ij")
+        self.X, self.Y, self.Z = X, Y, Z
+        self.body = ((X - 15) / 130) ** 2 + (Y / 85) ** 2 <= 1
+        hot = (X + 50) ** 2 + (Y - 20) ** 2 <= 25**2
+        cold = ((X - 60) / 30) ** 2 + ((Y + 15) / 25) ** 2 <= 1
+        self.x_true_np = np.zeros(self.img_shape, np.float32)
+        self.x_true_np[self.body] = 1.0
+        self.x_true_np[hot] = 4.0
+        self.x_true_np[cold] = 0.25
+        self.mu_np = np.zeros(self.img_shape, np.float32)
+        self.mu_np[self.body] = 0.0096  # 1/mm, water
+        self.mu_np[cold] = 0.003  # lung
+        att_sino = xp.exp(-proj(xp.asarray(self.mu_np, device=dev)))  # non-TOF
+
+        if tof_ps > 0:
+            # sigma along the LOR: FWHM (ps) * c/2 (0.15 mm/ps) / 2.3548; TOF
+            # bins of about 1.5 sigma covering +-180 mm
+            sigma_tof = tof_ps * 0.15 / 2.3548
+            num_tofbins = 2 * int(np.ceil(180.0 / (1.5 * sigma_tof))) + 1
+            proj.tof_parameters = parallelproj.tof.TOFParameters(
+                num_tofbins=num_tofbins,
+                tofbin_width=360.0 / num_tofbins,
+                sigma_tof=sigma_tof,
+            )
+        self._res_model = self.gaussian_filter(res_fwhm_mm)
+        self.A = self._system_model(proj, att_sino)
+
+        # ordered subsets (views) for OSEM
+        self.num_subsets = num_subsets
+        views, self.slices = proj.lor_descriptor.get_distributed_views_and_slices(
+            num_subsets, len(proj.out_shape)
+        )
+        _, slices3 = proj.lor_descriptor.get_distributed_views_and_slices(
+            num_subsets, 3
+        )
+        proj.clear_cached_lor_endpoints()
+        self.A_sub = []
+        for k in range(num_subsets):
+            p = copy(proj)
+            p.views = views[k]
+            self.A_sub.append(self._system_model(p, att_sino[slices3[k]]))
+        ones = lambda op: xp.ones(op.out_shape, dtype=xp.float32, device=dev)
+        self.S_sub = [Ak.adjoint(ones(Ak)) for Ak in self.A_sub]
+        self.S = self.A.adjoint(ones(self.A))
+        self.fov = self.S > 1e-3 * xp.max(self.S)
+        self.fov_np = np_(self.fov) > 0
+
+        # noise-free data
+        x_true = xp.asarray(self.x_true_np, device=dev)
+        trues = self.A(x_true)
+        scatter = self.A(self.smooth(x_true, 80.0))
+        scatter = 0.35 * float(xp.sum(trues)) / float(xp.sum(scatter)) * scatter
+        s = scatter + 0.1 * float(xp.mean(trues))
+        self.scale = counts / float(xp.sum(trues + s))  # activity 1 -> counts
+        self.s = self.scale * s
+        self.ybar = self.scale * trues + self.s
+
+    def _system_model(self, p, att):
+        xp = self.xp
+        att_values = (
+            xp.broadcast_to(xp.expand_dims(att, axis=-1), p.out_shape) if p.tof else att
+        )
+        return parallelproj.operators.CompositeLinearOperator(
+            (
+                parallelproj.operators.ElementwiseMultiplicationOperator(att_values),
+                p,
+                self._res_model,
+            )
+        )
+
+    def gaussian_filter(self, fwhm_mm):
+        return parallelproj.operators.GaussianFilterOperator(
+            self.img_shape, sigma=[fwhm_mm / (2.3548 * vs) for vs in self.voxel_size]
+        )
+
+    def smooth(self, x, fwhm_mm):
+        """Gaussian post-filter (FWHM in mm)"""
+        return self.gaussian_filter(fwhm_mm)(x)
+
+    def osem(self, y, s, epochs):
+        """OSEM in the FOV, started from a uniform image"""
+        xp = self.xp
+        x0 = float(xp.sum(y) - xp.sum(s)) / float(xp.sum(self.S))
+        x = xp.where(
+            self.fov,
+            xp.full(self.img_shape, x0, dtype=xp.float32, device=self.dev),
+            0.0,
+        )
+        for _ in range(epochs):
+            for k, (Ak, Sk, sl) in enumerate(zip(self.A_sub, self.S_sub, self.slices)):
+                ratio = Ak.adjoint(y[sl] / (Ak(x) + s[sl]))
+                x = xp.where(self.fov, x / xp.where(self.fov, Sk, 1.0) * ratio, 0.0)
+        return x
+
+    def solve(self, prior, y, s, x_start, num_eval):
+        """MAP reconstruction min_x D(A x + s; y) + prior(x), x >= 0 in the FOV,
+        with the Poisson deviance D (:class:`.NegPoissonLogL`, value and
+        gradient): L-BFGS-B (SciPy) on u = x / d with d = sqrt(diagonal EM
+        preconditioner at x_start, data term and majorizer curvature of the
+        prior), at most ``num_eval`` evaluations (one forward and one back
+        projection each).  Returns the image with the lowest objective."""
+        xp, A, fov_np = self.xp, self.A, self.fov_np
+        nll = NegPoissonLogL(y)  # evaluated on ybar = A x + s, summed in float64
+        d = np_(diagonal_em_preconditioner(x_start, self.S, prior, mask=self.fov))[
+            fov_np
+        ]
+        d = np.sqrt(np.maximum(d, 1e-12 * d.max()))
+        best = [np.inf, x_start]
+
+        def fun(u):
+            z = np.zeros(self.img_shape, dtype=np.float32)
+            z[fov_np] = d * u
+            x = xp.asarray(z, device=self.dev)
+            yb = A(x) + s
+            f = float(nll(yb)) + float(prior(x))
+            if f < best[0]:
+                best[:] = [f, x]
+            g = A.adjoint(nll.gradient(yb)) + prior.gradient(x)
+            return f, d * np_(g)[fov_np]
+
+        minimize(
+            fun,
+            np_(x_start)[fov_np] / d,
+            jac=True,
+            method="L-BFGS-B",
+            bounds=Bounds(0, np.inf),
+            options={"maxiter": num_eval, "maxfun": num_eval, "ftol": 0.0, "gtol": 0.0},
+        )
+        return best[1]
+
+    # --- probes ------------------------------------------------------------
+
+    def probe_voxels(self, probes, box):
+        """voxel indices of the probe positions (mm); raises if two probes are
+        within ``box`` voxels of each other (they could not be measured in one
+        reconstruction)"""
+        vox = {
+            k: tuple(int(np.argmin(np.abs(c - v))) for c, v in zip(self.coords, p))
+            for k, p in probes.items()
+        }
+        for a, va in vox.items():
+            for b, vb in vox.items():
+                if a < b and all(abs(p - q) <= box for p, q in zip(va, vb)):
+                    raise ValueError(
+                        f"probes {a} and {b} are too close to be measured together"
+                    )
+        return vox
+
+    def probe_image(self, probe_vox, x_ref, amp):
+        """single-voxel probes of ``amp`` times x_ref at the probe voxels"""
+        e = np.zeros(self.img_shape, np.float32)
+        for v in probe_vox.values():
+            e[v] = amp * float(x_ref[v])
+        return self.xp.asarray(e, device=self.dev)
+
+    def post_filter_for_target(self, response, voxel, target_fwhm_mm, box):
+        """FWHM (mm) of the Gaussian post-filter that gives ``response`` the
+        measured transaxial resolution ``target_fwhm_mm`` at ``voxel``
+        (bisection; 0 if the response is already blurrier)"""
+        r = self.xp.asarray(response.astype(np.float32), device=self.dev)
+        lo, hi = 0.0, 20.0
+        for _ in range(25):
+            mid = 0.5 * (lo + hi)
+            f = measured_resolution(
+                np_(self.smooth(r, mid)), voxel, self.voxel_size, box=box
+            )[:2].mean()
+            lo, hi = (mid, hi) if f < target_fwhm_mm else (lo, mid)
+        return 0.5 * (lo + hi)
+
+    # --- noise metrics -----------------------------------------------------
+
+    def regions(self):
+        """uniform background region (for the CoV), cores of the hot and cold
+        regions, and the region outside the body (at least 3 voxels away)"""
+        X, Y, Z = self.X, self.Y, self.Z
+        uni = (((X + 40) / 25) ** 2 + ((Y + 45) / 20) ** 2 <= 1) & (np.abs(Z) < 15)
+        hot = ((X + 50) ** 2 + (Y - 20) ** 2 <= 15**2) & (np.abs(Z) < 15)
+        cold = (((X - 60) / 20) ** 2 + ((Y + 15) / 15) ** 2 <= 1) & (np.abs(Z) < 15)
+        outside = ~binary_dilation(self.body, iterations=3) & self.fov_np
+        return uni, hot, cold, outside
+
+    def isolated_hot_voxels(self, x):
+        """number of voxels with no neighbour above half their value that are
+        above 3 times the median in the body (inside), or above that median
+        (outside, at least 3 voxels from the body)"""
+        fp = np.ones((3, 3, 3), bool)
+        fp[1, 1, 1] = False
+        med = np.median(x[self.body])
+        iso = maximum_filter(x, footprint=fp, mode="constant") < 0.5 * x
+        outside = self.regions()[3]
+        return int((iso & self.body & (x > 3 * med)).sum()), int(
+            (iso & outside & (x > med)).sum()
+        )
+
+    # --- figures -----------------------------------------------------------
+
+    def _extents(self):
+        c = self.coords
+        return [c[0][0], c[0][-1], c[1][0], c[1][-1]], [
+            c[0][0],
+            c[0][-1],
+            c[2][0],
+            c[2][-1],
+        ]
+
+    def show_phantom(self, probes, probe_vox):
+        """activity (transaxial and coronal) with the probes, and attenuation"""
+        ext, ext_xz = self._extents()
+        iz, iy0 = self.img_shape[2] // 2, probe_vox["centre"][1]
+        fig, ax = plt.subplot_mosaic(
+            [["act", "mu"], ["cor", "cor"]],
+            figsize=(10, 6.2),
+            layout="constrained",
+            height_ratios=[1, 0.45],
+        )
+        ax["act"].imshow(
+            self.x_true_np[:, :, iz].T, origin="lower", cmap="Greys", extent=ext
+        )
+        ax["mu"].imshow(
+            self.mu_np[:, :, iz].T, origin="lower", cmap="Greys", extent=ext
+        )
+        ax["cor"].imshow(
+            self.x_true_np[:, iy0, :].T, origin="lower", cmap="Greys", extent=ext_xz
+        )
+        for name, (px, py, pz) in probes.items():
+            ax["act"].plot(px, py, "o", mfc="none", mec=EXAMPLE_COLORS[0], ms=9, mew=2)
+            ax["act"].annotate(
+                name + (f" (z = {pz:g} mm)" if pz else ""),
+                (px, py),
+                xytext=(6, 6),
+                textcoords="offset points",
+                color=EXAMPLE_COLORS[0],
+                fontsize="small",
+            )
+            ax["cor"].plot(
+                px, pz, "o", mfc="none", mec=EXAMPLE_COLORS[0], ms=7, mew=1.5
+            )
+        ax["act"].set_title("activity (transaxial, z = 0) and probe positions")
+        ax["mu"].set_title("attenuation")
+        ax["cor"].set_title(
+            "activity (coronal, y = 0), probes projected onto this plane"
+        )
+        for a in ("act", "mu", "cor"):
+            ax[a].set_xlabel("x (mm)")
+            ax[a].set_ylabel("z (mm)" if a == "cor" else "y (mm)")
+        return fig
+
+    def show_responses(self, responses, probe_vox, half_width=12):
+        """per method (rows: transaxial x-y and coronal x-z slice) and probe
+        (columns): the response around the probe, normalised to its value at
+        the probe"""
+        names = list(probe_vox)
+        fig, axs = plt.subplots(
+            2 * len(responses),
+            len(names),
+            figsize=(13, 3.2 * len(responses)),
+            layout="constrained",
+            height_ratios=[1, 0.75] * len(responses),
+        )
+        w = (half_width + 0.5) * self.voxel_size[0]
+        z = self.coords[2]
+        for i, (method, d) in enumerate(responses.items()):
+            for j, k in enumerate(names):
+                v = probe_vox[k]
+                sx = slice(v[0] - half_width, v[0] + half_width + 1)
+                sy = slice(v[1] - half_width, v[1] + half_width + 1)
+                for row, crop, e in (
+                    (2 * i, d[sx, sy, v[2]], [-w, w, -w, w]),
+                    (
+                        2 * i + 1,
+                        d[sx, v[1], :],
+                        [-w, w, z[0] - z[v[2]], z[-1] - z[v[2]]],
+                    ),
+                ):
+                    axs[row, j].imshow(
+                        crop.T / d[v],
+                        origin="lower",
+                        cmap="Greys",
+                        vmin=-0.1,
+                        vmax=1,
+                        extent=e,
+                    )
+                    axs[row, j].set_xticks([])
+                    axs[row, j].set_yticks([])
+                axs[0, j].set_title(k)
+            axs[2 * i, 0].set_ylabel(f"{method}\nx-y", fontsize="small")
+            axs[2 * i + 1, 0].set_ylabel("x-z", fontsize="small")
+        return fig
+
+    def show_images(self, images, iy, vmax=2.5):
+        """transaxial (z = 0) and coronal (y = coords[1][iy]) slices of images
+        in units of the true activity"""
+        ext, ext_xz = self._extents()
+        fig, axs = plt.subplots(
+            2,
+            len(images),
+            figsize=(4 * len(images), 4.2),
+            layout="constrained",
+            height_ratios=[1, 0.3],
+            squeeze=False,
+        )
+        kw = {"origin": "lower", "cmap": "Greys", "vmin": 0, "vmax": vmax}
+        for j, (title, x) in enumerate(images.items()):
+            axs[0, j].imshow(x[:, :, self.img_shape[2] // 2].T, extent=ext, **kw)
+            axs[0, j].set_ylim(-100, 100)
+            axs[1, j].imshow(x[:, iy, :].T, extent=ext_xz, **kw)
+            axs[0, j].set_title(title, fontsize="small")
+            for a in axs[:, j]:
+                a.set_xticks([])
+                a.set_yticks([])
+        axs[0, 0].set_ylabel("transaxial", fontsize="small")
+        axs[1, 0].set_ylabel("coronal", fontsize="small")
+        return fig
