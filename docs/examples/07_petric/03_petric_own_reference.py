@@ -272,9 +272,25 @@ def rdp(beta: float) -> RelativeDifferencePrior:
 # target follows from a bisection.  We use a voxel of typical activity near
 # the centre of the object (:func:`representative_voxel` in ``utils.py``)
 # and the mean of the resolution along x and y (the axial resolution is
-# usually much finer).  On PETRIC 1 data, 10 mm gives :math:`\beta` = 0.006
-# for the mMR; 8 mm (:math:`\beta` = 0.002) gives noisy images that
-# converge slowly.
+# usually much finer).
+#
+# **In practice** (PETRIC 1 data, ``kappa_mode = "uniform"``, converged):
+# :math:`\beta`, and in brackets the isolated hot voxels outside the object
+# (as in section 3):
+#
+# ===========  ================  ===============  ==================
+# target       Siemens mMR NEMA  GE DMI4 NEMA     Siemens Vision600
+#                                                 Hoffman
+# ===========  ================  ===============  ==================
+# 8 mm         0.0021 (129)      0.014 (77)       0.050 (0)
+# 10 mm        0.0057 (0)        0.029 (8)        0.100 (0)
+# 12 mm        0.012 (0)         0.051 (2)        0.175 (0)
+# ===========  ================  ===============  ==================
+#
+# At 8 mm the prior is too weak for the count level of the mMR and DMI4
+# data: the background becomes noisy, and single voxels inside and outside
+# the object run away (a single high voxel costs the RDP only about linearly
+# in its height).  10 mm is the default.
 
 voxel = representative_voxel(x_s)
 F_hat, R_hat = lir_spectra(A_k, s_k, x_s, rdp(1.0), voxel)
