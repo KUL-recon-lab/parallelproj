@@ -416,22 +416,35 @@ plt.show()
 # measures the frequencies perpendicular to its direction: every LOR measures
 # axial frequencies, but a transaxial frequency only the LORs perpendicular to
 # it.  (And our voxels are 2.0 mm axially, 2.5 mm transaxially.)  We set the
-# target only for the transaxial resolution.
+# target only for the transaxial resolution.  The figure shows the
+# resolution per axis for MAP with the designed :math:`\kappa` (filled
+# circles) and for post-smoothed OSEM (open squares).
 
 fig, ax = plt.subplots(figsize=(10, 3.6), layout="constrained")
 for a, lab in enumerate(("x", "y", "z")):
+    xs_ = np.arange(len(names)) + 0.2 * (a - 1)
     ax.plot(
-        np.arange(len(names)) + 0.15 * (a - 1),
+        xs_ - 0.04,
         [meas[METHODS[2]][1.0][k][a] for k in names],
         "o",
         ms=8,
         color=EXAMPLE_COLORS[a],
-        label=lab,
+        label=f"{lab}, {METHODS[2]}",
+    )
+    ax.plot(
+        xs_ + 0.04,
+        [meas[METHODS[0]][1.0][k][a] for k in names],
+        "s",
+        ms=8,
+        mfc="none",
+        mec=EXAMPLE_COLORS[a],
+        mew=1.5,
+        label=f"{lab}, {METHODS[0]}",
     )
 ax.set_xticks(range(len(names)), names)
 ax.set_ylabel("resolution (mm)")
-ax.set_title(f"{METHODS[2]}: resolution per axis")
-ax.legend(ncols=3)
+ax.set_title("noise-free data: resolution per axis")
+ax.legend(ncols=3, fontsize="small")
 plt.show()
 
 # %%
