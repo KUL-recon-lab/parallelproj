@@ -395,6 +395,16 @@ Changes
 Documentation
 ~~~~~~~~~~~~~
 
+- **New example: MAP reconstruction at a uniform target resolution**
+  (``03_algorithms/09_map_target_resolution.py``, part of `#208
+  <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_).  A 3D TOF
+  scanner with an elliptical body: predict the resolution of MAP
+  reconstruction with :mod:`parallelproj.resolution`, measure it with probes,
+  design :math:`\kappa` for uniform resolution (quadratic prior and RDP) and
+  compare with post-smoothed OSEM, including anisotropy, contrast dependence
+  and low counts.  Not executed on Read the Docs (minutes on a GPU, hours on
+  a CPU).
+
 - **Shorter documentation build.** (`#169
   <https://github.com/KUL-recon-lab/parallelproj/issues/169>`_) The six slowest
   iterative examples run fewer iterations on the CPU (as on Read the Docs) and
