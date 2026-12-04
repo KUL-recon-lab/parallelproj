@@ -24,6 +24,23 @@ from parallelproj._examples_utils import EXAMPLE_COLORS
 from parallelproj.functions import NegPoissonLogL, diagonal_em_preconditioner
 from parallelproj.resolution import measured_resolution
 
+#: probe positions (mm) used by the resolution examples: centre, near the
+#: left, right and top edges of the body, in the hot and in the cold region,
+#: at the axial end of the scanner (z = -20 mm) and in the uniform background
+#: region where the noise is measured
+PROBES = {
+    "centre": (15.0, 0.0, 0.0),
+    "left": (-90.0, -30.0, 0.0),
+    "right": (120.0, 25.0, 0.0),
+    "top": (15.0, 70.0, 0.0),
+    "hot": (-50.0, 20.0, 0.0),
+    "cold": (60.0, -15.0, 0.0),
+    "axial end": (60.0, 40.0, -20.0),
+    "background": (-40.0, -45.0, 0.0),
+}
+#: half width (voxels) of the box in which a probe response is measured
+LSF_BOX = 15
+
 
 def np_(x) -> np.ndarray:
     """array of any backend -> NumPy float64"""
@@ -275,6 +292,31 @@ class ResolutionPhantom:
         )
 
     # --- figures -----------------------------------------------------------
+
+    def show_resolution_per_axis(self, meas, names, target_fwhm_mm=None):
+        """measured resolution per axis (one panel each) at the probes, for
+        several methods (``meas[method][probe]`` = resolution in x, y, z)"""
+        fig, axs = plt.subplots(
+            1, 3, figsize=(13, 3.8), layout="constrained", sharey=True
+        )
+        markers = "os^Dv"
+        for a, (ax, lab) in enumerate(zip(axs, "xyz")):
+            for i, (method, m) in enumerate(meas.items()):
+                ax.plot(
+                    np.arange(len(names)) + 0.12 * (i - (len(meas) - 1) / 2),
+                    [m[k][a] for k in names],
+                    markers[i % len(markers)],
+                    ms=7,
+                    color=EXAMPLE_COLORS[i],
+                    label=method,
+                )
+            if target_fwhm_mm is not None:
+                ax.axhline(target_fwhm_mm, color="0.5", lw=1, ls="--")
+            ax.set_xticks(range(len(names)), names, rotation=45, ha="right")
+            ax.set_title(f"resolution along {lab}")
+        axs[0].set_ylabel("resolution (mm)")
+        axs[0].legend(fontsize="small")
+        return fig
 
     def _extents(self):
         c = self.coords
