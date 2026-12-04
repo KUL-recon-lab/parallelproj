@@ -27,6 +27,7 @@ import line (expand *import statement*):
     PET TOF parameters <api_tof>
     Linear operators <api_operators>
     Functions <api_functions>
+    Resolution of MAP reconstruction <api_resolution>
     PET sinogram symmetries <api_pet_sino_symmetries>
     PET LM Unlisting <api_pet_unlist>
     Data <api_data>
