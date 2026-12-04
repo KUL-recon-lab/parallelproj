@@ -458,7 +458,7 @@ def measured_resolution(d, v):
 # difference of the two runs comes from the probes, not from the algorithm.
 
 
-def objective(prior, x, y_k, s_k):
+def objective(prior, x, y_k, s_k, backproject=True):
     """Objective (Kullback-Leibler divergence + prior, in float64, zero data
     term for a perfect fit, to keep the rounding error small) and the subset
     back projections A_k^T (y_k / ybar_k) at x."""
@@ -474,7 +474,8 @@ def objective(prior, x, y_k, s_k):
             + xp.where(pos, y64 * xp.log(xp.where(pos, y64, 1.0) / yb64), 0.0)
         )
         obj += float(xp.sum(kl))
-        r.append(A_sub[k].adjoint(y_k[k] / yb))
+        if backproject:
+            r.append(A_sub[k].adjoint(y_k[k] / yb))
     return obj, r
 
 
@@ -493,8 +494,9 @@ def solve(prior, y, s_, x_start, epochs, seed=0, mode=None, history=None):
     At low counts, with few counts per subset, plain SVRG with step size 1
     can diverge.
 
-    If history is a list, (epoch, objective) is appended at every anchor and
-    at the end (one extra pass)."""
+    The objective is also checked after the last epoch (one extra forward
+    pass): if it increased, the last anchor is returned.  If history is a
+    list, (epoch, objective) is appended at every anchor and at the end."""
     mode = precond_update if mode is None else mode
     y_k = [y[sl] for sl in slices]
     s_k = [s_[sl] for sl in slices]
@@ -522,8 +524,11 @@ def solve(prior, y, s_, x_start, epochs, seed=0, mode=None, history=None):
                 A_sub[k].adjoint(y_k[k] / yb) - r_anchor[k]
             )
             x = xp.clip(x - step * p * (g + prior.gradient(x)), 0, None)
+    obj = objective(prior, x, y_k, s_k, backproject=False)[0]
+    if obj > last["obj"] + 1e-6 * abs(last["obj"]):
+        x, obj = last["x"], last["obj"]
     if history is not None:
-        history.append((epochs, objective(prior, x, y_k, s_k)[0]))
+        history.append((epochs, obj))
     if step < 1:
         print(f"  SVRG ({mode}): step size reduced to {step:g}")
     return x
@@ -720,16 +725,16 @@ for method, r in res.items():
 # transaxial resolution (mm)  centre  left  right  top  hot  cold  axial end  background
 # ==========================  ======  ====  =====  ===  ===  ====  =========  ==========
 # OSEM + filter (5.32 mm)     6.0     6.2   6.5    5.8  6.0  7.0   6.2        6.2
-# quadratic, no kappa         6.0     5.0   5.7    5.3  7.9  4.4   8.7        5.9
-# quadratic, designed kappa   5.9     6.6   6.5    5.8  6.2  5.7   6.0        6.2
-# RDP, designed kappa         5.8     6.7   6.5    5.4  6.2  5.7   5.9        6.3
+# quadratic, no kappa         6.0     5.0   5.6    5.3  7.9  4.4   8.7        5.9
+# quadratic, designed kappa   5.9     6.6   6.4    5.8  6.2  5.7   6.0        6.3
+# RDP, designed kappa         5.8     6.7   6.6    5.5  6.2  5.7   5.9        6.3
 # ==========================  ======  ====  =====  ===  ===  ====  =========  ==========
 #
 # - Without :math:`\kappa` the resolution varies by a factor 2 (4.4 to
 #   8.7 mm): the axial end of the scanner (fewer LORs) and the hot region
 #   (more counts, more Poisson noise, less information per count) are much
 #   blurrier, the cold region is sharper.
-# - The designed :math:`\kappa` makes it nearly uniform (5.4 to 6.7 mm), for
+# - The designed :math:`\kappa` makes it nearly uniform (5.5 to 6.7 mm), for
 #   the quadratic prior and for the RDP.  The prediction (open markers)
 #   agrees with the measurement within 0.2 mm in most places; the largest
 #   difference (0.4 mm) is in the cold region, which is small compared with
@@ -825,7 +830,7 @@ plt.show()
 # solution: a 20 times stronger probe gives a 20 times stronger, otherwise
 # identical response.  The RDP penalises relative differences: for the
 # strong probe its curvature is lower and the response is sharper
-# :footcite:p:`Ahn2008`: 4.5 to 5.4 mm instead of 5.4 to 6.7 mm.  OSEM is
+# :footcite:p:`Ahn2008`: 4.5 to 5.4 mm instead of 5.5 to 6.7 mm.  OSEM is
 # nearly linear here (0.2 to 0.6 mm sharper).  "The" resolution of an
 # edge-preserving prior depends on the object.
 
@@ -943,10 +948,10 @@ plt.show()
 # =========  ==============  ====  ===============  ==========================
 # 3e6        OSEM + filter   0.17  0 / 0            0.3
 # 3e6        quadratic       0.20  0 / 0            0.3
-# 3e6        RDP             0.27  140 / 23         2.7
+# 3e6        RDP             0.27  141 / 23         2.7
 # 3e5        OSEM + filter   0.44  0 / 0            2.1
 # 3e5        quadratic       0.55  0 / 0            0.9
-# 3e5        RDP             1.21  470 / 327        7.5
+# 3e5        RDP             1.50  774 / 514        8.3
 # =========  ==============  ====  ===============  ==========================
 #
 # - At the same resolution at the centre, the quadratic prior is slightly
@@ -962,11 +967,12 @@ plt.show()
 #   RDP :math:`\kappa` (0.1 of the mean activity), which gives the cold
 #   region the target resolution, also means less smoothing in cold regions
 #   and outside the body.
-#   The spikes are not an artefact of stopping early: with 150 instead of
-#   50 epochs they get worse (at 3e5 counts: CoV 1.46, 725 / 491 isolated
-#   voxels).  They belong to the RDP solution.
-# - At 3e5 counts, SVRG needed the safeguard (step size reduced to 1/8
-#   for the quadratic prior and 1/16 for the RDP).  Only
+#   The spikes are not an artefact of stopping early: the closer SVRG gets
+#   to the solution, the more spikes (at 3e5 counts, with the preconditioner
+#   updated only at the anchors: CoV 1.21 after 50 epochs, 1.46 after 150;
+#   see also section 8).  They belong to the RDP solution.
+# - At 3e5 counts, SVRG needed the safeguard (step size reduced to 1/2
+#   for the quadratic prior and 1/4 for the RDP).  Only
 #   full-gradient steps with the EM preconditioner (and MAP-EM) are
 #   guaranteed to decrease the objective with step size 1; SVRG converges
 #   only with a step size small compared with the inverse curvature of the
@@ -1027,6 +1033,22 @@ for ax, ((counts, method), problem) in zip(np.atleast_1d(axs), conv_problems.ite
 np.atleast_1d(axs)[0].set_ylabel("(f - f*) / |f*|")
 np.atleast_1d(axs)[0].legend(fontsize="small")
 plt.show()
+
+# %%
+# In our run (GPU, 50 epochs, 14 subsets):
+#
+# - At 3e6 counts all three modes converge alike, to a relative gap of
+#   about 1e-8 (quadratic) and 1e-7 (RDP).
+# - At 3e5 counts the safeguard halves the step size a few times in the
+#   first 20 epochs (the spikes).  For the quadratic prior the modes end
+#   alike (about 1e-6).  For the RDP, updating the preconditioner before
+#   every subset step ends about 4 times closer (2e-5 instead of 7e-5): the
+#   RDP curvature changes quickly in low-activity voxels, and an outdated
+#   preconditioner forces smaller steps.  It costs no projections, so we
+#   use it by default (``precond_update``).
+# - A relative gap of 1e-4 is not converged for the RDP at low counts: the
+#   noise and the number of spikes still grow (section 7).  Fewer subsets
+#   or more epochs help.
 
 # %%
 # **Summary**
