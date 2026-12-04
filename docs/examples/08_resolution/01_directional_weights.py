@@ -302,12 +302,28 @@ METHODS = {
 }
 
 # %%
+# **Predicted resolution at all probes**, for both MAP variants (one forward
+# and one back projection per probe and method).
+
+pred = {}
+for method, make in METHODS.items():
+    if make is not None:
+        prior = make(kappa0, a0, b0)
+        pred[method] = {}
+        for k, v in PROBE_VOX.items():
+            Fk, Hk = lir_spectra(
+                A, s, x_s0, prior, v, voxel_size, window_fwhm_mm=window_fwhm_mm
+            )
+            pred[method][k] = predicted_resolution(Fk, Hk, 1.0, voxel_size)
+
+# %%
 # 4. Noise-free data: resolution per axis
 # ---------------------------------------
 #
 # As in the previous example: reconstruct the data with and without the
 # probes and measure the response at every probe.  The OSEM post-filter is
-# calibrated on the measured transaxial resolution at the centre.
+# calibrated on the measured transaxial resolution at the centre.  Filled
+# markers: measured; open markers: predicted.
 
 meas, resp = {}, {}
 probes = ph.probe_image(PROBE_VOX, x_s0, 1.0)
@@ -332,7 +348,7 @@ for method, make in METHODS.items():
         for k, v in PROBE_VOX.items()
     }
 
-ph.show_resolution_per_axis(meas, names, target_fwhm_mm)
+ph.show_resolution_per_axis(meas, names, target_fwhm_mm, pred=pred)
 plt.show()
 
 print(f"{'resolution x / y / z (mm)':26s}" + "".join(f"{k:>16s}" for k in names))
@@ -349,13 +365,37 @@ ph.show_responses(resp, PROBE_VOX)
 plt.show()
 
 # %%
-# **What to look for.**  With the scalar :math:`\kappa`, y is blurrier than x
-# and z much finer.  The direction factors should bring x and y together at
-# every probe (they are computed per voxel) and z close to the target (it is
-# calibrated at the centre only, so it can drift towards the axial end).
-# The fit with :math:`\cos 2\varphi` and :math:`\sin 2\varphi` is the
-# simplest model of the angular information; where the anisotropy is
-# strong, the factors :math:`g` are clipped at a small positive value.
+# **Profiles** through the centre probe along x, y and z (normalised to the
+# value at the probe).
+
+ph.show_profiles(resp, centre)
+plt.show()
+
+# %%
+# **What to look for.**
+#
+# - With the scalar :math:`\kappa`, y is blurrier than x where the body is
+#   wide (left, right, hot) and z is about twice as fine.  The direction
+#   factors bring x and y together there, and the axial weight brings z
+#   close to the target at most probes.
+# - **Equal MTF50 is not an equal shape.**  Along z, the Fisher spectrum is
+#   nearly flat (every LOR measures axial frequencies) and the quadratic
+#   prior grows like :math:`k_z^2`: the transfer function
+#   :math:`1/(1 + c k_z^2)` belongs to a response that decays exponentially,
+#   a sharp core on long tails (see the coronal slices and the z profile).
+#   In-plane, :math:`\hat F \sim 1/|k|` gives :math:`1/(1 + c|k|^3)` and a
+#   more compact response.  Matching the shape as well would need a prior
+#   that grows faster along z.
+# - The design assumes a locally shift-invariant system and the
+#   :math:`\cos 2\varphi`, :math:`\sin 2\varphi` model of the angular
+#   information; where the anisotropy is strong, the factors :math:`g` are
+#   clipped.  Compare the predicted (open) and measured (filled) markers to
+#   see where these assumptions hold.  The axial weight is calibrated at the
+#   centre only; near the axial end, where the probe is in the second plane,
+#   the z profile is cut off by the end of the image (for every method).
+# - Running the MAP reconstructions with 200 instead of 75 L-BFGS-B
+#   evaluations gives nearly the same responses: the differences are not
+#   due to convergence.
 
 # %%
 # 5. Noisy data

@@ -325,9 +325,10 @@ class ResolutionPhantom:
 
     # --- figures -----------------------------------------------------------
 
-    def show_resolution_per_axis(self, meas, names, target_fwhm_mm=None):
+    def show_resolution_per_axis(self, meas, names, target_fwhm_mm=None, pred=None):
         """measured resolution per axis (one panel each) at the probes, for
-        several methods (``meas[method][probe]`` = resolution in x, y, z)"""
+        several methods (``meas[method][probe]`` = resolution in x, y, z);
+        optional predictions ``pred[method][probe]`` as open markers"""
         fig, axs = plt.subplots(
             1, 3, figsize=(13, 3.8), layout="constrained", sharey=True
         )
@@ -342,11 +343,47 @@ class ResolutionPhantom:
                     color=EXAMPLE_COLORS[i],
                     label=method,
                 )
+                if pred is not None and method in pred:
+                    ax.plot(
+                        np.arange(len(names)) + 0.12 * (i - (len(meas) - 1) / 2),
+                        [pred[method][k][a] for k in names],
+                        markers[i % len(markers)],
+                        ms=11,
+                        mfc="none",
+                        mec=EXAMPLE_COLORS[i],
+                        mew=1.2,
+                    )
             if target_fwhm_mm is not None:
                 ax.axhline(target_fwhm_mm, color="0.5", lw=1, ls="--")
             ax.set_xticks(range(len(names)), names, rotation=45, ha="right")
             ax.set_title(f"resolution along {lab}")
         axs[0].set_ylabel("resolution (mm)")
+        axs[0].legend(fontsize="small")
+        return fig
+
+    def show_profiles(self, responses, voxel, half_width=12):
+        """profiles of the responses through ``voxel`` along x, y and z,
+        normalised to the value at the voxel"""
+        fig, axs = plt.subplots(
+            1, 3, figsize=(13, 3.4), layout="constrained", sharey=True
+        )
+        for a, (ax, lab) in enumerate(zip(axs, "xyz")):
+            lo = max(voxel[a] - half_width, 0)
+            hi = min(voxel[a] + half_width + 1, self.img_shape[a])
+            r = (np.arange(lo, hi) - voxel[a]) * self.voxel_size[a]
+            for i, (method, d) in enumerate(responses.items()):
+                sl = list(voxel)
+                sl[a] = slice(lo, hi)
+                ax.plot(
+                    r,
+                    d[tuple(sl)] / d[voxel],
+                    ".-",
+                    color=EXAMPLE_COLORS[i],
+                    label=method,
+                )
+            ax.axhline(0, color="0.5", lw=0.8)
+            ax.set_xlabel(f"{lab} (mm)")
+            ax.set_title(f"profile along {lab}")
         axs[0].legend(fontsize="small")
         return fig
 
