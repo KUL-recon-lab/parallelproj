@@ -97,6 +97,7 @@ res_fwhm_mm = 4.0  # image-based resolution model (data AND reconstruction)
 num_subsets, osem_epochs = 14, 4  # subsets (OSEM and SVRG), OSEM epochs
 kappa_filter_fwhm_mm = 8.0  # smoothing of the pilot image for kappa
 rdp_gamma, rdp_floor = 2.0, 0.1  # RDP edge preservation, floor of its kappa
+precond_update = "subset"  # SVRG preconditioner update: "anchor", "epoch", "subset"
 window_fwhm_mm = 60.0  # window of the local Fourier analysis (section 3)
 probe_amps = (1.0, 20.0)  # probe amplitudes relative to the local activity
 counts_high = 3e7  # count level of the noise-free part (sets the Fisher information)
@@ -460,7 +461,9 @@ def measured_resolution(d, v):
 def solve(prior, y, s_, x_start, epochs, seed=0):
     """SVRG for min_x D(A x + s; y) + prior(x), x >= 0: an anchor every second
     epoch (all subset back projections stored, full preconditioned step,
-    preconditioner update), variance-reduced subset steps.
+    preconditioner update), variance-reduced subset steps.  The diagonal
+    preconditioner needs no projections; precond_update sets whether it is
+    recomputed only at the anchors, every epoch, or before every subset step.
 
     Safeguard: the objective is evaluated at every anchor (from the forward
     projections of the anchor pass, almost free).  If it increased since the
@@ -495,14 +498,19 @@ def solve(prior, y, s_, x_start, epochs, seed=0):
             p = diagonal_em_preconditioner(x, S, prior, mask=fov)
             last = {"x": x, "r": r_anchor, "obj": obj}
             x = xp.clip(x - step * p * (grad_anchor + prior.gradient(x)), 0, None)
+        elif precond_update == "epoch":
+            p = diagonal_em_preconditioner(x, S, prior, mask=fov)
         for k in rng_.permutation(num_subsets):
+            if precond_update == "subset":
+                p = diagonal_em_preconditioner(x, S, prior, mask=fov)
             yb = A_sub[k](x) + s_k[k]
             g = grad_anchor - num_subsets * (
                 A_sub[k].adjoint(y_k[k] / yb) - r_anchor[k]
             )
             x = xp.clip(x - step * p * (g + prior.gradient(x)), 0, None)
-    if step < 1:
-        print(f"  SVRG: step size reduced to {step:g}")
+    print(
+        f"  SVRG ({precond_update}): objective at last anchor {last['obj']:.6e}, step {step:g}"
+    )
     return x
 
 
