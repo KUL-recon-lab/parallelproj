@@ -48,6 +48,21 @@ signature changes are new optional arguments.  The following changes of
 New features
 ~~~~~~~~~~~~
 
+- **Resolution of MAP reconstruction:** new module
+  :mod:`parallelproj.resolution` (part of `#208
+  <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_).
+  :func:`.lir_spectra` and :func:`.predicted_resolution` predict the
+  resolution of a MAP reconstruction from a local Fourier analysis of the
+  Fisher information and the prior Hessian (one forward and one back
+  projection per voxel); :func:`.beta_for_target_resolution` chooses
+  :math:`\beta` for a target resolution; :func:`.measured_resolution`
+  measures the resolution of a probe response; :func:`.approximate_fisher_diagonal`
+  and :func:`.kappa_for_uniform_resolution` give spatially variant prior
+  weights :math:`\kappa` for uniform resolution with a quadratic prior or
+  the relative difference prior (then :math:`\beta` is unit-free).
+  Resolution is quoted as the FWHM of the Gaussian with the same MTF50
+  (:func:`.mtf50_fwhm`).
+
 - **Tabulated TOF kernels and per-LOR TOF parameters.** (`#166
   <https://github.com/KUL-recon-lab/parallelproj/issues/166>`_)
 
