@@ -464,9 +464,11 @@ def solve(prior, y, s_, x_start, epochs, seed=0):
 
     Safeguard: the objective is evaluated at every anchor (from the forward
     projections of the anchor pass, almost free).  If it increased since the
-    last anchor, we return to that anchor and halve the step size.  At low
-    counts, with few counts per subset, plain SVRG with step size 1 can
-    diverge."""
+    last anchor by more than a relative 1e-6 (rounding: close to convergence
+    the changes are tiny), we return to that anchor and halve the step size.
+    At low counts, with few counts per subset, plain SVRG with step size 1
+    can diverge.  The data term is evaluated in float64 as the Kullback-Leibler
+    divergence (zero for a perfect fit), to keep the rounding error small."""
     y_k = [y[sl] for sl in slices]
     s_k = [s_[sl] for sl in slices]
     rng_ = np.random.default_rng(seed)
@@ -476,9 +478,17 @@ def solve(prior, y, s_, x_start, epochs, seed=0):
             r_anchor, obj = [], float(prior(x))
             for k in range(num_subsets):
                 yb = A_sub[k](x) + s_k[k]
-                obj += float(xp.sum(xp.astype(yb - y_k[k] * xp.log(yb), xp.float64)))
+                yb64 = xp.astype(yb, xp.float64)
+                y64 = xp.astype(y_k[k], xp.float64)
+                pos = y64 > 0
+                kl = (
+                    yb64
+                    - y64
+                    + xp.where(pos, y64 * xp.log(xp.where(pos, y64, 1.0) / yb64), 0.0)
+                )
+                obj += float(xp.sum(kl))
                 r_anchor.append(A_sub[k].adjoint(y_k[k] / yb))
-            if last is not None and obj > last["obj"]:
+            if last is not None and obj > last["obj"] + 1e-6 * abs(last["obj"]):
                 step /= 2  # diverging: back to the last anchor, smaller steps
                 x, r_anchor, obj = last["x"], last["r"], last["obj"]
             grad_anchor = S - sum(r_anchor)
@@ -928,6 +938,9 @@ plt.show()
 #   RDP :math:`\kappa` (0.1 of the mean activity), which gives the cold
 #   region the target resolution, also means less smoothing in cold regions
 #   and outside the body.
+#   The spikes are not an artefact of stopping early: with 150 instead of
+#   50 epochs they get worse (at 3e5 counts: CoV 1.46, 725 / 491 isolated
+#   voxels).  They belong to the RDP solution.
 # - At 3e5 counts, SVRG needed the safeguard (step size reduced to 1/8
 #   for the quadratic prior and 1/16 for the RDP).  Only
 #   full-gradient steps with the EM preconditioner (and MAP-EM) are
