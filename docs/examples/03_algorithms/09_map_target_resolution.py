@@ -683,28 +683,29 @@ for method, r in res.items():
 # %%
 # In our run (GPU):
 #
-# ==========================  ======  ====  =====  ===  ===  ====  =========
-# transaxial resolution (mm)  centre  left  right  top  hot  cold  axial end
-# ==========================  ======  ====  =====  ===  ===  ====  =========
-# OSEM + filter (5.96 mm)     6.0     6.2   6.3    5.9  6.1  6.5   6.1
-# quadratic, no kappa         6.0     5.2   5.7    5.3  7.9  4.4   8.6
-# quadratic, designed kappa   5.9     6.5   6.6    5.8  6.2  5.7   6.0
-# RDP, designed kappa         5.8     6.7   6.5    5.6  6.2  5.7   5.9
-# ==========================  ======  ====  =====  ===  ===  ====  =========
+# ==========================  ======  ====  =====  ===  ===  ====  =========  ==========
+# transaxial resolution (mm)  centre  left  right  top  hot  cold  axial end  background
+# ==========================  ======  ====  =====  ===  ===  ====  =========  ==========
+# OSEM + filter (5.32 mm)     6.0     6.2   6.5    5.8  6.0  7.0   6.2        6.2
+# quadratic, no kappa         6.0     5.0   5.7    5.3  7.9  4.4   8.7        5.9
+# quadratic, designed kappa   5.9     6.6   6.5    5.8  6.2  5.7   6.0        6.2
+# RDP, designed kappa         5.8     6.7   6.5    5.4  6.2  5.7   5.9        6.3
+# ==========================  ======  ====  =====  ===  ===  ====  =========  ==========
 #
 # - Without :math:`\kappa` the resolution varies by a factor 2 (4.4 to
-#   8.6 mm): the axial end of the scanner (fewer LORs) and the hot region
+#   8.7 mm): the axial end of the scanner (fewer LORs) and the hot region
 #   (more counts, more Poisson noise, less information per count) are much
 #   blurrier, the cold region is sharper.
-# - The designed :math:`\kappa` makes it nearly uniform (5.7 to 6.7 mm), for
+# - The designed :math:`\kappa` makes it nearly uniform (5.4 to 6.7 mm), for
 #   the quadratic prior and for the RDP.  The prediction (open markers)
-#   agrees with the measurement within 0.2 mm, except in the cold region
-#   (0.4 mm), which is small compared with the window of the local Fourier
-#   analysis.
-# - Post-smoothed OSEM is about as uniform (5.9 to 6.5 mm) without any
+#   agrees with the measurement within 0.2 mm in most places; the largest
+#   difference (0.4 mm) is in the cold region, which is small compared with
+#   the window of the local Fourier analysis.
+# - Post-smoothed OSEM is nearly as uniform (5.8 to 7.0 mm) without any
 #   design: the EM step :math:`x / A^T 1` is normalised by the sensitivity,
 #   so after a few epochs every region has converged about equally far.
-#   MAP needs the designed :math:`\kappa` to match this.
+#   It is blurrier in the cold region, where OSEM converges slowly.  MAP
+#   needs the designed :math:`\kappa` to match this.
 #
 # **The responses.**  Each column a probe, each pair of rows a method: the
 # transaxial (x-y) and the coronal (x-z) slice through the probe, 62.5 mm
@@ -791,8 +792,8 @@ plt.show()
 # solution: a 20 times stronger probe gives a 20 times stronger, otherwise
 # identical response.  The RDP penalises relative differences: for the
 # strong probe its curvature is lower and the response is sharper
-# :footcite:p:`Ahn2008`: 4.5 to 5.4 mm instead of 5.6 to 6.7 mm.  OSEM is
-# nearly linear here (0.1 to 0.3 mm sharper).  "The" resolution of an
+# :footcite:p:`Ahn2008`: 4.5 to 5.4 mm instead of 5.4 to 6.7 mm.  OSEM is
+# nearly linear here (0.2 to 0.6 mm sharper).  "The" resolution of an
 # edge-preserving prior depends on the object.
 
 print(f"{'transaxial resolution (mm)':34s}" + "".join(f"{k:>11s}" for k in names))
@@ -908,10 +909,10 @@ plt.show()
 # =========  ==============  ====  ===============  ==========================
 # 3e6        OSEM + filter   0.17  0 / 0            0.3
 # 3e6        quadratic       0.20  0 / 0            0.3
-# 3e6        RDP             0.26  145 / 23         2.7
-# 3e5        OSEM + filter   0.49  0 / 0            0.6
-# 3e5        quadratic       0.56  0 / 0            0.8
-# 3e5        RDP             1.27  517 / 173        6.7
+# 3e6        RDP             0.27  140 / 23         2.7
+# 3e5        OSEM + filter   0.44  0 / 0            2.1
+# 3e5        quadratic       0.55  0 / 0            0.9
+# 3e5        RDP             1.21  470 / 327        7.5
 # =========  ==============  ====  ===============  ==========================
 #
 # - At the same resolution at the centre, the quadratic prior is slightly
@@ -927,7 +928,8 @@ plt.show()
 #   RDP :math:`\kappa` (0.1 of the mean activity), which gives the cold
 #   region the target resolution, also means less smoothing in cold regions
 #   and outside the body.
-# - At 3e5 counts, SVRG needed the safeguard (step size reduced).  Only
+# - At 3e5 counts, SVRG needed the safeguard (step size reduced to 1/8
+#   for the quadratic prior and 1/16 for the RDP).  Only
 #   full-gradient steps with the EM preconditioner (and MAP-EM) are
 #   guaranteed to decrease the objective with step size 1; SVRG converges
 #   only with a step size small compared with the inverse curvature of the
