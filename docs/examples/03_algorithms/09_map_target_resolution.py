@@ -243,15 +243,25 @@ for a, va in PROBE_VOX.items():
                 f"probes {a} and {b} are too close to be measured together"
             )
 
-fig, ax = plt.subplots(1, 2, figsize=(10, 3.6), layout="constrained")
-ext = [coords[0][0], coords[0][-1], coords[1][0], coords[1][-1]]
-ax[0].imshow(
+ext = [coords[0][0], coords[0][-1], coords[1][0], coords[1][-1]]  # x-y
+ext_xz = [coords[0][0], coords[0][-1], coords[2][0], coords[2][-1]]  # x-z
+iy0 = PROBE_VOX["centre"][1]
+fig, ax = plt.subplot_mosaic(
+    [["act", "mu"], ["cor", "cor"]],
+    figsize=(10, 6.2),
+    layout="constrained",
+    height_ratios=[1, 0.45],
+)
+ax["act"].imshow(
     x_true_np[:, :, img_shape[2] // 2].T, origin="lower", cmap="Greys", extent=ext
 )
-ax[1].imshow(mu_np[:, :, img_shape[2] // 2].T, origin="lower", cmap="Greys", extent=ext)
+ax["mu"].imshow(
+    mu_np[:, :, img_shape[2] // 2].T, origin="lower", cmap="Greys", extent=ext
+)
+ax["cor"].imshow(x_true_np[:, iy0, :].T, origin="lower", cmap="Greys", extent=ext_xz)
 for name, (px, py, pz) in PROBES.items():
-    ax[0].plot(px, py, "o", mfc="none", mec=EXAMPLE_COLORS[0], ms=9, mew=2)
-    ax[0].annotate(
+    ax["act"].plot(px, py, "o", mfc="none", mec=EXAMPLE_COLORS[0], ms=9, mew=2)
+    ax["act"].annotate(
         name + (f" (z = {pz:g} mm)" if pz else ""),
         (px, py),
         xytext=(6, 6),
@@ -259,11 +269,15 @@ for name, (px, py, pz) in PROBES.items():
         color=EXAMPLE_COLORS[0],
         fontsize="small",
     )
-ax[0].set_title("activity and probe positions")
-ax[1].set_title("attenuation")
-for a in ax:
-    a.set_xlabel("x (mm)")
-    a.set_ylabel("y (mm)")
+    ax["cor"].plot(px, pz, "o", mfc="none", mec=EXAMPLE_COLORS[0], ms=7, mew=1.5)
+ax["act"].set_title("activity (transaxial, z = 0) and probe positions")
+ax["mu"].set_title("attenuation")
+ax["cor"].set_title("activity (coronal, y = 0), probes projected onto this plane")
+for a in ("act", "mu"):
+    ax[a].set_xlabel("x (mm)")
+    ax[a].set_ylabel("y (mm)")
+ax["cor"].set_xlabel("x (mm)")
+ax["cor"].set_ylabel("z (mm)")
 plt.show()
 
 # %%
@@ -692,22 +706,48 @@ for method, r in res.items():
 #   so after a few epochs every region has converged about equally far.
 #   MAP needs the designed :math:`\kappa` to match this.
 #
-# **The responses.**  Each column a probe, each row a method (transaxial
-# slice through the probe, normalised to its maximum).
+# **The responses.**  Each column a probe, each pair of rows a method: the
+# transaxial (x-y) and the coronal (x-z) slice through the probe, 62.5 mm
+# wide, normalised to the value at the probe.  The coronal slices show the
+# whole axial FOV (44 mm): the responses are much narrower in z.
 
-fig, axs = plt.subplots(len(res), len(names), figsize=(12, 7), layout="constrained")
+fig, axs = plt.subplots(
+    2 * len(res),
+    len(names),
+    figsize=(13, 13),
+    layout="constrained",
+    height_ratios=[1, 0.75] * len(res),
+)
 for i, (method, r) in enumerate(res.items()):
     for j, k in enumerate(names):
         v = PROBE_VOX[k]
-        crop = r["resp"][1.0][v[0] - 12 : v[0] + 13, v[1] - 12 : v[1] + 13, v[2]]
-        axs[i, j].imshow(
-            crop.T / crop.max(), origin="lower", cmap="Greys", vmin=-0.1, vmax=1
-        )
-        axs[i, j].set_xticks([])
-        axs[i, j].set_yticks([])
+        d = r["resp"][1.0]
+        xs_ = slice(v[0] - 12, v[0] + 13)
+        e_xy = [-31.25, 31.25, -31.25, 31.25]
+        e_xz = [
+            -31.25,
+            31.25,
+            coords[2][0] - coords[2][v[2]],
+            coords[2][-1] - coords[2][v[2]],
+        ]
+        for row, crop, e in (
+            (2 * i, d[xs_, v[1] - 12 : v[1] + 13, v[2]], e_xy),  # transaxial (x-y)
+            (2 * i + 1, d[xs_, v[1], :], e_xz),  # coronal (x-z)
+        ):
+            axs[row, j].imshow(
+                crop.T / d[v],
+                origin="lower",
+                cmap="Greys",
+                vmin=-0.1,
+                vmax=1,
+                extent=e,
+            )
+            axs[row, j].set_xticks([])
+            axs[row, j].set_yticks([])
         if i == 0:
-            axs[i, j].set_title(k)
-    axs[i, 0].set_ylabel(method, fontsize="small")
+            axs[0, j].set_title(k)
+    axs[2 * i, 0].set_ylabel(f"{method}\nx-y", fontsize="small")
+    axs[2 * i + 1, 0].set_ylabel("x-z", fontsize="small")
 plt.show()
 
 # %%
@@ -840,21 +880,24 @@ for counts in counts_low:
         )
 
 fig, axs = plt.subplots(
-    len(counts_low), 3, figsize=(12, 3.2 * len(counts_low)), layout="constrained"
+    2 * len(counts_low),
+    3,
+    figsize=(12, 4.2 * len(counts_low)),
+    layout="constrained",
+    height_ratios=[1, 0.3] * len(counts_low),
 )
 for i, counts in enumerate(counts_low):
     for j, (method, xn) in enumerate(low[counts].items()):
-        axs[i, j].imshow(
-            xn[:, :, img_shape[2] // 2].T,
-            origin="lower",
-            cmap="Greys",
-            vmin=0,
-            vmax=2.5,
-            extent=ext,
-        )
-        axs[i, j].set_title(f"{method}, {counts:.0e} counts", fontsize="small")
-        axs[i, j].set_xticks([])
-        axs[i, j].set_yticks([])
+        kw = {"origin": "lower", "cmap": "Greys", "vmin": 0, "vmax": 2.5}
+        axs[2 * i, j].imshow(xn[:, :, img_shape[2] // 2].T, extent=ext, **kw)
+        axs[2 * i, j].set_ylim(-100, 100)
+        axs[2 * i + 1, j].imshow(xn[:, iy0, :].T, extent=ext_xz, **kw)
+        axs[2 * i, j].set_title(f"{method}, {counts:.0e} counts", fontsize="small")
+        for a in (axs[2 * i, j], axs[2 * i + 1, j]):
+            a.set_xticks([])
+            a.set_yticks([])
+    axs[2 * i, 0].set_ylabel("transaxial", fontsize="small")
+    axs[2 * i + 1, 0].set_ylabel("coronal", fontsize="small")
 plt.show()
 
 # %%
