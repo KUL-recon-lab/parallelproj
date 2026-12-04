@@ -100,9 +100,9 @@ window_fwhm_mm = 60.0  # window of the local Fourier analysis (section 3)
 probe_amps = (1.0, 20.0)  # probe amplitudes relative to the local activity
 counts_high = 3e7  # count level of the noise-free part (sets the Fisher information)
 counts_low = (3e6, 3e5)  # count levels of the noisy part
-num_epochs = iterations_for_device(dev, cpu=3, gpu=60, what="SVRG epochs")
+num_epochs = iterations_for_device(dev, cpu=3, gpu=30, what="SVRG epochs")
 num_epochs_warm = iterations_for_device(
-    dev, cpu=2, gpu=40, what="warm-start SVRG epochs"
+    dev, cpu=2, gpu=30, what="warm-start SVRG epochs"
 )
 
 # %%
