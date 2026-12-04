@@ -36,7 +36,7 @@ the reference.
   quadratic prior and post-smoothed OSEM are only noisy.
 
 **Runtime.** The example converges MAP reconstructions of 200 ps TOF data
-(L-BFGS-B, several hundred iterations each) and takes about 15 minutes on a
+(SVRG with ordered subsets, tens of epochs each) and takes about 10 minutes on a
 GPU.  It is not executed in the online documentation.
 
 **Prerequisites:**
@@ -56,7 +56,6 @@ from copy import copy
 import matplotlib.pyplot as plt
 import numpy as np
 from scipy.ndimage import binary_dilation, maximum_filter
-from scipy.optimize import Bounds, minimize
 
 import parallelproj.operators
 import parallelproj.pet_lors
@@ -70,7 +69,6 @@ from parallelproj._examples_utils import (
     suggest_array_backend_and_device,
 )
 from parallelproj.functions import (
-    NegPoissonLogL,
     PairwisePrior,
     QuadraticPotential,
     RelativeDifferencePrior,
@@ -102,9 +100,9 @@ window_fwhm_mm = 60.0  # window of the local Fourier analysis (section 3)
 probe_amps = (1.0, 20.0)  # probe amplitudes relative to the local activity
 counts_high = 3e7  # count level of the noise-free part (sets the Fisher information)
 counts_low = (3e6, 3e5)  # count levels of the noisy part
-max_eval = iterations_for_device(dev, cpu=20, gpu=600, what="L-BFGS-B evaluations")
-max_eval_warm = iterations_for_device(
-    dev, cpu=10, gpu=300, what="warm-start evaluations"
+num_epochs = iterations_for_device(dev, cpu=3, gpu=60, what="SVRG epochs")
+num_epochs_warm = iterations_for_device(
+    dev, cpu=2, gpu=40, what="warm-start SVRG epochs"
 )
 
 # %%
@@ -427,52 +425,41 @@ def measured_resolution(d, v):
 # and of the phantom plus all probes (each a single voxel of
 # ``amp`` times the local activity).  The difference is the measured response
 # :footcite:p:`Fessler1996,Ahn2008`.  For MAP, both reconstructions must be
-# converged; we use preconditioned L-BFGS-B, the second run warm-started from
-# the first.
+# (nearly) converged: we use SVRG :footcite:p:`Johnson2013` with the same 28
+# subsets as OSEM and the EM preconditioner with the majorizer curvature of
+# the prior (see
+# :ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`); the
+# second run is warm-started from the first and uses the same subset order,
+# so that the differences of the two runs come from the probes, not from the
+# algorithm.
 
 
-def solve(prior, f, x_start, max_eval_):
-    """minimise f(A x + s) + prior(x), x >= 0, with L-BFGS-B in the variables
-    u = x / sqrt(P) (P: EM preconditioner, recomputed at every restart);
-    restarts every 25 evaluations, stops when a restart gives no decrease"""
-    best, n_eval = [np.inf, None], [0]
+def solve(prior, y, s_, x_start, epochs, seed=0):
+    """SVRG for min_x D(A x + s; y) + prior(x), x >= 0: an anchor every second
+    epoch (all subset back projections stored, full preconditioned step,
+    preconditioner update), variance-reduced subset steps with step size 1"""
+    y_k = [y[sl] for sl in slices]
+    s_k = [s_[sl] for sl in slices]
 
-    def run(xs, num):
-        d = np.sqrt(np_(diagonal_em_preconditioner(xs, S, prior, mask=fov))[fov_np])
+    def ratio_bp(k, x):
+        return A_sub[k].adjoint(y_k[k] / (A_sub[k](x) + s_k[k]))
 
-        def fun(u):
-            z = np.zeros(img_shape, dtype=np.float32)
-            z[fov_np] = d * u
-            x = xp.asarray(z, device=dev)
-            yp = A(x) + s_model
-            v = float(prior(x)) + float(f(xp.astype(yp, xp.float64)))
-            g = prior.gradient(x) + A.adjoint(f.gradient(yp))
-            n_eval[0] += 1
-            if v < best[0]:
-                best[:] = [v, x]
-            return v, d * np_(g)[fov_np]
-
-        minimize(
-            fun,
-            np_(xs)[fov_np] / d,
-            jac=True,
-            method="L-BFGS-B",
-            bounds=Bounds(0, np.inf),
-            options={
-                "maxiter": num,
-                "maxfun": num,
-                "maxcor": 10,
-                "ftol": 0.0,
-                "gtol": 0.0,
-            },
-        )
-
-    while n_eval[0] < max_eval_:
-        prev = best[0]
-        run(x_start if best[1] is None else best[1], min(25, max_eval_ - n_eval[0]))
-        if best[0] >= prev:
-            break
-    return best[1], n_eval[0]
+    rng_ = np.random.default_rng(seed)
+    x = x_start
+    for epoch in range(epochs):
+        if epoch % 2 == 0:
+            r_anchor = [ratio_bp(k, x) for k in range(num_subsets)]
+            grad_anchor = S - sum(r_anchor)
+            p = diagonal_em_preconditioner(x, S, prior, mask=fov)
+            x = xp.clip(x - p * (grad_anchor + prior.gradient(x)), 0, None)
+        for k in rng_.permutation(num_subsets):
+            g = (
+                grad_anchor
+                - num_subsets * (ratio_bp(k, x) - r_anchor[k])
+                + prior.gradient(x)
+            )
+            x = xp.clip(x - p * g, 0, None)
+    return x
 
 
 def probe_image(x_ref, amp):
@@ -548,9 +535,7 @@ def make_prior(kind, kappa_mode, x_s, F, obj, x_bar):
 # probes.  The OSEM filter is calibrated on the measured response (OSEM has
 # no closed-form prediction).
 
-s_model = s
 x_osem0, x_s0, F0, obj0, xbar0 = pilot(ybar, s)
-f0 = NegPoissonLogL(ybar, eps=1e-6 * float(xp.mean(ybar)))
 centre = PROBE_VOX["centre"]
 
 METHODS = {
@@ -608,25 +593,18 @@ for method, spec in METHODS.items():
         for k, v in PROBE_VOX.items():
             Fv, Hv = lir_spectra(x_s0, pf(1.0), v)
             r["pred"][k] = predicted_resolution(Fv, Hv, beta)
-        x_c, n_c = solve(prior, f0, xp.where(fov, x_s0, 0.0), max_eval)
+        x_c = solve(prior, ybar, s, xp.where(fov, x_s0, 0.0), num_epochs)
         r["x"] = x_c
         amps = probe_amps if spec[1] == "designed" else probe_amps[:1]
         for amp in amps:
             yp = ybar + A(probe_image(x_s0, amp))
-            x_p, n_p = solve(
-                prior,
-                NegPoissonLogL(yp, eps=1e-6 * float(xp.mean(yp))),
-                x_c,
-                max_eval_warm,
-            )
+            x_p = solve(prior, yp, s, x_c, num_epochs_warm)
             d = np_(x_p - x_c)
             r["meas"][amp] = {
                 k: measured_resolution(d, v) for k, v in PROBE_VOX.items()
             }
             r["resp"][amp] = d
-        print(
-            f"{method}: beta {beta:.3g}, {n_c} + {n_p} evaluations ({time.time() - t:.0f} s)"
-        )
+        print(f"{method}: beta {beta:.3g} ({time.time() - t:.0f} s)")
     res[method] = r
 
 # %%
@@ -796,16 +774,14 @@ low = {}
 for counts in counts_low:
     fac = counts / counts_high
     y = xp.asarray(rng.poisson(np_(fac * ybar)).astype(np.float32), device=dev)
-    s_model = fac * s
-    x_osem, x_s, F, obj, x_bar = pilot(y, s_model)
-    f_y = NegPoissonLogL(y, eps=1e-6 * float(xp.mean(y)))
+    x_osem, x_s, F, obj, x_bar = pilot(y, fac * s)
     imgs = {
         "OSEM + filter": gaussian_smooth(x_osem, res["OSEM + filter"]["filter_fwhm"])
     }
     for method in ("quadratic, designed kappa", "RDP, designed kappa"):
         pf = make_prior(*METHODS[method], x_s, F, obj, x_bar)
-        imgs[method], _ = solve(
-            pf(res[method]["beta"]), f_y, xp.where(fov, x_s, 0.0), max_eval
+        imgs[method] = solve(
+            pf(res[method]["beta"]), y, fac * s, xp.where(fov, x_s, 0.0), num_epochs
         )
     low[counts] = {}
     for method, im in imgs.items():
