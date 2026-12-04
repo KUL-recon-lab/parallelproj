@@ -411,7 +411,7 @@ plt.show()
 # isotropic: its resolution comes mostly from the isotropic post-filter.
 # For MAP, the resolution in each direction is the balance of data and prior
 # *in that direction*; making it isotropic needs direction-dependent prior
-# weights.
+# weights (:ref:`sphx_glr_auto_examples_08_resolution_01_directional_weights.py`).
 
 ph.show_resolution_per_axis(
     {m: meas[m][1.0] for m in (METHODS[2], METHODS[0])}, names, target_fwhm_mm

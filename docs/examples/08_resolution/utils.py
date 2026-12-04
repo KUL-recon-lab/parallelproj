@@ -8,6 +8,7 @@ Not an example itself (sphinx-gallery ignores ``utils.py``).
 from __future__ import annotations
 
 from copy import copy
+from itertools import pairwise
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -22,7 +23,7 @@ import parallelproj.tof
 from parallelproj import to_numpy_array
 from parallelproj._examples_utils import EXAMPLE_COLORS
 from parallelproj.functions import NegPoissonLogL, diagonal_em_preconditioner
-from parallelproj.resolution import measured_resolution
+from parallelproj.resolution import approximate_fisher_diagonal, measured_resolution
 
 #: probe positions (mm) used by the resolution examples: centre, near the
 #: left, right and top edges of the body, in the hot and in the cold region,
@@ -123,6 +124,7 @@ class ResolutionPhantom:
             )
         self._res_model = self.gaussian_filter(res_fwhm_mm)
         self.A = self._system_model(proj, att_sino)
+        self._proj, self._att = proj, att_sino
 
         # ordered subsets (views) for OSEM
         self.num_subsets = num_subsets
@@ -226,6 +228,36 @@ class ResolutionPhantom:
             options={"maxiter": num_eval, "maxfun": num_eval, "ftol": 0.0, "gtol": 0.0},
         )
         return best[1]
+
+    def angular_fisher_diagonals(self, x, s, num_groups=12):
+        """Fisher diagonals of groups of contiguous views.
+
+        Splits the views into ``num_groups`` groups of contiguous transaxial
+        LOR directions and returns, per group g, the approximate Fisher
+        diagonal ``A_g^T (A_g 1 / (A_g x + s_g))`` (they sum to the Fisher
+        diagonal of all data: one forward and one back projection in total)
+        and the mean transaxial LOR direction ``theta_g`` (rad, in [0, pi)).
+        """
+        xp, proj = self.xp, self._proj
+        ld = proj.lor_descriptor
+        va, nv = ld.view_axis_num, ld.num_views
+        # transaxial direction of every view (mean over radial bins and planes,
+        # angles mod pi averaged as doubled angles)
+        xs, xe = ld.get_lor_coordinates()
+        d = np.moveaxis(np_(xe - xs), va, 0).reshape(nv, -1, 3)
+        z2 = np.mean((d[..., 0] + 1j * d[..., 1]) ** 2 / np.sum(d[..., :2] ** 2, -1), 1)
+        bounds = np.linspace(0, nv, num_groups + 1).astype(int)
+        proj.clear_cached_lor_endpoints()
+        F_g, theta_g = [], []
+        for a, b in pairwise(bounds):
+            p = copy(proj)
+            p.views = xp.arange(int(a), int(b), device=self.dev)
+            sl = [slice(None)] * len(proj.out_shape)
+            sl[va] = slice(int(a), int(b))
+            A_g = self._system_model(p, self._att[tuple(sl[:3])])
+            F_g.append(approximate_fisher_diagonal(A_g, s[tuple(sl)], x))
+            theta_g.append((np.angle(np.mean(z2[a:b])) / 2) % np.pi)
+        return F_g, np.asarray(theta_g)
 
     # --- probes ------------------------------------------------------------
 
