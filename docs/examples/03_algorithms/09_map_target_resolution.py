@@ -368,11 +368,14 @@ def lir_spectra(x_s, prior, voxel):
 
 def mtf50_fwhm(T, axis_len_mm):
     """FWHM of the Gaussian with the same MTF50 as the transfer function T
-    (samples at k = 0, 1/L, 2/L, ...)"""
+    (samples at k = 0, 1/L, 2/L, ...).  If T stays above 1/2 up to the
+    highest frequency, the resolution is finer than the grid can show: we
+    return the value for k50 = the highest frequency (a lower bound), which
+    keeps the bisection for beta monotone."""
     k = np.arange(T.size) / axis_len_mm
     below = np.nonzero(T < 0.5)[0]
     if below.size == 0:
-        return np.nan
+        return 2 * np.log(2) / (np.pi * k[-1])
     i = max(int(below[0]), 1)
     k50 = k[i - 1] + (T[i - 1] - 0.5) / max(T[i - 1] - T[i], 1e-30) * (k[i] - k[i - 1])
     return 2 * np.log(2) / (np.pi * k50)
