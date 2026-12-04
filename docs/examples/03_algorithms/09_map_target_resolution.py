@@ -36,7 +36,7 @@ the reference.
   quadratic prior and post-smoothed OSEM are only noisy.
 
 **Runtime.** The example converges MAP reconstructions of 200 ps TOF data
-(SVRG with ordered subsets, 30 epochs each) and takes about 3 minutes on a
+(SVRG with ordered subsets, 50 epochs each) and takes a few minutes on a
 GPU, but hours on a CPU.  It is not executed in the online documentation; the
 numbers quoted in the text are from a run on a GPU.
 
@@ -94,16 +94,16 @@ def np_(x) -> np.ndarray:
 tof_ps = 200.0  # TOF resolution (FWHM, ps); 0: non-TOF
 target_fwhm_mm = 6.0  # target transaxial resolution
 res_fwhm_mm = 4.0  # image-based resolution model (data AND reconstruction)
-num_subsets, osem_epochs = 28, 4  # OSEM (reference and pilot images)
+num_subsets, osem_epochs = 14, 4  # subsets (OSEM and SVRG), OSEM epochs
 kappa_filter_fwhm_mm = 8.0  # smoothing of the pilot image for kappa
 rdp_gamma, rdp_floor = 2.0, 0.1  # RDP edge preservation, floor of its kappa
 window_fwhm_mm = 60.0  # window of the local Fourier analysis (section 3)
 probe_amps = (1.0, 20.0)  # probe amplitudes relative to the local activity
 counts_high = 3e7  # count level of the noise-free part (sets the Fisher information)
 counts_low = (3e6, 3e5)  # count levels of the noisy part
-num_epochs = iterations_for_device(dev, cpu=3, gpu=30, what="SVRG epochs")
+num_epochs = iterations_for_device(dev, cpu=3, gpu=50, what="SVRG epochs")
 num_epochs_warm = iterations_for_device(
-    dev, cpu=2, gpu=30, what="warm-start SVRG epochs"
+    dev, cpu=2, gpu=50, what="warm-start SVRG epochs"
 )
 
 # %%
@@ -270,7 +270,7 @@ plt.show()
 # 2. Post-smoothed OSEM
 # ---------------------
 #
-# OSEM with 28 subsets and 4 epochs.  Its images are also the **pilot
+# OSEM with 14 subsets and 4 epochs.  Its images are also the **pilot
 # images** :math:`x_s` (smoothed with 8 mm) from which the MAP methods derive
 # their :math:`\kappa`.
 
@@ -434,7 +434,7 @@ def measured_resolution(d, v):
 # and of the phantom plus all probes (each a single voxel of
 # ``amp`` times the local activity).  The difference is the measured response
 # :footcite:p:`Fessler1996,Ahn2008`.  For MAP, both reconstructions must be
-# (nearly) converged: we use SVRG :footcite:p:`Johnson2013` with the same 28
+# (nearly) converged: we use SVRG :footcite:p:`Johnson2013` with the same 14
 # subsets as OSEM and the EM preconditioner with the majorizer curvature of
 # the prior (see
 # :ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`), with
