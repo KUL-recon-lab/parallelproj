@@ -407,6 +407,16 @@ Documentation
   L-BFGS-B MAP solver and the figures are in ``08_resolution/utils.py``.  Not
   executed on Read the Docs (minutes on a GPU, hours on a CPU).
 
+- **New example: direction-dependent prior weights for isotropic resolution**
+  (``08_resolution/01_directional_weights.py``, `#215
+  <https://github.com/KUL-recon-lab/parallelproj/issues/215>`_).  A quadratic
+  prior with pair weights per neighbour direction, computed from the Fisher
+  information of groups of contiguous views (one forward and one back
+  projection), and an axial weight calibrated with the local Fourier
+  analysis, aims at the same target resolution in x, y and z; compared with
+  the scalar :math:`\kappa` and post-smoothed OSEM.  Not executed on Read the
+  Docs.
+
 - **Shorter documentation build.** (`#169
   <https://github.com/KUL-recon-lab/parallelproj/issues/169>`_) The six slowest
   iterative examples run fewer iterations on the CPU (as on Read the Docs) and

@@ -8,6 +8,7 @@ Not an example itself (sphinx-gallery ignores ``utils.py``).
 from __future__ import annotations
 
 from copy import copy
+from itertools import pairwise
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -22,7 +23,7 @@ import parallelproj.tof
 from parallelproj import to_numpy_array
 from parallelproj._examples_utils import EXAMPLE_COLORS
 from parallelproj.functions import NegPoissonLogL, diagonal_em_preconditioner
-from parallelproj.resolution import measured_resolution
+from parallelproj.resolution import approximate_fisher_diagonal, measured_resolution
 
 #: probe positions (mm) used by the resolution examples: centre, near the
 #: left, right and top edges of the body, in the hot and in the cold region,
@@ -50,9 +51,10 @@ def np_(x) -> np.ndarray:
 class ResolutionPhantom:
     """Scanner, phantom, forward model and noise-free data.
 
-    - scanner: 600 mm diameter, 12 rings of 4 mm (44 mm axial FOV), all ring
+    - scanner: 600 mm diameter, ``num_rings`` rings of 4 mm (default 12:
+      44 mm between the first and last ring centre), all ring
       differences, TOF with ``tof_ps`` FWHM (0: non-TOF);
-    - image: 128 x 128 x 23 voxels of 2.5 x 2.5 x 2 mm;
+    - image: 128 x 128 x (2 ``num_rings`` - 1) voxels of 2.5 x 2.5 x 2 mm;
     - phantom: elliptical water body (260 x 170 mm) with a hot cylinder
       (activity 4) and a cold "lung" region (activity 0.25, lung
       attenuation), over the whole axial FOV;
@@ -63,13 +65,22 @@ class ResolutionPhantom:
       trues); everything scaled to ``counts`` expected counts (``ybar``).
     """
 
-    img_shape = (128, 128, 23)
     voxel_size = (2.5, 2.5, 2.0)
 
     def __init__(
-        self, xp, dev, *, tof_ps=200.0, res_fwhm_mm=4.0, counts=3e7, num_subsets=14
+        self,
+        xp,
+        dev,
+        *,
+        tof_ps=200.0,
+        res_fwhm_mm=4.0,
+        counts=3e7,
+        num_subsets=14,
+        num_rings=12,
     ):
         self.xp, self.dev = xp, dev
+        self.img_shape = (128, 128, 2 * num_rings - 1)
+        z_ring = 2.0 * (num_rings - 1)
         scanner = parallelproj.pet_scanners.RegularPolygonPETScannerGeometry(
             xp,
             dev,
@@ -77,13 +88,13 @@ class ResolutionPhantom:
             num_sides=28,
             num_lor_endpoints_per_side=16,
             lor_spacing=4.0,
-            ring_positions=xp.linspace(-22, 22, 12, device=dev),
+            ring_positions=xp.linspace(-z_ring, z_ring, num_rings, device=dev),
             symmetry_axis=2,
         )
         lor_desc = parallelproj.pet_lors.RegularPolygonPETLORDescriptor(
             scanner,
             parallelproj.pet_lors.Michelogram(
-                scanner.num_rings, max_ring_difference=11, span=1
+                scanner.num_rings, max_ring_difference=num_rings - 1, span=1
             ),
             radial_trim=100,
             sinogram_order=parallelproj.pet_lors.SinogramSpatialAxisOrder.RVP,
@@ -97,6 +108,9 @@ class ResolutionPhantom:
             (np.arange(n) - (n - 1) / 2) * vs
             for n, vs in zip(self.img_shape, self.voxel_size)
         ]
+        # probes; the axial-end probe in the second plane
+        self.probes = dict(PROBES)
+        self.probes["axial end"] = (*PROBES["axial end"][:2], float(self.coords[2][1]))
         X, Y, Z = np.meshgrid(*self.coords, indexing="ij")
         self.X, self.Y, self.Z = X, Y, Z
         self.body = ((X - 15) / 130) ** 2 + (Y / 85) ** 2 <= 1
@@ -123,6 +137,7 @@ class ResolutionPhantom:
             )
         self._res_model = self.gaussian_filter(res_fwhm_mm)
         self.A = self._system_model(proj, att_sino)
+        self._proj, self._att = proj, att_sino
 
         # ordered subsets (views) for OSEM
         self.num_subsets = num_subsets
@@ -227,6 +242,36 @@ class ResolutionPhantom:
         )
         return best[1]
 
+    def angular_fisher_diagonals(self, x, s, num_groups=12):
+        """Fisher diagonals of groups of contiguous views.
+
+        Splits the views into ``num_groups`` groups of contiguous transaxial
+        LOR directions and returns, per group g, the approximate Fisher
+        diagonal ``A_g^T (A_g 1 / (A_g x + s_g))`` (they sum to the Fisher
+        diagonal of all data: one forward and one back projection in total)
+        and the mean transaxial LOR direction ``theta_g`` (rad, in [0, pi)).
+        """
+        xp, proj = self.xp, self._proj
+        ld = proj.lor_descriptor
+        va, nv = ld.view_axis_num, ld.num_views
+        # transaxial direction of every view (mean over radial bins and planes,
+        # angles mod pi averaged as doubled angles)
+        xs, xe = ld.get_lor_coordinates()
+        d = np.moveaxis(np_(xe - xs), va, 0).reshape(nv, -1, 3)
+        z2 = np.mean((d[..., 0] + 1j * d[..., 1]) ** 2 / np.sum(d[..., :2] ** 2, -1), 1)
+        bounds = np.linspace(0, nv, num_groups + 1).astype(int)
+        proj.clear_cached_lor_endpoints()
+        F_g, theta_g = [], []
+        for a, b in pairwise(bounds):
+            p = copy(proj)
+            p.views = xp.arange(int(a), int(b), device=self.dev)
+            sl = [slice(None)] * len(proj.out_shape)
+            sl[va] = slice(int(a), int(b))
+            A_g = self._system_model(p, self._att[tuple(sl[:3])])
+            F_g.append(approximate_fisher_diagonal(A_g, s[tuple(sl)], x))
+            theta_g.append((np.angle(np.mean(z2[a:b])) / 2) % np.pi)
+        return F_g, np.asarray(theta_g)
+
     # --- probes ------------------------------------------------------------
 
     def probe_voxels(self, probes, box):
@@ -293,9 +338,10 @@ class ResolutionPhantom:
 
     # --- figures -----------------------------------------------------------
 
-    def show_resolution_per_axis(self, meas, names, target_fwhm_mm=None):
+    def show_resolution_per_axis(self, meas, names, target_fwhm_mm=None, pred=None):
         """measured resolution per axis (one panel each) at the probes, for
-        several methods (``meas[method][probe]`` = resolution in x, y, z)"""
+        several methods (``meas[method][probe]`` = resolution in x, y, z);
+        optional predictions ``pred[method][probe]`` as open markers"""
         fig, axs = plt.subplots(
             1, 3, figsize=(13, 3.8), layout="constrained", sharey=True
         )
@@ -310,11 +356,47 @@ class ResolutionPhantom:
                     color=EXAMPLE_COLORS[i],
                     label=method,
                 )
+                if pred is not None and method in pred:
+                    ax.plot(
+                        np.arange(len(names)) + 0.12 * (i - (len(meas) - 1) / 2),
+                        [pred[method][k][a] for k in names],
+                        markers[i % len(markers)],
+                        ms=11,
+                        mfc="none",
+                        mec=EXAMPLE_COLORS[i],
+                        mew=1.2,
+                    )
             if target_fwhm_mm is not None:
                 ax.axhline(target_fwhm_mm, color="0.5", lw=1, ls="--")
             ax.set_xticks(range(len(names)), names, rotation=45, ha="right")
             ax.set_title(f"resolution along {lab}")
         axs[0].set_ylabel("resolution (mm)")
+        axs[0].legend(fontsize="small")
+        return fig
+
+    def show_profiles(self, responses, voxel, half_width=12):
+        """profiles of the responses through ``voxel`` along x, y and z,
+        normalised to the value at the voxel"""
+        fig, axs = plt.subplots(
+            1, 3, figsize=(13, 3.4), layout="constrained", sharey=True
+        )
+        for a, (ax, lab) in enumerate(zip(axs, "xyz")):
+            lo = max(voxel[a] - half_width, 0)
+            hi = min(voxel[a] + half_width + 1, self.img_shape[a])
+            r = (np.arange(lo, hi) - voxel[a]) * self.voxel_size[a]
+            for i, (method, d) in enumerate(responses.items()):
+                sl = list(voxel)
+                sl[a] = slice(lo, hi)
+                ax.plot(
+                    r,
+                    d[tuple(sl)] / d[voxel],
+                    ".-",
+                    color=EXAMPLE_COLORS[i],
+                    label=method,
+                )
+            ax.axhline(0, color="0.5", lw=0.8)
+            ax.set_xlabel(f"{lab} (mm)")
+            ax.set_title(f"profile along {lab}")
         axs[0].legend(fontsize="small")
         return fig
 
