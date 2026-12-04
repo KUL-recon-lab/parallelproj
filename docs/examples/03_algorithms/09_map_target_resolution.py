@@ -214,11 +214,12 @@ fov = S > 1e-3 * xp.max(S)
 fov_np = np_(fov) > 0
 
 # %%
-# **Probes.**  We measure the resolution at seven positions: the centre, near
+# **Probes.**  We measure the resolution at eight positions: the centre, near
 # the left, right and top edges of the body, in the hot and in the cold region,
-# and at the axial end of the scanner (z = -20 mm, the second-last plane).
+# at the axial end of the scanner (z = -20 mm, the second-last plane), and in
+# the uniform background region where we measure the noise in section 7.
 # Each probe is a single voxel; they are far enough apart to be measured in
-# one reconstruction.
+# one reconstruction (checked below).
 
 PROBES = {
     "centre": (15.0, 0.0, 0.0),
@@ -228,12 +229,19 @@ PROBES = {
     "hot": (-50.0, 20.0, 0.0),
     "cold": (60.0, -15.0, 0.0),
     "axial end": (60.0, 40.0, -20.0),
+    "background": (-40.0, -45.0, 0.0),
 }
 PROBE_VOX = {
     k: tuple(int(np.argmin(np.abs(c - v))) for c, v in zip(coords, p))
     for k, p in PROBES.items()
 }
 LSF_BOX = 15  # half width (voxels) of the box around a probe used to measure it
+for a, va in PROBE_VOX.items():
+    for b, vb in PROBE_VOX.items():
+        if a < b and all(abs(p - q) <= LSF_BOX for p, q in zip(va, vb)):
+            raise ValueError(
+                f"probes {a} and {b} are too close to be measured together"
+            )
 
 fig, ax = plt.subplots(1, 2, figsize=(10, 3.6), layout="constrained")
 ext = [coords[0][0], coords[0][-1], coords[1][0], coords[1][-1]]
@@ -789,7 +797,7 @@ plt.show()
 # above half their value (inside the body), or above the background median
 # (outside).
 
-uni = (((X - 40) / 25) ** 2 + ((Y - 45) / 20) ** 2 <= 1) & (np.abs(Z) < 15)
+uni = (((X + 40) / 25) ** 2 + ((Y + 45) / 20) ** 2 <= 1) & (np.abs(Z) < 15)
 hot_core = ((X + 50) ** 2 + (Y - 20) ** 2 <= 15**2) & (np.abs(Z) < 15)
 cold_core = (((X - 60) / 20) ** 2 + ((Y + 15) / 15) ** 2 <= 1) & (np.abs(Z) < 15)
 far = ~binary_dilation(body, iterations=3) & fov_np
@@ -824,7 +832,9 @@ for counts in counts_low:
         iso_in, iso_out = isolated_hot(xn)
         low[counts][method] = xn
         print(
-            f"{counts:.0e} counts  {method:27s} CoV {xn[uni].std() / xn[uni].mean():.3f}  "
+            f"{counts:.0e} counts  {method:27s} "
+            f"resolution {res[method]['meas'][1.0]['background'][:2].mean():.1f} mm  "
+            f"CoV {xn[uni].std() / xn[uni].mean():.3f}  "
             f"hot {xn[hot_core].mean():.2f} (4)  cold {xn[cold_core].mean():.2f} (0.25)  "
             f"isolated hot voxels in/out {iso_in}/{iso_out}  max outside {xn[far].max():.2f}"
         )
@@ -874,8 +884,17 @@ plt.show()
 #   RDP :math:`\kappa` (0.1 of the mean activity), which gives the cold
 #   region the target resolution, also means less smoothing in cold regions
 #   and outside the body.
-# - At 3e5 counts, SVRG needed the safeguard (step size reduced): with few
-#   counts per subset, the subset gradients are very noisy.
+# - At 3e5 counts, SVRG needed the safeguard (step size reduced).  Only
+#   full-gradient steps with the EM preconditioner (and MAP-EM) are
+#   guaranteed to decrease the objective with step size 1; SVRG converges
+#   only with a step size small compared with the inverse curvature of the
+#   *subset* objectives.  At low counts, with few counts per subset, the
+#   subset gradients differ a lot (and the variance-reduced gradient
+#   multiplies their differences by the number of subsets); the Poisson
+#   curvature :math:`y / \bar y^2` is large where :math:`\bar y` is small
+#   (outside the body); and the preconditioner, computed at the anchor, is
+#   too large where the RDP curvature (:math:`\sim 1/x`) grows between
+#   anchors.  Step size 1 is a heuristic that works at high counts.
 
 # **Summary**
 #
