@@ -353,7 +353,7 @@ class ResolutionPhantom:
                     [m[k][a] for k in names],
                     markers[i % len(markers)],
                     ms=7,
-                    color=EXAMPLE_COLORS[i],
+                    color=EXAMPLE_COLORS[i % len(EXAMPLE_COLORS)],
                     label=method,
                 )
                 if pred is not None and method in pred:
@@ -363,7 +363,7 @@ class ResolutionPhantom:
                         markers[i % len(markers)],
                         ms=11,
                         mfc="none",
-                        mec=EXAMPLE_COLORS[i],
+                        mec=EXAMPLE_COLORS[i % len(EXAMPLE_COLORS)],
                         mew=1.2,
                     )
             if target_fwhm_mm is not None:
@@ -391,7 +391,7 @@ class ResolutionPhantom:
                     r,
                     d[tuple(sl)] / d[voxel],
                     ".-",
-                    color=EXAMPLE_COLORS[i],
+                    color=EXAMPLE_COLORS[i % len(EXAMPLE_COLORS)],
                     label=method,
                 )
             ax.axhline(0, color="0.5", lw=0.8)
