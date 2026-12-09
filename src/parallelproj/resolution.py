@@ -14,7 +14,10 @@ of emission data with a (smoothing) prior:
 - :func:`measured_resolution`: the resolution of a measured response (e.g.
   the difference of two reconstructions with and without a small probe);
 - :func:`mtf50_fwhm`: the resolution measure used throughout, the FWHM of
-  the Gaussian with the same MTF50.
+  the Gaussian with the same MTF50;
+- :func:`gaussian_filter_transfer`: the transfer function of the Gaussian
+  (post-)filter :class:`.GaussianFilterOperator` applies, to predict the
+  resolution after post-filtering.
 
 The local impulse response of voxel :math:`j` of the (quadratic
 approximation of the) MAP problem is
@@ -61,6 +64,7 @@ from .operators import LinearOperator
 __all__ = [
     "approximate_fisher_diagonal",
     "beta_for_target_resolution",
+    "gaussian_filter_transfer",
     "kappa_for_uniform_resolution",
     "lir_spectra",
     "measured_resolution",
@@ -199,6 +203,62 @@ def kappa_for_uniform_resolution(
         med = float(np.median(to_numpy_array(k2[mask])))
         k2 = xp.clip(k2, rel_clip * med, None)
     return xp.sqrt(k2)
+
+
+def gaussian_filter_transfer(
+    shape: Sequence[int],
+    voxel_size: Sequence[float],
+    fwhm_mm: float | Sequence[float],
+    *,
+    truncate: float = 4.0,
+) -> np.ndarray:
+    """Transfer function of the Gaussian filter applied by :class:`.GaussianFilterOperator`.
+
+    The filter with ``sigma`` :math:`= \\mathrm{FWHM} / (2 \\sqrt{2 \\ln 2}\\, v)`
+    voxels per axis (voxel size :math:`v`) uses a kernel *sampled* on the
+    voxel grid (:func:`scipy.ndimage.gaussian_filter`).  For a FWHM of less
+    than about 2.5 voxels its transfer function differs noticeably from the
+    continuous Gaussian :math:`\\exp(-(\\pi k\\, \\mathrm{FWHM})^2 / (4 \\ln 2))`:
+    it is larger at high frequencies, so the filtered image is sharper than
+    the continuous Gaussian predicts (e.g. 0.4 mm for a 6 mm filter with 4 mm
+    voxels).  Multiply a predicted transfer function (e.g.
+    :math:`\\hat F_j / (\\hat F_j + \\beta \\hat H_j)` from
+    :func:`lir_spectra`) with this one to predict the resolution after
+    post-filtering.
+
+    Parameters
+    ----------
+    shape : sequence of int
+        Image shape.
+    voxel_size : sequence of float
+        Voxel size (mm) per axis.
+    fwhm_mm : float or sequence of float
+        FWHM (mm) of the filter, scalar or per axis (0: no filtering along
+        that axis).
+    truncate : float, optional
+        Kernel half width in standard deviations, as in
+        :func:`scipy.ndimage.gaussian_filter` (default 4).
+
+    Returns
+    -------
+    numpy.ndarray
+        Real transfer function (float64), shape ``shape``, in FFT order
+        (:func:`numpy.fft.fftfreq`): 1 at :math:`k = 0`.
+    """
+    from scipy.ndimage import gaussian_filter1d
+
+    ndim = len(shape)
+    fwhm = [float(fwhm_mm)] * ndim if np.isscalar(fwhm_mm) else [float(f) for f in fwhm_mm]
+    out = np.ones(tuple(shape))
+    for ax, (n, vs, f) in enumerate(zip(shape, voxel_size, fwhm)):
+        if f <= 0:
+            continue
+        delta = np.zeros(n)
+        delta[n // 2] = 1.0
+        kernel = gaussian_filter1d(delta, f / (2 * math.sqrt(2 * math.log(2)) * vs), mode="wrap", truncate=truncate)
+        tf = np.real(np.fft.fft(np.fft.ifftshift(kernel)))
+        out = out * tf.reshape([-1 if a == ax else 1 for a in range(ndim)])
+    return out
 
 
 def _gaussian_window(shape, voxel_size, fwhm_mm):

@@ -160,3 +160,27 @@ def test_rdp_kappa_gives_count_independent_resolution(xp: ModuleType, dev) -> No
         Fh, Hh = ppr.lir_spectra(A, s, x_s, prior, (8, 8, 4), vs)
         res.append(ppr.predicted_resolution(Fh, Hh, 0.5, vs))
     np.testing.assert_allclose(res[0], res[1], rtol=1e-4)
+
+
+def test_gaussian_filter_transfer(xp: ModuleType, dev) -> None:
+    shape, vs = (32, 24, 16), (2.0, 2.5, 4.0)
+    fwhm = (5.0, 7.0, 6.0)
+    T = ppr.gaussian_filter_transfer(shape, vs, fwhm)
+    assert T.shape == shape
+    # the transfer function of the operator: FFT of its (periodic) impulse response
+    sigma = [f / (2 * math.sqrt(2 * math.log(2)) * v) for f, v in zip(fwhm, vs)]
+    G = ppo.GaussianFilterOperator(shape, sigma=sigma, mode="wrap")
+    delta = np.zeros(shape)
+    delta[0, 0, 0] = 1.0
+    h = _np(G(_arr(xp, dev, delta)))
+    np.testing.assert_allclose(T, np.real(np.fft.fftn(h)), atol=1e-6)
+    assert T[0, 0, 0] == pytest.approx(1.0)
+    # well-sampled axis (sigma >= 1 voxel): close to the continuous Gaussian;
+    # coarse axis (z, sigma 0.64 voxels): larger at high frequencies
+    kx = np.fft.fftfreq(shape[0], d=vs[0])
+    np.testing.assert_allclose(T[:, 0, 0], _gaussian_mtf(kx, fwhm[0]), atol=5e-3)
+    kz = np.fft.fftfreq(shape[2], d=vs[2])
+    assert T[0, 0, shape[2] // 2] > _gaussian_mtf(kz[shape[2] // 2], fwhm[2]) + 0.1
+    # scalar FWHM and no filtering
+    np.testing.assert_allclose(ppr.gaussian_filter_transfer(shape, vs, 0.0), 1.0)
+    assert ppr.gaussian_filter_transfer(shape, vs, 6.0).shape == shape
