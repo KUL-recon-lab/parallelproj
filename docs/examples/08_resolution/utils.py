@@ -171,9 +171,9 @@ def head_phantom(X, Y, Z, z_ring, z_end):
     x[head & ~brain], mu[head & ~brain] = 0.3, 0.0172  # skull
     x[ell(0, -25, 8, 8) & neck & ~head] = 0.3  # cervical spine
     mu[ell(0, -25, 8, 8) & neck & ~head] = 0.0172
-    x[brain] = 4.0  # grey matter (cortex)
+    x[brain] = 3.0  # grey matter (cortex), 3:1 to white matter
     x[white] = 1.0  # white matter
-    x[ell(-22, 5, 10, 15, zc, 12) | ell(22, 5, 10, 15, zc, 12)] = 4.0  # basal g.
+    x[ell(-22, 5, 10, 15, zc, 12) | ell(22, 5, 10, 15, zc, 12)] = 3.0  # basal g.
     x[ell(-10, 5, 6, 25, zc + 10, 18) | ell(10, 5, 6, 25, zc + 10, 18)] = 0.2
     x[ell(0, -55, 45, 25, -20, 22) & brain] = 3.0  # cerebellum
     x[ell(35, 40, 5, 5, zc + 30, 5)] = 6.0  # small hot lesion
