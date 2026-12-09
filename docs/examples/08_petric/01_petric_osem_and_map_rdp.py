@@ -102,19 +102,24 @@ dataset_dir = Path(os.environ.get("PARALLELPROJ_PETRIC_DATASETDIR", "data/Siemen
 # noise.  SVRG: the number of epochs and the step size :math:`\alpha_t` of
 # update :math:`t`.
 #
-# With the preconditioner of section 5, the step size 1 is the "natural"
-# choice: for the data term alone, a step of size 1 from the anchor is an
-# EM update, and the curvature of the prior majorizes the prior.  Larger
-# steps that slowly decrease converge faster in practice, but there is no
-# guarantee.  We use :math:`\alpha_t = 3.5 / (1 + 0.01\, t)`, the
-# schedule of the winning PETRIC 2 submission.
+# Two step-size settings (``step_size_mode``):
+#
+# - ``"safe"``: :math:`\alpha_t = 1`.  With the preconditioner of section 5
+#   this is the "natural" choice: for the data term alone, a step of size 1
+#   from the anchor is an EM update, and the curvature of the prior
+#   majorizes the prior.
+# - ``"fast"``: :math:`\alpha_t = \max(1, 3.5 / (1 + 0.01\, t))`, starting
+#   at 3.5 and decaying to 1 (the schedule of the winning PETRIC 2
+#   submission).  Converges much faster in practice, but there is **no
+#   guarantee**: on some data sets it diverges (the objective printed at
+#   the anchors increases); use ``"safe"`` then.
 #
 # On the default data set (Siemens mMR NEMA IQ of PETRIC 1, GPU), all
 # metrics of section 7 are below the thresholds of the challenge after 7
 # SVRG epochs (RMSE whole object 0.002, RMSE background 0.002, AEM 0.005;
 # about 1 s per epoch), and they keep decreasing (0.0013, 0.0009, 0.0008
-# after 12 epochs).  With step size 1, the AEM is still 0.014 after 12
-# epochs.  Without the curvature of the prior in the preconditioner, SVRG
+# after 12 epochs) with ``"fast"``.  With ``"safe"``, the AEM is still
+# 0.014 after 12 epochs.  Without the curvature of the prior in the preconditioner, SVRG
 # diverges on this data set with both step sizes.
 
 num_osem_epochs = 3
@@ -124,11 +129,12 @@ post_filter_fwhm_mm = 5.0
 num_subsets = None
 
 num_svrg_epochs = 8
+step_size_mode = "fast"  # "fast": 3.5 decaying to 1, no guarantee; "safe": 1
 
 
 def step_size(t: int) -> float:
     """SVRG step size of update t"""
-    return 3.5 / (1 + 0.01 * t)  # more conservative, but slower: 1.0
+    return max(1.0, 3.5 / (1 + 0.01 * t)) if step_size_mode == "fast" else 1.0
 
 
 # %%
@@ -249,8 +255,8 @@ print(f"beta {beta:.4g} (penalisation factor {data.penalisation_factor:.4g}), ep
 # projections and enters with its exact gradient (its terms of the
 # variance reduction cancel).  The objective is recorded at the anchors
 # (the data term comes for free with the gradients): it must decrease.
-# The decaying step sizes are not guaranteed to converge; if the
-# objective increases on your data set, use step size 1 (section 1).
+# With ``step_size_mode = "fast"`` it may not; use ``"safe"`` then
+# (section 1).
 
 x = x_osem
 rng = np.random.default_rng(1)
