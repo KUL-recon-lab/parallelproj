@@ -118,7 +118,8 @@ dataset_dir = Path(os.environ.get("PARALLELPROJ_PETRIC_DATASETDIR", "data/Siemen
 # GPU) with ``"fast"``, all metrics of section 7 are below the thresholds
 # of the challenge after 5 SVRG epochs (RMSE whole object 0.002, RMSE
 # background 0.002, AEM 0.004; about 1.5 s per epoch), and they keep
-# decreasing (0.0014, 0.0009, 0.0010 after 8 epochs).  With 14 subsets
+# decreasing (0.0014, 0.0009, 0.0010 after 8 epochs; 36 subsets are not
+# faster).  We use 6 epochs.  With 14 subsets
 # ``"fast"`` needs 7 epochs, ``"safe"`` more than 12 (AEM 0.014 after 12
 # epochs), and without the curvature of the prior in the preconditioner,
 # SVRG diverges on this data set with both step sizes.
@@ -129,7 +130,7 @@ post_filter_fwhm_mm = 5.0
 # number of view subsets (OSEM and SVRG); None: the rule of section 2
 num_subsets = None
 
-num_svrg_epochs = 8
+num_svrg_epochs = 6
 step_size_mode = "fast"  # "fast": 3.5 decaying to 1, no guarantee; "safe": 1
 
 
