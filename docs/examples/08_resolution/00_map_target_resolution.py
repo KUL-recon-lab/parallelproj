@@ -521,7 +521,7 @@ fig = show_images(
     },
     ph.coords,
     **ph.slices_mm,
-    vmax=2.5,
+    vmax=float(ph.x_true_np.max()),  # same grey scale as the true activity
 )
 fig.show()
 
