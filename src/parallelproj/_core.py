@@ -22,8 +22,8 @@ BACKEND_DISTRIBUTIONS = (
 )
 
 INSTALL_HELP = """\
-parallelproj needs its compiled projector backend, the module parallelproj_core, which is not installed.
-Install it with one of:
+parallelproj needs {missing}, which is not installed.
+Install parallelproj with its dependencies with one of:
 
   conda install -c conda-forge parallelproj   # recommended: picks the CPU or CUDA build automatically
   pip install "parallelproj[cpu]"             # CPU
@@ -31,6 +31,11 @@ Install it with one of:
   pip install "parallelproj[cuda13]"          # NVIDIA GPU with a CUDA 13 driver (>= 580, Linux x86_64)
 
 See https://parallelproj.readthedocs.io/en/stable/installation.html"""
+
+
+def install_error(missing: str) -> ImportError:
+    """ImportError for a missing dependency, with the install instructions."""
+    return ImportError(INSTALL_HELP.format(missing=missing))
 
 
 def installed_backend_distributions() -> list[str]:
@@ -52,7 +57,7 @@ def import_parallelproj_core() -> ModuleType:
     except ModuleNotFoundError as err:
         if err.name != "parallelproj_core":  # missing dependency of the backend itself
             raise
-        raise ImportError(INSTALL_HELP) from None
+        raise install_error("its compiled projector backend, the module parallelproj_core") from None
 
     found = installed_backend_distributions()
     if len(found) > 1:

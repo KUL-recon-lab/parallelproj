@@ -1,0 +1,174 @@
+name: PyPI
+
+# Builds the pure-Python wheel and the sdist of parallelproj, tests them with the
+# backend from PyPI (pip install "parallelproj[cpu]" into a fresh venv) and publishes
+# them with PyPI trusted publishing (no API tokens):
+#
+#   - release tag v* (X.Y.Z, X.Y.ZaN/bN/rcN): PyPI once all checks have passed, and
+#     TestPyPI (independently: a review required by the testpypi environment does not
+#     hold up the PyPI upload). Dev tags (X.Y.Z.devN) only go to TestPyPI.
+#   - manual run (Actions -> PyPI -> Run workflow, "Upload to TestPyPI"): TestPyPI only,
+#     with the dev version made unique (X.Y.Z.devN -> X.Y.Z.dev<run number>), to test
+#     the pipeline.
+#   - pull requests / main: build and test only.
+#
+# One-time setup: see "Releases (maintainers)" in CONTRIBUTING.md.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - 'pyproject.toml'
+      - 'src/**'
+      - 'tests/**'
+      - 'README.md'
+      - '.github/workflows/pypi.yml'
+  pull_request:
+    paths:
+      - 'pyproject.toml'
+      - 'src/**'
+      - 'tests/**'
+      - 'README.md'
+      - '.github/workflows/pypi.yml'
+  workflow_dispatch:
+    inputs:
+      testpypi:
+        description: "Upload to TestPyPI (with a unique dev version)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build wheel and sdist
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: astral-sh/setup-uv@v10.4.2
+
+      # TestPyPI never accepts the same version twice
+      - name: Unique dev version (manual TestPyPI upload)
+        if: github.event_name == 'workflow_dispatch' && inputs.testpypi
+        run: |
+          grep -qE '^version = "[0-9]+\.[0-9]+\.[0-9]+\.dev[0-9]+"$' pyproject.toml \
+            || { echo "::error::manual TestPyPI uploads need a dev version X.Y.Z.devN in pyproject.toml"; exit 1; }
+          sed -i -E 's/^(version = "[0-9]+\.[0-9]+\.[0-9]+\.dev)[0-9]+"$/\1${{ github.run_number }}"/' pyproject.toml
+          grep '^version = ' pyproject.toml
+
+      - name: Version (and check that a release tag matches it)
+        id: version
+        run: |
+          VERSION=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "version: $VERSION"
+          if [[ "$GITHUB_REF" == refs/tags/v* && "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match [project].version $VERSION"; exit 1
+          fi
+
+      - name: Build
+        run: uv build --out-dir dist
+
+      - name: Check metadata (twine)
+        run: uvx twine check --strict dist/*
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  test:
+    name: Test ${{ matrix.dist }} (${{ matrix.os }}, [cpu] from PyPI)
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, dist: wheel}
+          - {os: windows-latest, dist: wheel}
+          - {os: ubuntu-latest, dist: sdist}
+    steps:
+      - uses: actions/checkout@v6  # for the tests
+
+      - uses: astral-sh/setup-uv@v10.4.2
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+
+      - name: Install into a fresh venv with the [cpu] extra
+        shell: bash
+        run: |
+          if [ "${{ matrix.dist }}" = wheel ]; then DIST=$(ls dist/*.whl); else DIST=$(ls dist/*.tar.gz); fi
+          uv venv --python 3.12 "$RUNNER_TEMP/venv"
+          uv pip install --python "$RUNNER_TEMP/venv" "$DIST[cpu]" pytest array-api-strict
+
+      - name: Run the tests against the installed package
+        shell: bash
+        run: |
+          PY="$RUNNER_TEMP/venv/bin/python"; [ -x "$PY" ] || PY="$RUNNER_TEMP/venv/Scripts/python.exe"
+          # outside the source tree, so that the installed package is imported
+          cd "$RUNNER_TEMP"
+          "$PY" -c "import parallelproj, parallelproj_core as c; print('parallelproj', parallelproj.__version__, '| parallelproj_core', c.__version__, 'cuda_enabled', c.cuda_enabled)"
+          "$PY" -m pytest "$GITHUB_WORKSPACE/tests" -q -p no:cacheprovider
+
+      # the CUDA extras cannot be tested without a GPU: check that they resolve
+      - name: The CUDA extras resolve (Linux)
+        if: runner.os == 'Linux' && matrix.dist == 'wheel'
+        run: |
+          for extra in cuda12 cuda13; do
+            uv pip install --dry-run --python "$RUNNER_TEMP/venv" "$(ls dist/*.whl)[$extra]"
+          done
+
+  publish-testpypi:
+    name: Publish to TestPyPI
+    needs: [build, test]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.testpypi)
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/parallelproj/${{ needs.build.outputs.version }}/
+    permissions:
+      id-token: write  # trusted publishing
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+
+      - uses: pypa/gh-action-pypi-publish@v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true
+
+  # release tags only, and not for dev versions (the pypi environment is restricted to
+  # tags v*, so nothing else can deploy to it)
+  publish-pypi:
+    name: Publish to PyPI
+    needs: [build, test]
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(needs.build.outputs.version, '.dev')
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/parallelproj/${{ needs.build.outputs.version }}/
+    permissions:
+      id-token: write  # trusted publishing
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+
+      - uses: pypa/gh-action-pypi-publish@v1.14.3

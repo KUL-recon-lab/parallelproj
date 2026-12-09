@@ -17,12 +17,9 @@ Both ``libparallelproj`` and ``parallelproj-core`` are available on **conda-forg
 - **Python ≥ 3.12**.
 - A platform for which ``libparallelproj`` is built on conda-forge (Linux, macOS and Windows; CUDA builds are available on the platforms supported by the feedstock). conda-forge selects the right build automatically; you do not need to compile anything yourself.
 
-.. important::
-    ``parallelproj`` cannot be installed with ``pip`` alone.  Its compiled
-    backend (``libparallelproj`` / ``parallelproj-core``) is distributed **only
-    through conda-forge**, not on PyPI.  Installing the pure-Python part with
-    ``pip`` will import but fail at the first projection because the backend is
-    missing.  Always install from conda-forge as shown below.
+.. note::
+    ``parallelproj`` can also be installed with ``pip`` (from version 3.0), see
+    :ref:`installation-pip` -- e.g. on Google Colab or other systems without conda.
 
 .. tip::
 
@@ -157,6 +154,53 @@ To explicitly install the CPU-only variant of ``libparallelproj`` (e.g. on a mac
         .. code-block:: console
 
            $ pixi add 'libparallelproj=*=cpu*' parallelproj
+
+.. _installation-pip:
+
+Installing with pip
+^^^^^^^^^^^^^^^^^^^
+
+conda-forge is the recommended route.  Where conda is not available (e.g. on
+`Google Colab <https://colab.research.google.com>`_), install ``parallelproj``
+from PyPI with **one** of the following extras, which select the compiled
+backend (the ``parallelproj-core*`` wheels of
+`libparallelproj <https://libparallelproj.readthedocs.io>`_):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 35 65
+
+   * - command
+     - backend
+   * - ``pip install "parallelproj[cpu]"``
+     - CPU (Linux x86_64 / aarch64, macOS arm64, Windows)
+   * - ``pip install "parallelproj[cuda12]"``
+     - NVIDIA GPU, any CUDA 12 driver (Linux x86_64), e.g. Google Colab
+   * - ``pip install "parallelproj[cuda13]"``
+     - NVIDIA GPU, CUDA 13 driver (>= 580, Linux x86_64)
+
+The CUDA wheels bring the CUDA runtime with them; only the NVIDIA driver is
+needed.  Install only one of the three extras: their backends provide the same
+module ``parallelproj_core`` and overwrite each other (``parallelproj`` warns if
+more than one is installed).  A plain ``pip install parallelproj`` without an
+extra installs no backend, and ``import parallelproj`` then explains what to
+install.
+
+To use the GPU from Python, also install `CuPy <https://cupy.dev>`_ or
+`PyTorch <https://pytorch.org>`_ with CUDA support (both are preinstalled on
+Colab's GPU runtimes), e.g. ``pip install cupy-cuda12x``.
+
+On **Google Colab**, choose *Runtime -> Change runtime type -> GPU* and run
+
+.. code-block:: python
+
+   !pip install "parallelproj[cuda12]"
+
+   import parallelproj_core
+   print(parallelproj_core.cuda_enabled)  # 1 on a GPU runtime
+
+Every example of the :doc:`gallery <auto_examples/index>` has an *Open in
+Colab* button that opens it as a notebook with this setup.
 
 Verifying the installation
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
