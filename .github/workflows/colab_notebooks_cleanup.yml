@@ -1,0 +1,57 @@
+name: Colab notebooks cleanup
+
+# Removes the notebooks of a pull request (colab-notebooks:pr-<number>/, published by
+# colab_notebooks.yml) from the colab-notebooks branch when the pull request is closed or
+# merged. A manual run removes the folder of the given pull request (e.g. for pull
+# requests closed before this workflow existed).
+
+on:
+  pull_request:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Pull request number whose notebooks (pr-<number>/) are removed"
+        required: true
+        type: number
+
+permissions:
+  contents: read
+
+concurrency:
+  group: colab-notebooks-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    # pull requests from forks never publish notebooks (and get no write access)
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # push to the colab-notebooks branch
+    env:
+      NB_DIR: pr-${{ github.event.pull_request.number || inputs.pr }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: colab-notebooks
+          fetch-depth: 1
+
+      - name: Remove the notebooks of the pull request
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do  # other runs may publish at the same time
+            if [ ! -d "$NB_DIR" ]; then
+              echo "no $NB_DIR/ on the colab-notebooks branch"; exit 0
+            fi
+            git rm -q -r "$NB_DIR"
+            git commit -q -m "remove notebooks $NB_DIR (pull request closed)"
+            if git push origin HEAD:colab-notebooks; then
+              echo "removed $NB_DIR/"; exit 0
+            fi
+            git fetch --depth 1 origin colab-notebooks
+            git reset -q --hard FETCH_HEAD
+          done
+          exit 1
