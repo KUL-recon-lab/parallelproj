@@ -38,11 +38,16 @@ and
     This example needs a PETRIC data set and is **not run** when the
     documentation is built.  Download a data set, e.g. ::
 
-        python scripts/download_petric_data.py Siemens_mMR_NEMA_IQ --outdir data
+        python scripts/download_petric_data.py Mediso_NEMA_IQ --outdir data
 
-    and set ``dataset_dir`` below to its directory.  All data sets of
-    PETRIC 1 and 2 are supported, non-TOF and TOF.  The helpers in `utils.py
-    <https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/examples/07_petric/utils.py>`_
+    and set ``dataset_dir`` below to its directory (or the environment
+    variable ``PARALLELPROJ_PETRIC_DATASETDIR``).  All data sets of
+    PETRIC 1 and 2 are supported, non-TOF and TOF.  The default, the NEMA
+    image quality phantom of the Mediso AnyScan (PETRIC 2), is non-TOF
+    (fast to reconstruct) and has high counts (:math:`3.4 \\cdot 10^8`
+    prompts), so that the MAP problem of the challenge is not dominated by
+    noise.  The helpers in `utils.py
+    <https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/examples/09_petric/utils.py>`_
     (download it next to this file) read the data and convert the units.
 """
 
@@ -65,7 +70,7 @@ xp, dev = suggest_array_backend_and_device()
 # the directory of the data set: the environment variable
 # PARALLELPROJ_PETRIC_DATASETDIR if it is set, otherwise the default below
 # (adapt it to your download)
-dataset_dir = Path(os.environ.get("PARALLELPROJ_PETRIC_DATASETDIR", "data/Siemens_mMR_NEMA_IQ"))
+dataset_dir = Path(os.environ.get("PARALLELPROJ_PETRIC_DATASETDIR", "data/Mediso_NEMA_IQ"))
 
 # %%
 # 1. Read the data
@@ -215,8 +220,10 @@ fig.show()
 #
 # This forward projection validates the geometry: wrong LORs, a rotated or
 # mirrored sinogram or a wrong image origin show up as large differences.
-# (Small systematic differences between the sums per view, as for the mMR,
-# come from the data; STIR's forward projection gives the same model.)
+# (Systematic differences of a few percent between the sums per view, as
+# for the Mediso AnyScan and the mMR data, come from the data -- the
+# normalisation and attenuation factors: STIR's forward projection agrees
+# with parallelproj's to :math:`10^{-4}` and gives the same model.)
 
 ybar = data.mult * proj(data.osem) + data.contamination
 print(f"total counts: prompts {float(xp.sum(data.prompts)):.5g}, model {float(xp.sum(ybar)):.5g}")

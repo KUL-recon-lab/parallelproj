@@ -6,5 +6,5 @@ Reconstruction of the real data sets of the `PETRIC
 and Vision600, GE Discovery MI and D690, Mediso AnyScan, Positrigo NeuroLF;
 non-TOF and TOF), read with :mod:`parallelproj.io.interfile` -- STIR is not
 needed.  These examples need a downloaded data set
-(``scripts/download_petric_data.py``) and are **not run** when the
-documentation is built.
+(``scripts/download_petric_data.py``; default: ``Mediso_NEMA_IQ``, non-TOF
+with high counts) and are **not run** when the documentation is built.

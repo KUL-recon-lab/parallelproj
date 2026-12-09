@@ -43,7 +43,6 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-import array_api_compat
 import numpy as np
 import parallelproj.operators
 import parallelproj.projectors
@@ -165,7 +164,7 @@ def load_petric_data(
     if not (path / "prompts.hs").exists():
         raise FileNotFoundError(
             f"no PETRIC data set in '{path}' (prompts.hs missing). Download one, e.g. with "
-            "'python scripts/download_petric_data.py Siemens_mMR_NEMA_IQ --outdir data', "
+            "'python scripts/download_petric_data.py Mediso_NEMA_IQ --outdir data', "
             "and set dataset_dir at the top of the example to its directory."
         )
     prompts = interfile.read_projdata(path / "prompts.hs", xp=xp, dev=dev, cache_dir=cache_dir)
@@ -367,96 +366,3 @@ def show_images(
         fig.suptitle(title)
     return fig, (ix, iy, iz)
 
-
-# ---------------------------------------------------------------------------
-# local impulse response (LIR) of the MAP solution: choice of beta
-# ---------------------------------------------------------------------------
-
-
-def representative_voxel(x_s: Array) -> tuple[int, int, int]:
-    """a voxel of 'typical' activity in the object: of the voxels within
-    +-20 % of the median of the object (``x_s`` > 10 % of its maximum), the
-    one closest to the centre of mass of the object"""
-    x = np.asarray(to_numpy_array(x_s), dtype=np.float64)
-    obj = x > 0.1 * x.max()
-    med = np.median(x[obj])
-    cand = np.argwhere(obj & (np.abs(x - med) < 0.2 * med))
-    com = np.argwhere(obj).mean(axis=0)
-    return tuple(int(i) for i in cand[np.argmin(((cand - com) ** 2).sum(axis=1))])
-
-
-def lir_spectra(A_k, s_k, x_s: Array, prior, voxel: tuple[int, int, int]):
-    """Hessians of the data term and of the prior applied to an impulse at
-    ``voxel``: the Fisher information :math:`A^T \\mathrm{diag}(1/\\bar y)
-    A e_j` (expected Hessian of the Poisson log-likelihood at
-    :math:`\\bar y = A x_s + s`), and the Hessian of ``prior`` (with its
-    :math:`\\beta`) at the uniform image of value :math:`x_{s,j}` (the
-    curvature of the RDP in a locally flat region), from a gradient
-    difference.  Returns their Fourier transforms (real, NumPy float64),
-    with the impulse moved to the origin: the kernels are assumed locally
-    shift-invariant."""
-    xp = array_api_compat.array_namespace(x_s)
-    dev = array_api_compat.device(x_s)
-    e = np.zeros(x_s.shape, dtype=np.float32)
-    e[voxel] = 1.0
-    e = xp.asarray(e, device=dev)
-    fisher = sum(
-        Ak.adjoint(Ak(e) / xp.where((yb := Ak(x_s) + sk) > 0, yb, 1.0))
-        for Ak, sk in zip(A_k, s_k)
-    )
-    u = float(x_s[voxel])
-    h = 1e-3 * u
-    flat = xp.full(x_s.shape, u, dtype=xp.float32, device=dev)
-    hess = (prior.gradient(flat + h * e) - prior.gradient(flat)) / h
-    shift = [-v for v in voxel]
-    return tuple(
-        np.clip(np.fft.fftn(np.roll(np.asarray(to_numpy_array(k), dtype=np.float64), shift, (0, 1, 2))).real, 0, None)
-        for k in (fisher, hess)
-    )
-
-
-def lir_fwhm(F, R, beta: float, voxel_size) -> np.ndarray:
-    """Resolution (mm, along x, y, z) of the local impulse response
-    :math:`(F + \\beta R)^{-1} F e_j` of the (quadratic approximation of
-    the) MAP problem, with the spectra ``F``, ``R`` of :func:`lir_spectra`
-    (prior with :math:`\\beta = 1`): the FWHM of the Gaussian with the same
-    MTF50, i.e. the same frequency :math:`k_{50}` at which the transfer
-    function :math:`\\hat F / (\\hat F + \\beta \\hat R)` drops to 1/2
-    (where data and prior have the same curvature):
-    :math:`\\mathrm{FWHM} = 2 \\ln 2 / (\\pi k_{50})`.  It is the blur that the
-    prior adds to the resolution of the model.
-
-    The FWHM of the LIR itself is not used: the LIR has a sharp peak (the
-    :math:`1/r` singularity of the Fisher kernel) on top of wide tails, so its
-    FWHM grows only slowly with :math:`\\beta` and underestimates the blur of
-    structures by a factor of 2 to 3.  Where the transfer function stays
-    above 1/2 up to the Nyquist frequency, the value for :math:`k_{50}` at
-    the Nyquist frequency is returned (a bound)."""
-    T = F / np.maximum(F + beta * R, 1e-30 * F.max())
-    fwhm = []
-    for ax, vs in enumerate(voxel_size):
-        line = T[tuple(slice(None) if a == ax else 0 for a in range(3))]
-        n = line.size
-        line = line[: n // 2 + 1]
-        k = np.arange(line.size) / (n * vs)  # cycles / mm
-        below = np.nonzero(line < 0.5)[0]
-        if below.size == 0:
-            k50 = k[-1]
-        else:
-            i = max(int(below[0]), 1)
-            k50 = k[i - 1] + (line[i - 1] - 0.5) / max(line[i - 1] - line[i], 1e-30) * (k[i] - k[i - 1])
-        fwhm.append(2 * np.log(2) / (np.pi * k50))
-    return np.array(fwhm)
-
-
-def beta_for_lir_fwhm(F, R, voxel_size, target_fwhm_mm: float) -> float:
-    """the :math:`\\beta` whose LIR has the transaxial resolution
-    ``target_fwhm_mm`` (:func:`lir_fwhm`, mean over x and y; the axial
-    resolution is usually much finer): bisection in :math:`\\log \\beta`
-    (the FWHM increases with :math:`\\beta`)"""
-    lo, hi = -8.0, 4.0
-    for _ in range(30):
-        mid = 0.5 * (lo + hi)
-        f = lir_fwhm(F, R, 10**mid, voxel_size)[:2].mean()
-        lo, hi = (mid, hi) if f < target_fwhm_mm else (lo, mid)
-    return 10 ** (0.5 * (lo + hi))
