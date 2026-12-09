@@ -127,7 +127,9 @@ New features
   :math:`3.4 \cdot 10^8` prompts: high counts, so that the RDP problem is
   not dominated by noise).  The examples need a downloaded data set
   (``scripts/download_petric_data.py``) and are not run when the
-  documentation is built.
+  documentation is built.  ``scripts/compare_stir_forward_projection.py``
+  compares STIR's (>= 6.3) forward projection of a data set's image with
+  parallelproj's, bin by bin and segment by segment.
 
 - **STIR Interfile images: new module ``parallelproj.io.interfile``.** (part of
   `#208 <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_)

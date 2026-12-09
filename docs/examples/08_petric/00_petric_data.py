@@ -305,9 +305,17 @@ if tof is not None:
 # summed over the planes in units of their noise, :math:`(\sum y - \sum
 # \bar y) / \sqrt{\sum \bar y}`: values well above 3 are not noise.  (Bins whose model is below :math:`10^{-3}` of the
 # largest are not shown, e.g. the gaps between detectors.)
+#
+# Summing over all planes averages out the most noise.  To see whether a
+# pattern is in the direct planes or only in the oblique segments, sum
+# over the direct planes of segment 0 only: ``residual_planes = sl0``.
 
+residual_planes = slice(None)  # all planes; sl0: the planes of segment 0
 sum_tof = (3,) if tof is not None else ()
-res_pl = [to_numpy_array(xp.sum(a, axis=(2,) + sum_tof)).astype(np.float64) for a in (data.prompts, ybar)]
+res_pl = [
+    to_numpy_array(xp.sum(a[:, :, residual_planes, ...], axis=(2,) + sum_tof)).astype(np.float64)
+    for a in (data.prompts, ybar)
+]
 res_vw = [to_numpy_array(xp.sum(a, axis=(0,) + sum_tof)).astype(np.float64) for a in (data.prompts, ybar)]
 
 
@@ -327,7 +335,8 @@ cmap = plt.get_cmap("seismic").copy()
 cmap.set_bad("0.8")
 fig, ax = plt.subplots(1, 3, figsize=(15, 4.6), layout="constrained")
 pi = ax[0].imshow(r_pl, aspect="auto", cmap=cmap, vmin=-vr, vmax=vr, interpolation="none")
-ax[0].set_title("relative residual, sum over planes")
+planes_label = "all planes" if residual_planes == slice(None) else "segment 0"
+ax[0].set_title(f"relative residual, sum over {planes_label}")
 ax[0].set_xlabel("radial bin")
 ax[0].set_ylabel("view")
 fig.colorbar(pi, ax=ax[0], location="bottom", shrink=0.8)
@@ -337,7 +346,7 @@ ax[1].set_xlabel("radial bin")
 ax[1].set_ylabel("plane")
 fig.colorbar(pi, ax=ax[1], location="bottom", shrink=0.8)
 pi = ax[2].imshow(z_pl, aspect="auto", cmap=cmap, vmin=-vz, vmax=vz, interpolation="none")
-ax[2].set_title("residual / noise std, sum over planes")
+ax[2].set_title(f"residual / noise std, sum over {planes_label}")
 ax[2].set_xlabel("radial bin")
 ax[2].set_ylabel("view")
 fig.colorbar(pi, ax=ax[2], location="bottom", shrink=0.8)
