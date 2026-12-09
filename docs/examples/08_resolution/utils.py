@@ -140,7 +140,7 @@ class ResolutionPhantom:
         counts=3e7,
         num_rings=24,
         ring_spacing_mm=5.0,
-        max_ring_difference=11,
+        max_ring_difference=21,
     ):
         self.xp, self.dev = xp, dev
         r_obj = 231.0  # radius (mm) of the body incl. the arms, plus 5 %
@@ -368,21 +368,15 @@ class ResolutionPhantom:
 # --- figures -------------------------------------------------------------
 
 
-def show_resolution_per_axis(meas, pred, target_fwhm_mm):
+def show_resolution_per_axis(measured, pred, target_fwhm_mm):
     """measured (filled) and predicted (open) resolution per axis at the
-    probes (``meas[probe]``, ``pred[probe]``: resolution in x, y, z)"""
-    names = list(meas)
+    probes; ``measured``: dict label -> {probe: resolution in x, y, z} (one or
+    more sets of measurements), ``pred``: {probe: resolution in x, y, z}"""
+    names = list(pred)
     fig, axs = plt.subplots(1, 3, figsize=(13, 3.8), layout="constrained", sharey=True)
     pos = np.arange(len(names))
+    markers = "osD^v"
     for a, (ax, lab) in enumerate(zip(axs, "xyz")):
-        ax.plot(
-            pos,
-            [meas[k][a] for k in names],
-            "o",
-            ms=7,
-            color=EXAMPLE_COLORS[0],
-            label="measured",
-        )
         ax.plot(
             pos,
             [pred[k][a] for k in names],
@@ -393,6 +387,15 @@ def show_resolution_per_axis(meas, pred, target_fwhm_mm):
             mew=1.5,
             label="predicted",
         )
+        for i, (label, meas) in enumerate(measured.items()):
+            ax.plot(
+                pos,
+                [meas[k][a] for k in names],
+                markers[i],
+                ms=6,
+                color=EXAMPLE_COLORS[0 if i == 0 else i + 1],
+                label=label,
+            )
         ax.axhline(target_fwhm_mm, color="0.5", lw=1, ls="--")
         ax.set_xticks(pos, names, rotation=45, ha="right")
         ax.set_title(f"resolution along {lab}")

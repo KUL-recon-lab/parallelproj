@@ -31,8 +31,8 @@ a hot heart and a liver.
   post-filter for a target resolution with :mod:`parallelproj.resolution`,
 - the pros and cons compared to post-smoothed MLEM.
 
-**Runtime.** Three (nearly) converged MAP reconstructions of 200 ps TOF data
-(L-BFGS-B, 100 evaluations each) and a few minutes of calibration: about two
+**Runtime.** Five (nearly) converged MAP reconstructions of 200 ps TOF data
+(L-BFGS-B, 100 evaluations each) and a few minutes of calibration: about five
 minutes on a GPU, but hours on a CPU.  It is not executed in the online
 documentation: run it yourself.  It needs the helpers in ``utils.py``
 (scanner, phantom, OSEM, the MAP solver, probes and figures) from the same
@@ -99,11 +99,13 @@ ring_spacing_mm = 5.0  # axial sampling
 radius_mm = 300.0  # ring radius, at least 255 mm (body with arms)
 axial_fov_mm = 115.0  # first to last ring centre, at least 114 mm (phantom)
 tof_ps = 200.0  # TOF FWHM (0: non-TOF)
+acceptance_deg = 10.0  # max. axial angle of the LORs
 num_rings = math.ceil(axial_fov_mm / ring_spacing_mm) + 1
-# ring differences up to an axial acceptance of about 5 degrees (11 for the
-# default scanner): the data grow only linearly with the axial length
+# ring differences up to the acceptance angle (21 for the default scanner):
+# the data grow only linearly with the axial length
 max_ring_difference = min(
-    num_rings - 1, round(math.tan(math.radians(5.24)) * 2 * radius_mm / ring_spacing_mm)
+    num_rings - 1,
+    round(math.tan(math.radians(acceptance_deg)) * 2 * radius_mm / ring_spacing_mm),
 )
 
 map_fraction = 0.6  # the MAP stage alone aims at 0.6 x the target
@@ -134,9 +136,9 @@ if target_fwhm_mm < 1.25 * res_fwhm_mm:
 # ------------------------------------
 #
 # A 3D TOF scanner (by default: 600 mm diameter, crystals of 16/3 mm,
-# 24 rings of 5 mm: an axial FOV of 11.5 cm, ring differences up to 11,
-# 200 ps TOF, 4 mm FWHM resolution model; all set in section 0) and an
-# elliptical torso
+# 24 rings of 5 mm: an axial FOV of 11.5 cm, ring differences up to 21, i.e.
+# an axial acceptance of 10 degrees, 200 ps TOF, 4 mm FWHM resolution model;
+# all set in section 0) and an elliptical torso
 # (340 x 190 mm, tapering along z) with arms, spine, a hot heart, lungs that
 # end in the lower part of the FOV with a liver below them, and a small hot
 # lesion at the edge of a lung.  The voxels are isotropic, a third of the
@@ -436,7 +438,7 @@ for k in names:
         f"{k:16s}{'/'.join(f'{q:.1f}' for q in meas[k]):>18s}{'/'.join(f'{q:.1f}' for q in pred[k]):>20s}"
     )
 
-fig = show_resolution_per_axis(meas, pred, target_fwhm_mm)
+fig = show_resolution_per_axis({"measured": meas}, pred, target_fwhm_mm)
 fig.show()
 
 # %%
@@ -496,6 +498,55 @@ fig = show_images(
     },
     ph.coords,
     vmax=2.5,
+)
+fig.show()
+
+# %%
+# **Resolution with** :math:`\kappa` **from the noisy data.**  Sections 4
+# and 5 used :math:`\kappa` and the direction factors of the noise-free
+# pilot image.  How much does the noise of the pilot image change the
+# resolution?  We repeat the probe measurement of section 5 (noise-free data
+# with and without the probes, same :math:`\beta`, :math:`g_z` and
+# post-filter) with :math:`\kappa`, :math:`a` and :math:`b` from the noisy
+# pilot image.  :math:`\kappa_j^2 = F_{jj}` scales with the counts, so
+# :math:`\kappa` is scaled by :math:`\sqrt{\text{fac}}` to the count level
+# of the noise-free data.
+
+kappa_n = kappa * math.sqrt(fac)
+body = np_(obj0) > 0
+ratio = np_(kappa_n)[body] / np_(kappa0)[body]
+print(
+    f"kappa (noisy pilot) / kappa (noise-free pilot) in the body: median "
+    f"{np.median(ratio):.3f}, 5-95 % {np.percentile(ratio, 5):.2f}-"
+    f"{np.percentile(ratio, 95):.2f}"
+)
+prior_n = quadratic_prior(kappa_n, a, b, beta, g_z)
+t = time.time()
+x0n = map_lbfgsb(A, prior_n, ybar, s, xp.where(fov, x_s0, 0.0), fov, num_evals)
+x1n = map_lbfgsb(
+    A, prior_n, ybar + A(probes), s, xp.where(fov, x_s0, 0.0), fov, num_evals
+)
+response_n = np_(ph.smooth(x1n - x0n, post_fwhm))
+meas_n = {
+    k: measured_resolution(response_n, v, voxel_size, **hm)
+    for k, v in PROBE_VOX.items()
+}
+print(f"2 MAP reconstructions: {time.time() - t:.0f} s")
+
+print(f"{'resolution (mm)':16s}{'kappa noise-free':>18s}{'kappa noisy':>16s}")
+for k in names:
+    print(
+        f"{k:16s}{'/'.join(f'{q:.1f}' for q in meas[k]):>18s}"
+        f"{'/'.join(f'{q:.1f}' for q in meas_n[k]):>16s}"
+    )
+
+fig = show_resolution_per_axis(
+    {
+        "measured, kappa from noise-free data": meas,
+        f"measured, kappa from {counts_low:.0e} counts": meas_n,
+    },
+    pred,
+    target_fwhm_mm,
 )
 fig.show()
 
