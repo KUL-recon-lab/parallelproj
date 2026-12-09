@@ -5,7 +5,11 @@ The examples go from PET scanner geometries and projectors, through iterative
 reconstruction of sinogram and listmode data, to transmission and joint
 activity / attenuation reconstruction, and PyTorch layers on one or several
 GPUs.  Every example runs unchanged with NumPy, CuPy or PyTorch, on the CPU or
-a GPU, and can be downloaded as a Python script or a Jupyter notebook.
+a GPU, and can be downloaded as a Python script or a Jupyter notebook.  The
+*Open in Colab* button below the title of every example runs it in your
+browser on `Google Colab <https://colab.research.google.com>`_, nothing to
+install (choose *Runtime -> Change runtime type -> GPU* for a GPU); its first
+cell installs parallelproj with pip (:ref:`installation-pip`).
 
 **New here?** Read the :doc:`/quickstart`, then start with these three:
 

@@ -6,7 +6,15 @@ except PackageNotFoundError:
     __version__ = "unknown"
 
 
-from ._backend import Array, empty_cuda_cache, to_numpy_array
+try:
+    from ._backend import Array, empty_cuda_cache, to_numpy_array
+except ModuleNotFoundError as _err:
+    # e.g. ``pip install parallelproj`` without an extra such as [cpu]
+    if _err.name not in ("numpy", "array_api_compat"):
+        raise
+    from ._core import install_error
+
+    raise install_error(f"the Python package {_err.name}") from None
 
 #: Human-readable citation. ``import parallelproj`` stays silent; if you use
 #: parallelproj in your research, please cite this paper (see also ``__bibtex__``).

@@ -45,8 +45,10 @@ from matplotlib.widgets import Slider, TextBox
 
 import array_api_compat
 from array_api_compat import device
-import parallelproj_core as ppc
 from parallelproj import Array, to_numpy_array
+from parallelproj._core import import_parallelproj_core
+
+ppc = import_parallelproj_core()
 
 # ---------------------------------------------------------------------------
 # array_utils

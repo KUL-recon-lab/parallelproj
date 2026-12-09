@@ -48,6 +48,16 @@ signature changes are new optional arguments.  The following changes of
 New features
 ~~~~~~~~~~~~
 
+- **pip install** (`#218 <https://github.com/KUL-recon-lab/parallelproj/issues/218>`_,
+  `#219 <https://github.com/KUL-recon-lab/parallelproj/issues/219>`_):
+  parallelproj is published on PyPI.  The extras ``[cpu]``, ``[cuda12]`` and
+  ``[cuda13]`` install the compiled backend (the ``parallelproj-core*`` wheels
+  of libparallelproj) and the runtime dependencies, see
+  :ref:`installation-pip`.  conda-forge stays the recommended route.  Without
+  a backend (or without NumPy), ``import parallelproj`` raises an
+  ``ImportError`` that lists the install commands; with more than one backend
+  wheel installed it warns.  Releases are uploaded to PyPI automatically by
+  ``.github/workflows/pypi.yml`` (trusted publishing).
 - **Resolution of MAP reconstruction:** new module
   :mod:`parallelproj.resolution` (part of `#208
   <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_).
@@ -425,6 +435,12 @@ Changes
 Documentation
 ~~~~~~~~~~~~~
 
+- **Open in Colab:** every example page has an *Open in Colab* button.  The
+  notebooks (branch ``colab-notebooks``, built by
+  ``.github/workflows/colab_notebooks.yml``) start with a setup cell that
+  installs ``parallelproj[cuda12]`` on a GPU runtime (``[cpu]`` otherwise) in
+  the version of the docs and downloads the files the example needs; the
+  downloadable notebooks have the same setup cell.
 - **New example: MAP reconstruction at a uniform, isotropic target
   resolution** (new gallery section ``07_resolution``,
   ``00_map_target_resolution.py``, part of `#208
