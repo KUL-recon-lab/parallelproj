@@ -1,508 +1,681 @@
 """
-MAP reconstruction at a uniform target resolution
-=================================================
+MAP reconstruction at a uniform, isotropic target resolution
+============================================================
 
 :bdg-primary:`reconstruction` :bdg-secondary:`advanced` :bdg-light:`GPU recommended`
 
-A smoothing prior trades noise for resolution.  How much resolution it costs
-is not set by :math:`\\beta` alone: it also depends on how much information
-the data carry about each voxel.  That information varies a lot across a 3D
-TOF scanner: it is lower at the axial ends of the scanner, in the middle of
-an attenuating body and in hot regions, and higher in cold regions.  With a
-constant :math:`\\beta` the reconstruction is therefore sharper in some places
-than in others.
+A smoothing prior trades noise for resolution, but the resolution it gives
+is not set by :math:`\\beta` alone.  It also depends on how much information
+the data carry about each voxel (less in the middle of an attenuating body,
+in hot regions and near the axial ends of the scanner) and on the
+**direction**: every spatial frequency is measured only by the lines of
+response (LORs) perpendicular to it.  With a constant :math:`\\beta`, MAP
+reconstruction is therefore sharper in some places and directions than in
+others.
 
-This example designs spatially variant prior weights :math:`\\kappa`
-:footcite:p:`Fessler1996` such that MAP reconstruction reaches the same
-**target resolution** everywhere, and checks this by measuring the resolution
-with small probes.  The prior is a quadratic prior or, with one setting,
-the relative difference prior (RDP) :footcite:p:`Nuyts2002`.
-Post-smoothed OSEM is the reference.
+This example designs a quadratic prior and a Gaussian post-filter such that
+MAP reconstruction reaches the same **target resolution** (6 mm FWHM) in x,
+y and z at every position, predicts the resolution from the local Fisher
+information :footcite:p:`Fessler1996,Qi2000`, and checks it by measuring
+the response to small probes in a 3D torso phantom with arms, lungs, spine,
+a hot heart and a liver.
 
 **You will learn**
 
-- how to **predict** the resolution of a MAP reconstruction from the local
-  Fisher information and the curvature of the prior (local impulse response,
-  LIR :footcite:p:`Fessler1996,Qi2000`), and how to **measure** it with probes,
-- why we quote the resolution as the FWHM of the Gaussian with the **same
-  MTF50** instead of the FWHM of the LIR,
-- how to design :math:`\\kappa` for uniform resolution with
-  :mod:`parallelproj.resolution`, and choose :math:`\\beta` for a target
-  resolution,
-- that resolution is **anisotropic** (different in x, y and z), which a
-  scalar :math:`\\kappa` cannot fix :footcite:p:`Stayman2000,Nuyts2003`.
+- how to **predict** the resolution of a MAP reconstruction (local impulse
+  response, LIR) and **measure** it with probes,
+- how to make it **uniform** with spatially variant prior weights
+  :math:`\\kappa` :footcite:p:`Fessler1996` and **isotropic** with
+  direction-dependent pair weights :footcite:p:`Stayman2000,Nuyts2003`,
+- how to calibrate :math:`\\beta`, the axial prior weight and the
+  post-filter for a target resolution with :mod:`parallelproj.resolution`,
+- the pros and cons compared to post-smoothed MLEM.
 
-**Runtime.** The example (nearly) converges seven MAP reconstructions of
-200 ps TOF data (preconditioned L-BFGS-B, at most 75 evaluations each) and
-takes a few minutes on a GPU, but hours on a CPU.  It is not executed in the
-online documentation: run it yourself.  It needs the helpers in ``utils.py`` (scanner, phantom, OSEM, the MAP
-solver and the figures) from the same directory.
+**Runtime.** Five (nearly) converged MAP reconstructions of 200 ps TOF data
+(L-BFGS-B, 100 evaluations each) and a few minutes of calibration: on a GPU
+about 5 minutes for the brain scanner and about 25 minutes for the body
+scanner (about 430 million TOF data bins), but hours on a CPU.  It is not
+executed in the online
+documentation: run it yourself.  It needs the helpers in ``utils.py``
+(scanner, phantom, OSEM, the MAP solver, probes and figures) from the same
+directory.
 
 **Prerequisites:**
 :ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py` (OSEM, the
 forward model) and
 :ref:`sphx_glr_auto_examples_03_algorithms_02_run_map_em_pgd.py` (priors,
-:math:`\\kappa`, the EM preconditioner).
+:math:`\\kappa`).
 """
 
 # %%
 # 0. Setup
 # --------
 
+import builtins
+import math
 import time
 
 import matplotlib.pyplot as plt
 import numpy as np
-from utils import LSF_BOX, PROBES, ResolutionPhantom, np_
+from mpl_toolkits.mplot3d.art3d import Path3DCollection
+from utils import (
+    LSF_BOX,
+    ResolutionPhantom,
+    map_lbfgsb,
+    np_,
+    osem,
+    show_images,
+    show_profiles,
+    show_resolution_per_axis,
+    show_responses,
+)
 
 from parallelproj._examples_utils import (
-    EXAMPLE_COLORS,
     iterations_for_device,
     suggest_array_backend_and_device,
 )
-from parallelproj.functions import (
-    PairwisePrior,
-    QuadraticPotential,
-    RelativeDifferencePrior,
-)
+from parallelproj.functions import PairwisePrior, QuadraticPotential
 from parallelproj.operators import NeighbourDifference
 from parallelproj.resolution import (
-    approximate_fisher_diagonal,
+    axial_weight_for_isotropic_resolution,
     beta_for_target_resolution,
+    gaussian_filter_transfer,
     kappa_for_uniform_resolution,
     lir_spectra,
     measured_resolution,
+    post_filter_for_target_resolution,
     predicted_resolution,
 )
 
 xp, dev = suggest_array_backend_and_device()
 T0 = time.time()
 
-# %%
-# Settings.  The target resolution (6 mm) is typical of clinical whole-body
-# PET images.  :math:`\beta` and the OSEM post-filter are chosen such that all
-# methods reach it at the centre of the body.
+target_fwhm_mm = 6.0  # target resolution in x, y and z
+voxel_mm = target_fwhm_mm / 3  # see section 7
 
-prior_kind = "quadratic"  # "quadratic" or "rdp"
-target_fwhm_mm = 6.0  # target transaxial resolution
-window_fwhm_mm = 60.0  # window of the local Fourier analysis (section 2)
-kappa_filter_fwhm_mm = 8.0  # smoothing of the pilot image for kappa
-rdp_gamma, rdp_floor = 2.0, 0.1  # RDP only: edge preservation, floor of its kappa
-osem_epochs = 10  # OSEM with 14 subsets (long enough: it is post-smoothed)
-counts_low = 1e6  # count level of the noisy data (section 6)
-num_evals = iterations_for_device(dev, cpu=5, gpu=75, what="L-BFGS-B evaluations")
+# scanner: change these to simulate other scanners (see section 7 for which
+# targets are reachable).
+# - "body": a torso with arms in a 600 mm diameter scanner of 11.5 cm axial
+#   FOV, LORs up to 10 degrees from the transaxial plane;
+# - "brain": a head in a 300 mm diameter scanner of 30 cm axial FOV without a
+#   ring-difference limit: LORs up to 45 degrees at the axial centre, but
+#   (nearly) transaxial ones only near the axial ends.  The data are about
+#   as large as for "body".
+scanner = "body"
+phantom, radius_mm, axial_fov_mm, acceptance_deg = {
+    "body": ("torso", 300.0, 115.0, 10.0),  # radius >= 255 mm, FOV >= 114 mm
+    "brain": ("head", 150.0, 300.0, 45.0),  # radius >= 110 mm, FOV >= 290 mm
+}[scanner]
+res_fwhm_mm = 4.0  # FWHM of the resolution model (data and reconstruction)
+crystal_pitch_mm = 16 / 3  # transaxial sampling: LOR endpoint spacing
+ring_spacing_mm = 5.0  # axial sampling
+tof_ps = 200.0  # TOF FWHM (0: non-TOF)
+num_rings = math.ceil(axial_fov_mm / ring_spacing_mm) + 1
+# ring differences up to the acceptance angle (21 for the default scanner):
+# the data grow only linearly with the axial length
+max_ring_difference = min(
+    num_rings - 1,
+    round(math.tan(math.radians(acceptance_deg)) * 2 * radius_mm / ring_spacing_mm),
+)
+
+map_fraction = 0.6  # the MAP stage alone aims at 0.6 x the target
+alpha_z = 0.75  # axial pairs at distance 2 (section 3)
+window_fwhm_mm = 60.0  # window of the local Fourier analysis
+pilot_fwhm_mm = 8.0  # smoothing of the pilot image
+osem_epochs = 10  # pilot: OSEM
+num_subsets = 14
+num_view_groups = 12  # groups of contiguous views (15 degrees each)
+counts_low = 1e7  # count level of the noisy data (section 6)
+# closer to the scanner resolution, the MAP stage must recover more of the
+# high frequencies, which converge last (section 7)
+num_evals = iterations_for_device(
+    dev,
+    cpu=5,
+    gpu=100 if target_fwhm_mm >= 1.5 * res_fwhm_mm else 300,
+    what="L-BFGS-B evaluations",
+)
+if target_fwhm_mm < 1.25 * res_fwhm_mm:
+    print(
+        f"WARNING: a target of {target_fwhm_mm} mm is less than 1.25 x the "
+        f"resolution model ({res_fwhm_mm} mm): expect very slow convergence "
+        "and strong noise (section 7)"
+    )
 
 # %%
-# 1. Scanner, phantom and data
-# ----------------------------
+# 1. Scanner, phantom, data and probes
+# ------------------------------------
 #
-# A ring of 600 mm diameter with 12 rings of 4 mm (44 mm axial FOV, all ring
-# differences, 3D) and 200 ps TOF; an image of 128 x 128 x 23 voxels of
-# 2.5 x 2.5 x 2 mm.  The phantom is an **elliptical** body (260 x 170 mm,
-# water) with a hot cylinder (activity 4) and a cold "lung" region (activity
-# 0.25, lung attenuation), all extending over the whole axial FOV: every axial
-# variation of the resolution comes from the scanner, not from the object.
-# The forward model includes attenuation and a 4 mm image-based resolution
-# model, used for the data *and* the reconstruction.  The noise-free data
-# have 3e7 counts, 35 % scatter and 10 % randoms (see ``utils.py``).
+# A 3D TOF scanner (by default: 600 mm diameter, crystals of 16/3 mm,
+# 24 rings of 5 mm: an axial FOV of 11.5 cm, ring differences up to 21, i.e.
+# an axial acceptance of 10 degrees, 200 ps TOF, 4 mm FWHM resolution model;
+# all set in section 0) and an elliptical torso
+# (340 x 190 mm, tapering along z) with arms, spine, a hot heart, lungs that
+# end in the lower part of the FOV with a liver below them, and a small hot
+# lesion at the edge of a lung.  The voxels are isotropic, a third of the
+# target (2 mm, see section 7).  The data are noise free (3e7 expected counts),
+# with scatter and randoms.
+#
+# With ``scanner = "brain"`` (section 0) it is instead a 300 mm diameter
+# scanner with an axial FOV of 30 cm and no ring-difference limit, and a head
+# (skull, grey and white matter, cold ventricles, basal ganglia, cerebellum,
+# a small hot lesion) and neck that fill the FOV.  At the axial centre, LORs
+# up to 45 degrees from the transaxial plane are measured, near the axial
+# ends almost only transaxial ones: the axial information changes much more
+# along z than in the body scanner.  The probes then sit in white and grey
+# matter, next to a ventricle, in the cerebellum and the neck, and 2 rings
+# from both axial ends.  Even there, a single axial weight :math:`g_z`
+# (calibrated at the centre) suffices: on a GPU, all probes measured
+# 6.0-6.1 mm in x, y and z.
+#
+# The **probes** are single voxels with 1 x the local activity of the pilot
+# image (section 3), added to the image and projected.  The difference of the
+# reconstructions with and without the probes is the response of the
+# reconstruction at every probe position :footcite:p:`Fessler1996`.  They
+# sit in very different places: next to the heart, in a lung (also near its
+# base), in the lesion, next to the spine, in an arm, at the body edge, in
+# the liver, and in a plane 2 rings inside the last ring of the scanner.
 
-ph = ResolutionPhantom(xp, dev, tof_ps=200.0, res_fwhm_mm=4.0, counts=3e7)
-A, S, ybar, s, fov = ph.A, ph.S, ph.ybar, ph.s, ph.fov
+ph = ResolutionPhantom(
+    xp,
+    dev,
+    voxel_mm=voxel_mm,
+    tof_ps=tof_ps,
+    res_fwhm_mm=res_fwhm_mm,
+    crystal_pitch_mm=crystal_pitch_mm,
+    radius_mm=radius_mm,
+    num_rings=num_rings,
+    ring_spacing_mm=ring_spacing_mm,
+    max_ring_difference=max_ring_difference,
+    phantom=phantom,
+)
+A, ybar, s, fov = ph.A, ph.ybar, ph.s, ph.fov
+A_sub, sub_slices = ph.subset_models(num_subsets)  # for OSEM
 img_shape, voxel_size = ph.img_shape, ph.voxel_size
+PROBE_VOX = ph.probe_voxels(ph.probes, LSF_BOX)
+names, centre = list(PROBE_VOX), PROBE_VOX["centre"]
+print(f"image {img_shape}, voxel {voxel_size} mm, data {ph.data_shape}")
+
+fig = plt.figure(figsize=(6, 6), layout="constrained")
+ax = fig.add_subplot(projection="3d")
+ph.proj.show_geometry(ax, alpha=0.3)
+for c in ax.collections:  # small grey crystals, to see the FOV inside
+    if isinstance(c, Path3DCollection):
+        c.set_color("0.6")
+        c.set_sizes([0.5])
+ax.view_init(elev=20, azim=-60)
+ax.set_title(
+    f"{2 * radius_mm:.0f} mm diameter, {num_rings} rings of "
+    f"{ring_spacing_mm:.3g} mm, crystals of {crystal_pitch_mm:.3g} mm",
+    fontsize="medium",
+)
+fig.show()
 
 # %%
-# **Probes.**  We measure the resolution at eight positions: the centre, near
-# the left, right and top edges of the body, in the hot and in the cold region,
-# at the axial end of the scanner (z = -20 mm, the second plane), and in
-# the uniform background region where we measure the noise in section 6.
-# Each probe is a single voxel.  The response to a probe is measured in a box
-# of :math:`\pm` 15 voxels around it, so the probes are far enough apart to
-# be measured in one reconstruction.
+# The crystals (LOR endpoints, grey) of the scanner and the image field of
+# view (red box); change the diameter, axial length, crystal pitch and ring
+# spacing in section 0 to see other scanners.  The phantom:
 
-PROBE_VOX = ph.probe_voxels(PROBES, LSF_BOX)
-names, centre = list(PROBES), PROBE_VOX["centre"]
-
-ph.show_phantom(PROBES, PROBE_VOX)
-plt.show()
+fig = show_images(
+    {"activity": ph.x_true_np, "attenuation (1/mm)": ph.mu_np},
+    ph.coords,
+    **ph.slices_mm,
+    probes=ph.probes,
+)
+fig.show()
 
 # %%
-# 2. Resolution: prediction and measurement
-# -----------------------------------------
+# 2. Why the resolution of MAP varies, and how to fix it
+# ------------------------------------------------------
 #
-# **Local impulse response.**  The MAP estimate is
-# :math:`\hat x(y) = \operatorname{argmin}_x D(x; y) + \beta R(x)`.  Its
-# response to a small change :math:`\delta e_j` of the true activity in voxel
-# :math:`j` (noise-free data) is the local impulse response
-# :footcite:p:`Fessler1996`
+# The local impulse response of the (quadratic approximation of the) MAP
+# problem at voxel :math:`j` has, locally, the transfer function
 #
 # .. math::
 #
-#     l^j = \frac{\partial \hat x(\bar y(x))}{\partial x_j}
-#     \approx [F + \beta H]^{-1} F e_j,
-#     \qquad F = A^T \operatorname{diag}(1/\bar y) A,
+#     T_j(k) = \frac{\hat F_j(k)}{\hat F_j(k) + \beta \hat H_j(k)},
 #
-# with the Fisher information :math:`F` and the Hessian :math:`H` of the
-# prior.  Near voxel :math:`j` both act approximately as convolutions
-# :footcite:p:`Qi2000`, so in the Fourier domain
+# with the Fourier transforms of the columns of the Fisher information
+# :math:`F = A^T \operatorname{diag}(1/\bar y) A` and of the Hessian
+# :math:`H` of the prior at voxel :math:`j`; its inverse Fourier transform is
+# the predicted response.  We quote the resolution as the full width at half
+# maximum (FWHM) of the profiles of the response through its peak along x, y
+# and z, the width one sees in the images (``measure="halfmax"`` in
+# :mod:`parallelproj.resolution`; the default there, the FWHM of the Gaussian
+# with the same MTF50, can be much smaller than the visible width of a MAP
+# response).  Three things make the resolution vary, and three parts of the
+# design compensate them:
 #
-# .. math::
+# - **Amount of information.**  :math:`\hat F_j` scales with the Fisher
+#   diagonal :math:`F_{jj}`, which varies by orders of magnitude over the
+#   image.  Pair weights :math:`\kappa_j \kappa_k` with
+#   :math:`\kappa_j^2 = F_{jj}` scale :math:`\hat H_j` the same way
+#   :footcite:p:`Fessler1996`.  This makes the *mean* resolution uniform, but
+#   not the resolution in every direction.
+# - **Direction in the transaxial plane.**  By the central slice theorem, a
+#   projection along the direction :math:`u` measures the frequencies
+#   perpendicular to :math:`u`.  Around the frequencies that set the
+#   resolution, :math:`\hat F_j(k) \approx f_j(\varphi) / |k|`, where
+#   :math:`f_j(\varphi)` is the information of the LORs perpendicular to the
+#   frequency direction :math:`\varphi`.  In our torso, LORs along x cross up
+#   to 340 mm of tissue, LORs along y at most 190 mm: there is less
+#   information about the frequencies along y, so the resolution in y is
+#   worse.  A quadratic prior with weights :math:`w_{j,l}` for the neighbour
+#   offsets :math:`d_l` (directions :math:`\psi_l`) has
+#   :math:`\hat H_j(k) \approx 4 \pi^2 |k|^2 c_j(\varphi)` with
+#   :math:`c_j(\varphi) = \sum_l w_{j,l} |d_l|^2 \cos^2(\varphi - \psi_l)`.
+#   The response is isotropic if :math:`c_j(\varphi) \propto f_j(\varphi)`.
+#   We use the four in-plane neighbour directions 0, 90, 45 and 135 degrees,
+#   fit :math:`f_j(\varphi) \approx a_0 (1 + a \cos 2 \varphi + b \sin 2
+#   \varphi)` and give the pairs the **direction factors**
+#   :math:`g_{j,l} = 1 + 2 (a \cos 2 \psi_l + b \sin 2 \psi_l)`, which give
+#   :math:`c_j(\varphi) \propto 1 + a \cos 2 \varphi + b \sin 2 \varphi`
+#   :footcite:p:`Stayman2000,Nuyts2003`.
+# - **Axial direction.**  All LORs of the scanner are nearly perpendicular to
+#   z, so they all measure the axial frequencies: the Fisher spectrum along
+#   :math:`k_z` is much larger and flatter than in-plane.  The axial pairs get
+#   one global weight :math:`g_z`, calibrated at the centre.
 #
-#     \hat l^j(k) \approx \frac{\hat F_j(k)}{\hat F_j(k) + \beta \hat H_j(k)},
+# **Why a post-filter.**  Even with the same FWHM in all directions, the
+# *shape* of the MAP response is not Gaussian: :math:`T_j` decays like
+# :math:`1/(1 + c|k|^3)` in-plane and :math:`1/(1 + c k_z^2)` axially, a
+# sharp core on long tails, different along z than in-plane.  We therefore
+# design the MAP stage for ``map_fraction`` x the target (3.6 mm) and add a
+# Gaussian post-filter to the target.  The post-filter dominates the shape,
+# so the final response is close to a Gaussian, in all directions; the MAP
+# stage makes it uniform.
 #
-# where :math:`\hat F_j` and :math:`\hat H_j` are the Fourier transforms of
-# the columns :math:`F e_j` (one forward and one back projection) and
-# :math:`H e_j`.  The data determine frequencies where
-# :math:`\hat F_j \gg \beta \hat H_j`; the prior suppresses the others.
+# 3. The prior
+# ------------
 #
-# Without TOF, the Fisher kernel :math:`F e_j` falls off slowly (like
-# :math:`1/r` in the transaxial plane); its tails reach the edges of the body
-# and of the image, and the FFT wraps them around.  With TOF it follows
-# :math:`1/r` only up to about the TOF resolution and then decays like a
-# Gaussian (along each LOR with :math:`\sqrt 2` times the TOF FWHM: 42 mm at
-# 200 ps).  In both cases :math:`\bar y` and the attenuation vary across the
-# body, so :func:`.lir_spectra` tapers :math:`F e_j` with a Gaussian window
-# (``window_fwhm_mm``) around voxel :math:`j`: a *local* Fourier analysis.
-#
-# **Resolution measure.**  Without TOF, :math:`\hat F_j \sim 1/|k|`.  TOF
-# flattens it only below :math:`k_\mathrm{TOF} \approx 2.5/\mathrm{CTR}`
-# (cycles / mm, CTR in ps: 0.0125 cycles / mm at 200 ps), far below the
-# frequencies that matter here (:math:`k_{50} \approx 0.07` cycles / mm for
-# 6 mm).  So around :math:`k_{50}`, :math:`\hat F_j \sim 1/|k|` (times the
-# squared MTF of the resolution model, which makes it fall even faster) and
-# :math:`\hat H_j \sim |k|^2` (smoothing prior) give
-# :math:`\hat l \approx 1/(1 + c|k|^3)`: a sharp peak on wide tails.  Its
-# FWHM grows only slowly with :math:`\beta` and underestimates the blur that
-# one sees.  We instead quote the FWHM of the Gaussian with the same
-# **MTF50**, i.e. the same frequency :math:`k_{50}` at which the response
-# drops to one half (where data and prior have equal weight):
-# :math:`\mathrm{FWHM} = 2 \ln 2 / (\pi k_{50})`
-# (:func:`.predicted_resolution`).  It is the resolution of the
-# reconstruction relative to the true activity: the reconstruction uses the
-# same resolution model as the data, so without a prior
-# (:math:`\beta \to 0`) it would undo that blur (:math:`l^j \to e_j`); the
-# remaining blur is set by the prior.
-#
-# **Measurement.**  We reconstruct the noise-free data twice: of the phantom,
-# and of the phantom plus all probes (each a single voxel of ``amp`` times
-# the local activity).  The difference is the measured response
-# :footcite:p:`Fessler1996,Ahn2008`, and :func:`.measured_resolution` its
-# resolution per axis (from the line spread functions).  For MAP, both
-# reconstructions must be (nearly) converged.  ``ph.solve`` uses L-BFGS-B
-# :footcite:p:`Byrd1995` on the variables scaled with the square root of the
-# diagonal EM preconditioner, as in
-# :ref:`sphx_glr_auto_examples_03_algorithms_02_run_map_em_pgd.py`; the second
-# run is warm-started from the first.
-
-# %%
-# 3. Designing :math:`\kappa`
-# ---------------------------
-#
-# The prior is :math:`R(x) = \sum_j \sum_{k \in N_j} w_{jk}\,\kappa_j \kappa_k\,
-# \psi(x_j, x_k)`.  If :math:`\hat F_j` varies across the image only by a
-# factor (its shape stays the same), the response is the same everywhere if
-# :math:`\kappa_j^2 \hat H` follows that factor
-# :footcite:p:`Fessler1996,Qi2000` (:func:`.kappa_for_uniform_resolution`):
-#
-# - **quadratic prior** (curvature independent of the image):
-#   :math:`\kappa_j^2 = F_{jj} = [A^T \operatorname{diag}(1/\bar y) A]_{jj}`,
-#   which we approximate by :math:`[A^T (A 1 / \bar y)]_j` (one forward and
-#   one back projection, :func:`.approximate_fisher_diagonal`) at a smooth
-#   pilot image :math:`x_s`;
-# - **RDP**: its curvature in a flat region falls like :math:`1/x`, so
-#   :math:`\kappa_j^2 = \max(x_{s,j}, 0.1\,\bar x) \cdot F_{jj}`, with the
-#   mean activity :math:`\bar x` of the body (the floor keeps
-#   :math:`\kappa` finite where :math:`x_s \to 0`).
-#
-# With these :math:`\kappa`, :math:`\beta` is unit-free: it does not depend
-# on the count level or the activity scale.  We also clip :math:`\kappa^2` from
-# below at 10 % of its median in the body, to keep some smoothing outside.
-# "No :math:`\kappa`" uses the mean of the designed :math:`\kappa^2` in the
-# body everywhere.  The pilot image is OSEM (14 subsets, 10 epochs) smoothed
-# with 8 mm.
+# The neighbourhood: four in-plane offsets and the axial offsets 1 and 2,
+# with inverse squared distance weights.  The axial pairs at distance 2 get
+# the *negative* weight :math:`-\alpha g_z`: together with the pairs at
+# distance 1, the axial prior grows faster than :math:`k_z^2` above the
+# lowest frequencies, which makes the axial MAP response more compact (the
+# prior stays convex for :math:`\alpha < 2`).
 
 NB = NeighbourDifference(
-    img_shape, "full", voxel_size=voxel_size, distance_weighting="inverse"
+    img_shape,
+    [(1, 0, 0), (0, 1, 0), (1, 1, 0), (1, -1, 0), (0, 0, 1), (0, 0, 2)],
+    voxel_size=voxel_size,
+    distance_weighting="inverse_squared",
 )
+psi = [np.arctan2(o[1] * voxel_size[1], o[0] * voxel_size[0]) for o in NB.offsets]
+
+
+def pair_weights(a, b, g_xy, g_z):
+    """per-pair weights (shape of D x): direction factors in-plane (times
+    g_xy), g_z and -alpha g_z axially"""
+    w = []
+    for o, p in zip(NB.offsets, psi):
+        if o[2] == 0:
+            g = 1 + 2 * (a * float(np.cos(2 * p)) + b * float(np.sin(2 * p)))
+            w.append(g_xy * xp.clip(g, 0.05, None))
+        else:
+            g_ax = g_z if o[2] == 1 else -alpha_z * g_z
+            w.append(xp.full(img_shape, g_ax, dtype=xp.float32, device=dev))
+    return xp.stack(w)
+
+
+def quadratic_prior(kappa, a, b, beta, g_z, g_xy=1.0):
+    return PairwisePrior(
+        QuadraticPotential(),
+        neighbourhood=NB,
+        kappa=kappa,
+        weights=pair_weights(a, b, g_xy, g_z),
+        beta=beta,
+    )
+
+
+# %%
+# :math:`\kappa` and the direction factors are computed from a **pilot
+# image**: OSEM smoothed with 8 mm.  ``ph.angular_fisher_diagonals`` splits
+# the views into 12 groups of contiguous LOR directions :math:`\theta_g` and
+# returns the Fisher diagonal :math:`A_g^T (A_g 1 / \bar y_g)` of each group
+# (all together one forward and one back projection).  Their sum is
+# :math:`F_{jj}`.  Group :math:`g` measures the frequencies along
+# :math:`\varphi_g = \theta_g + 90^\circ`; the Fourier coefficients over the
+# groups give :math:`a` and :math:`b`.
 
 
 def pilot(y, s_):
-    """OSEM image, pilot image x_s, Fisher diagonal, body mask"""
-    x_osem = ph.osem(y, s_, osem_epochs)
-    x_s = xp.clip(ph.smooth(x_osem, kappa_filter_fwhm_mm), 0, None)
-    return x_osem, x_s, approximate_fisher_diagonal(A, s_, x_s), x_s > 0.1 * xp.max(x_s)
-
-
-def make_prior(designed, x_s, F, obj):
-    """prior factory beta -> prior, with designed or constant kappa"""
-    kappa = kappa_for_uniform_resolution(
-        F, x_s if prior_kind == "rdp" else None, mask=obj, x_floor=rdp_floor
+    """pilot image and body mask"""
+    x_s = xp.clip(
+        ph.smooth(osem(A_sub, sub_slices, y, s_, fov, osem_epochs), pilot_fwhm_mm),
+        0,
+        None,
     )
-    if not designed:
-        kappa = xp.full(img_shape, float(xp.mean(kappa[obj] ** 2)) ** 0.5, device=dev)
-    if prior_kind == "rdp":
-        eps = 1e-3 * float(xp.max(x_s))
-        return lambda b: RelativeDifferencePrior(
-            img_shape, eps=eps, gamma=rdp_gamma, beta=b, diff_op=NB, kappa=kappa
-        )
-    return lambda b: PairwisePrior(
-        QuadraticPotential(), neighbourhood=NB, kappa=kappa, beta=b
-    )
+    return x_s, x_s > 0.1 * xp.max(x_s)
 
+
+def kappa_and_direction_factors(x_s, s_, obj):
+    F_g, theta = ph.angular_fisher_diagonals(x_s, s_, num_view_groups)
+    F = sum(F_g)
+    F_safe = xp.where(F > 0, F, 1.0)
+    phi = theta + np.pi / 2  # frequency direction measured by each group
+    a = sum(2 * float(np.cos(2 * p)) * Fg for p, Fg in zip(phi, F_g)) / F_safe
+    b = sum(2 * float(np.sin(2 * p)) * Fg for p, Fg in zip(phi, F_g)) / F_safe
+    a, b = xp.where(obj, a, 0.0), xp.where(obj, b, 0.0)  # isotropic outside
+    return kappa_for_uniform_resolution(F, mask=obj), a, b
+
+
+x_s0, obj0 = pilot(ybar, s)
+kappa0, a0, b0 = kappa_and_direction_factors(x_s0, s, obj0)
 
 # %%
-# 4. Noise-free data: resolution across the field of view
-# -------------------------------------------------------
-#
-# For every method: choose :math:`\beta` (MAP, :func:`.beta_for_target_resolution`
-# from the prediction at the centre) or the post-filter (OSEM, calibrated on
-# the measured response at the centre: OSEM has no closed-form prediction),
-# then measure the resolution at all probes.  For the designed
-# :math:`\kappa` we also reconstruct a 20 times stronger probe (section 5).
+# The anisotropy :math:`a` (x vs y) and :math:`b` (the diagonals):
+# :math:`a > 0` means more information about the frequencies along x than
+# along y, so the prior must smooth more along x.  It is largest where the
+# body is wide and thin, and it changes little along z.
 
-x_osem0, x_s0, F0, obj0 = pilot(ybar, s)
-label = "RDP" if prior_kind == "rdp" else "quadratic"
-METHODS = ["OSEM + filter", f"{label}, no kappa", f"{label}, designed kappa"]
-amps = {METHODS[0]: (1.0, 20.0), METHODS[1]: (1.0,), METHODS[2]: (1.0, 20.0)}
-meas, pred, resp, beta = {}, {}, {}, {}
-
-for method in METHODS:
-    t = time.time()
-    meas[method] = {}
-    if method == "OSEM + filter":
-        d = {
-            a: np_(
-                ph.osem(ybar + A(ph.probe_image(PROBE_VOX, x_osem0, a)), s, osem_epochs)
-                - x_osem0
-            )
-            for a in amps[method]
-        }
-        post_fwhm = ph.post_filter_for_target(d[1.0], centre, target_fwhm_mm, LSF_BOX)
-        d = {
-            a: np_(ph.smooth(xp.asarray(da.astype(np.float32), device=dev), post_fwhm))
-            for a, da in d.items()
-        }
-        print(f"{method}: post-filter {post_fwhm:.2f} mm  ({time.time() - t:.0f} s)")
-    else:
-        pf = make_prior(method.endswith("designed kappa"), x_s0, F0, obj0)
-        spectra = {
-            k: lir_spectra(
-                A, s, x_s0, pf(1.0), v, voxel_size, window_fwhm_mm=window_fwhm_mm
-            )
-            for k, v in PROBE_VOX.items()
-        }
-        beta[method] = b = beta_for_target_resolution(
-            *spectra["centre"], voxel_size, target_fwhm_mm
-        )
-        pred[method] = {
-            k: predicted_resolution(*sp, b, voxel_size) for k, sp in spectra.items()
-        }
-        x_c = ph.solve(pf(b), ybar, s, xp.where(fov, x_s0, 0.0), num_evals)
-        d = {
-            a: np_(
-                ph.solve(
-                    pf(b),
-                    ybar + A(ph.probe_image(PROBE_VOX, x_s0, a)),
-                    s,
-                    x_c,
-                    num_evals,
-                )
-                - x_c
-            )
-            for a in amps[method]
-        }
-        print(f"{method}: beta {b:.3g} ({time.time() - t:.0f} s)")
-    resp[method] = d[1.0]
-    meas[method] = {
-        a: {
-            k: measured_resolution(da, v, voxel_size, box=LSF_BOX)
-            for k, v in PROBE_VOX.items()
-        }
-        for a, da in d.items()
-    }
-
-# %%
-# **Measured (and predicted) transaxial resolution.**  Filled markers:
-# measured; open markers: predicted from the local Fourier analysis.
-
-fig, ax = plt.subplots(figsize=(10, 4.2), layout="constrained")
-for i, method in enumerate(METHODS):
-    xs_ = np.arange(len(names)) + 0.15 * (i - 1)
-    ax.plot(
-        xs_,
-        [meas[method][1.0][k][:2].mean() for k in names],
-        "o",
-        color=EXAMPLE_COLORS[i],
-        ms=8,
-        label=method,
-    )
-    if method in pred:
-        ax.plot(
-            xs_,
-            [pred[method][k][:2].mean() for k in names],
-            "o",
-            mfc="none",
-            mec=EXAMPLE_COLORS[i],
-            ms=12,
-            mew=1.5,
-        )
-ax.axhline(target_fwhm_mm, color="0.5", lw=1, ls="--")
-ax.set_xticks(range(len(names)), names)
-ax.set_ylabel("transaxial resolution (mm)")
-ax.set_title("noise-free data: resolution at the probes (open: predicted)")
-ax.legend()
-plt.show()
-
-print(f"{'transaxial resolution (mm)':28s}" + "".join(f"{k:>11s}" for k in names))
-for method in METHODS:
-    print(
-        f"{method:28s}"
-        + "".join(f"{meas[method][1.0][k][:2].mean():11.1f}" for k in names)
-    )
-    if method in pred:
-        print(
-            f"{'  predicted':28s}"
-            + "".join(f"{pred[method][k][:2].mean():11.1f}" for k in names)
-        )
-
-# %%
-# **What to look for.**
-#
-# - Without :math:`\kappa` the resolution varies across the field of view.
-#   The Fisher information is lower at the axial end of the scanner (fewer
-#   LORs) and in the hot region (it falls like 1 / activity), and higher in
-#   the cold region; for the RDP, whose curvature also falls like
-#   1 / activity, the activity dependence partly cancels.
-# - The designed :math:`\kappa` makes the *mean* transaxial resolution nearly
-#   uniform, and the prediction (open markers) can be compared with the
-#   measurement.
-# - Post-smoothed OSEM needs no design: its resolution is set mainly by the
-#   (shift-invariant, isotropic) post-filter, as long as OSEM has recovered
-#   the frequencies the filter passes.  Where OSEM converges slowly (the cold
-#   region, where the update is proportional to :math:`x`), it is blurrier.
-#
-# **The responses.**  Each column a probe, each pair of rows a method: the
-# transaxial (x-y) and the coronal (x-z) slice through the probe, 62.5 mm
-# wide, normalised to the value at the probe.  The coronal slices show the
-# whole axial FOV (44 mm): the responses are much narrower in z.
-
-ph.show_responses(resp, PROBE_VOX)
-plt.show()
-
-# %%
-# 5. Resolution is complicated
-# ----------------------------
-#
-# **Anisotropy.**  The responses are wider in y than in x.  Frequencies along
-# y are measured by LORs along x, which cross up to 260 mm of water in our
-# elliptical body (170 mm along y): they are attenuated more and carry less
-# information.  A scalar :math:`\kappa_j` scales the prior at voxel
-# :math:`j` equally in all directions: it can set the *mean* resolution, not
-# the ratio of x and y.  Correcting it needs directional weights
-# :footcite:p:`Stayman2000,Nuyts2003`.
-#
-# The **axial** resolution is about twice as fine.  In this short scanner
-# (44 mm axial FOV) all LORs are nearly perpendicular to z, and a projection
-# measures the frequencies perpendicular to its direction: every LOR measures
-# axial frequencies, but a transaxial frequency only the LORs perpendicular to
-# it.  (And our voxels are 2.0 mm axially, 2.5 mm transaxially.)  We set the
-# target only for the transaxial resolution.  The figure shows the
-# resolution per axis for MAP with the designed :math:`\kappa` and for
-# post-smoothed OSEM.  OSEM is nearly
-# isotropic: its resolution comes mostly from the isotropic post-filter.
-# For MAP, the resolution in each direction is the balance of data and prior
-# *in that direction*; making it isotropic needs direction-dependent prior
-# weights.
-
-ph.show_resolution_per_axis(
-    {m: meas[m][1.0] for m in (METHODS[2], METHODS[0])}, names, target_fwhm_mm
+fig = show_images(
+    {"a (x vs y)": np_(a0), "b (diagonals)": np_(b0)},
+    ph.coords,
+    **ph.slices_mm,
+    vmin=-0.6,
+    vmax=0.6,
+    cmap="RdBu_r",
 )
-plt.show()
+fig.show()
 
 # %%
-# **Contrast dependence.**  The prediction is for small signals.  With the
-# quadratic prior, MAP is nearly linear around the solution (only the data
-# term is not quadratic): a 20 times stronger probe gives nearly the same
-# resolution.  The RDP penalises *relative* differences: for a strong probe
-# its curvature is lower and the response sharper :footcite:p:`Ahn2008`;
-# "the" resolution of an edge-preserving prior depends on the object.
-# Early-stopped OSEM is not linear either.
+# 4. Calibration at the centre probe
+# ----------------------------------
+#
+# :func:`.lir_spectra` gives :math:`\hat F_j` and, separately, the
+# :math:`\hat H_j` of the in-plane and of the axial pairs at the centre probe
+# (one forward and one back projection each, in a 60 mm window).  Then, all
+# with the FWHM of the predicted response:
+#
+# 1. :math:`\beta`: the in-plane prior alone, MAP resolution
+#    ``map_fraction`` x target in x and y
+#    (:func:`.beta_for_target_resolution`),
+# 2. :math:`g_z`: the same MAP resolution in z as in x and y
+#    (:func:`.axial_weight_for_isotropic_resolution`; it warns if that is not
+#    possible, e.g. with too coarse voxels, see section 7),
+# 3. the FWHM of the Gaussian post-filter: target resolution in x and y
+#    after post-filtering (:func:`.post_filter_for_target_resolution`).  :func:`.gaussian_filter_transfer` is the transfer
+#    function of the filter that :class:`.GaussianFilterOperator` applies
+#    (sampled on the voxel grid), not the continuous Gaussian.
 
-for method in (METHODS[0], METHODS[2]):
-    for a in (1.0, 20.0):
-        print(
-            f"{method + f', probe x{a:g}':34s}"
-            + "".join(f"{meas[method][a][k][:2].mean():11.1f}" for k in names)
-        )
+
+def spectra(prior, voxel):
+    return lir_spectra(
+        A, s, x_s0, prior, voxel, voxel_size, window_fwhm_mm=window_fwhm_mm
+    )
+
+
+F_c, H_xy = spectra(quadratic_prior(kappa0, a0, b0, 1.0, g_z=0.0), centre)
+_, H_z = spectra(quadratic_prior(kappa0, a0, b0, 1.0, g_z=1.0, g_xy=0.0), centre)
+map_fwhm = map_fraction * target_fwhm_mm
+hm = {"measure": "halfmax"}
+beta = beta_for_target_resolution(F_c, H_xy, voxel_size, map_fwhm, **hm)
+g_z = axial_weight_for_isotropic_resolution(F_c, H_xy, H_z, beta, voxel_size, **hm)
+H_c = H_xy + g_z * H_z
+post_fwhm = post_filter_for_target_resolution(
+    F_c, H_c, beta, voxel_size, target_fwhm_mm, **hm
+)
+G = gaussian_filter_transfer(img_shape, voxel_size, post_fwhm)
+
+res_map = predicted_resolution(F_c, H_c, beta, voxel_size, **hm)
+res_final = predicted_resolution(F_c, H_c, beta, voxel_size, post_filter=G, **hm)
+print(f"beta {beta:.3g}, g_z {g_z:.3g}, post-filter FWHM {post_fwhm:.2f} mm")
+print(
+    f"predicted resolution x/y/z at the centre: MAP {res_map.round(2)} mm, + post-filter {res_final.round(2)} mm"
+)
+
+# %%
+# **Predicted resolution at every probe** (the LIR at the probe voxel: one
+# forward and one back projection each).  The calibration only used the
+# centre: if :math:`\kappa` and the direction factors work, the prediction is
+# close to the target everywhere.
+
+prior0 = quadratic_prior(kappa0, a0, b0, beta, g_z)
+pred = {}
+for k, v in PROBE_VOX.items():
+    Fk, Hk = spectra(prior0, v)
+    pred[k] = predicted_resolution(Fk, Hk, 1.0, voxel_size, post_filter=G, **hm)
+
+# %%
+# 5. Measured resolution: noise-free data with and without probes
+# ----------------------------------------------------------------
+#
+# MAP reconstruction (L-BFGS-B, preconditioned, 100 evaluations from the
+# pilot image) of the noise-free data with and without the probes, the
+# post-filter applied to the difference, and the resolution at every probe
+# (the FWHM of the profiles through the probe, :func:`.measured_resolution`).
+
+t = time.time()
+probes = ph.probe_image(PROBE_VOX, x_s0, 1.0)
+x0 = map_lbfgsb(A, prior0, ybar, s, xp.where(fov, x_s0, 0.0), fov, num_evals)
+x1 = map_lbfgsb(
+    A, prior0, ybar + A(probes), s, xp.where(fov, x_s0, 0.0), fov, num_evals
+)
+response = np_(ph.smooth(x1 - x0, post_fwhm))
+meas = {
+    k: measured_resolution(response, v, voxel_size, **hm) for k, v in PROBE_VOX.items()
+}
+print(f"2 MAP reconstructions: {time.time() - t:.0f} s")
+
+print(f"{'resolution (mm)':16s}{'measured x/y/z':>18s}{'predicted x/y/z':>20s}")
+for k in names:
+    print(
+        f"{k:16s}{'/'.join(f'{q:.1f}' for q in meas[k]):>18s}{'/'.join(f'{q:.1f}' for q in pred[k]):>20s}"
+    )
+
+fig = show_resolution_per_axis({"measured": meas}, pred, target_fwhm_mm)
+fig.show()
+
+# %%
+# **The responses** around every probe, transaxial (x-y) and coronal (x-z)
+# slice: round in both, i.e. isotropic in 3D.
+
+fig = show_responses(response, PROBE_VOX, voxel_size)
+fig.show()
+
+# %%
+# **Profiles** through some of the probes, normalised to the value at the
+# probe, and the Gaussian of the target FWHM: close to a Gaussian in x, y and
+# z, also in the lung, in the arm and near the axial end.
+
+fig = show_profiles(
+    response,
+    PROBE_VOX,
+    ph.profile_probes,
+    voxel_size,
+    target_fwhm_mm,
+)
+fig.show()
 
 # %%
 # 6. Noisy data
 # -------------
 #
-# Poisson data with ``counts_low`` counts, with the same :math:`\beta` and
-# OSEM post-filter as above (with the designed :math:`\kappa`, :math:`\beta`
-# is unit-free).  Only the pilot image (and so :math:`\kappa`) is computed
-# from the noisy data.  We report the noise (coefficient of variation in a
-# uniform region), the mean of the hot and cold regions, and the number of
-# **isolated hot voxels**: voxels with no neighbour above half their value
-# that are above three times the median in the body (inside the body), or
-# above that median (outside, at least 3 voxels from the body).
+# In practice the pilot image, :math:`\kappa` and the direction factors come
+# from the noisy data themselves.  :math:`\beta`, :math:`g_z` and the
+# post-filter from above can be used at any count level: :math:`F_{jj}`,
+# and so :math:`\kappa_j^2`, scale with the counts like the Fisher
+# information, so :math:`T_j` does not change.
 
-fac = counts_low / 3e7
+fac = counts_low / float(xp.sum(ybar))
 y = xp.asarray(
     np.random.default_rng(1).poisson(np_(fac * ybar)).astype(np.float32), device=dev
 )
-x_osem, x_s, F, obj = pilot(y, fac * s)
-images = {METHODS[0]: ph.smooth(x_osem, post_fwhm)}
-for method in METHODS[1:]:
-    pf = make_prior(method.endswith("designed kappa"), x_s, F, obj)
-    images[method] = ph.solve(
-        pf(beta[method]), y, fac * s, xp.where(fov, x_s, 0.0), num_evals
-    )
-images = {
-    k: np_(x) / (fac * ph.scale) for k, x in images.items()
-}  # units of the true activity
+x_s, obj = pilot(y, fac * s)
+kappa, a, b = kappa_and_direction_factors(x_s, fac * s, obj)
+x_map = map_lbfgsb(
+    A,
+    quadratic_prior(kappa, a, b, beta, g_z),
+    y,
+    fac * s,
+    xp.where(fov, x_s, 0.0),
+    fov,
+    num_evals,
+)
+x_final = np_(ph.smooth(x_map, post_fwhm)) / (
+    fac * ph.scale
+)  # units of the true activity
 
-uni, hot, cold, _ = ph.regions()
-for method, x in images.items():
-    iso_in, iso_out = ph.isolated_hot_voxels(x)
-    print(
-        f"{method:27s} resolution {meas[method][1.0]['background'][:2].mean():.1f} mm  "
-        f"CoV {x[uni].std() / x[uni].mean():.3f}  hot {x[hot].mean():.2f} (4)  cold {x[cold].mean():.2f} (0.25)  "
-        f"isolated hot voxels in/out {iso_in}/{iso_out}"
-    )
-
-ph.show_images(images, PROBE_VOX["centre"][1])
-plt.show()
+fig = show_images(
+    {
+        "true activity": ph.x_true_np,
+        f"MAP + post-filter, {counts_low:.0e} counts": x_final,
+    },
+    ph.coords,
+    **ph.slices_mm,
+    vmax=float(ph.x_true_np.max()),  # same grey scale as the true activity
+)
+fig.show()
 
 # %%
-# **What to look for.**
+# **Resolution with** :math:`\kappa` **from the noisy data.**  Sections 4
+# and 5 used :math:`\kappa` and the direction factors of the noise-free
+# pilot image.  How much does the noise of the pilot image change the
+# resolution?  We repeat the probe measurement of section 5 (noise-free data
+# with and without the probes, same :math:`\beta`, :math:`g_z` and
+# post-filter) with :math:`\kappa`, :math:`a` and :math:`b` from the noisy
+# pilot image.  :math:`\kappa_j^2 = F_{jj}` scales with the counts, so
+# :math:`\kappa` is scaled by :math:`\sqrt{\text{fac}}` to the count level
+# of the noise-free data.
+
+kappa_n = kappa * math.sqrt(fac)
+body = np_(obj0) > 0
+ratio = np_(kappa_n)[body] / np_(kappa0)[body]
+print(
+    f"kappa (noisy pilot) / kappa (noise-free pilot) in the body: median "
+    f"{np.median(ratio):.3f}, 5-95 % {np.percentile(ratio, 5):.2f}-"
+    f"{np.percentile(ratio, 95):.2f}"
+)
+prior_n = quadratic_prior(kappa_n, a, b, beta, g_z)
+t = time.time()
+x0n = map_lbfgsb(A, prior_n, ybar, s, xp.where(fov, x_s0, 0.0), fov, num_evals)
+x1n = map_lbfgsb(
+    A, prior_n, ybar + A(probes), s, xp.where(fov, x_s0, 0.0), fov, num_evals
+)
+response_n = np_(ph.smooth(x1n - x0n, post_fwhm))
+meas_n = {
+    k: measured_resolution(response_n, v, voxel_size, **hm)
+    for k, v in PROBE_VOX.items()
+}
+print(f"2 MAP reconstructions: {time.time() - t:.0f} s")
+
+print(f"{'resolution (mm)':16s}{'kappa noise-free':>18s}{'kappa noisy':>16s}")
+for k in names:
+    print(
+        f"{k:16s}{'/'.join(f'{q:.1f}' for q in meas[k]):>18s}"
+        f"{'/'.join(f'{q:.1f}' for q in meas_n[k]):>16s}"
+    )
+
+fig = show_resolution_per_axis(
+    {
+        "measured, kappa from noise-free data": meas,
+        f"measured, kappa from {counts_low:.0e} counts": meas_n,
+    },
+    pred,
+    target_fwhm_mm,
+)
+fig.show()
+
+# %%
+# :math:`\kappa` **from the noisy data is good enough.**  The resolution is
+# the same as with :math:`\kappa` from the noise-free data, within the
+# measurement precision (0.1-0.2 mm; on a GPU we found the same for 1e6,
+# 1e7 and 1e8 counts).
+# :math:`F_{jj} = \sum_i A_{ij}^2 / \bar y_i` depends on the pilot image
+# only through its (smoothed) projections :math:`\bar y_i`, which average
+# the noise over many voxels, and the direction factors are just as smooth.
+# So the calibration with the noise-free pilot image above carries over to
+# the noisy data.
+
+# %%
+# 7. Discussion: compared to post-smoothed MLEM
+# ---------------------------------------------
 #
-# - With the quadratic prior, MAP at the same resolution is not less noisy
-#   than post-smoothed OSEM: MAP with a quadratic prior is not better than
-#   post-smoothed ML (or EM) at matched resolution :footcite:p:`Nuyts2003`.
-#   Its advantages are convergence (the result does not depend on the number
-#   of iterations) and that the resolution can be designed.
-# - With the RDP (``prior_kind = "rdp"``), look for **isolated hot voxels**,
-#   inside and outside the body.  A single voxel far above its neighbours
-#   costs the RDP little (it penalises relative differences), so at low
-#   counts the image can break up into spikes, which grow as the
-#   reconstruction converges.  The prediction assumes small perturbations and
-#   cannot see this.
+# The classic way to an isotropic, Gaussian-like resolution is MLEM (or
+# OSEM) followed by a Gaussian post-filter.  How does the design above
+# compare, as far as the resolution is concerned?
 #
-# **Summary**
+# **Pros**
 #
-# - The resolution of MAP reconstruction varies across a 3D TOF scanner;
-#   the designed :math:`\kappa` (from one forward and one back projection)
-#   makes it nearly uniform, and the local Fourier analysis predicts it well.
-# - Quote resolution as the FWHM of the Gaussian with the same MTF50: the
-#   FWHM of the sharply peaked LIR underestimates the blur.
-# - Resolution is anisotropic (a scalar :math:`\kappa` cannot fix that),
-#   and for edge-preserving priors it depends on the contrast: a single
-#   number is only a summary.
-# - Model the resolution in the reconstruction (here: the same model as in
-#   the simulated data).
+# - **Uniform and predictable.**  The resolution is set in advance and is
+#   (nearly) the same at every position and in every direction, also in a
+#   lung, in an arm and near the axial end of the scanner, and the
+#   prediction holds within a few tenths of a mm.  Post-smoothed MLEM is
+#   uniform only *at convergence*: stopped early (as OSEM usually is), its
+#   resolution depends on the position, the local activity and contrast,
+#   and the number of iterations and subsets.
+# - **Independent of the iterations.**  The MAP objective has a unique
+#   minimum; once (nearly) converged, the resolution no longer depends on
+#   the algorithm, its iterations or subsets.  Here 100 L-BFGS-B
+#   evaluations suffice, while MLEM needs many more iterations to converge
+#   the high frequencies that the post-filter then removes.
+# - **Independent of the count level** (for the same :math:`\beta`, see
+#   section 6), which makes it attractive for comparing scans or scanners at
+#   a fixed resolution.  :math:`\kappa` and the direction factors can come
+#   from the noisy data themselves: from 1e6 to 1e8 counts the resolution is
+#   the same as with :math:`\kappa` from noise-free data.
+#
+# **Cons**
+#
+# - **A calibration is needed**: a pilot image, the Fisher information of
+#   12 groups of views, and the local Fourier analysis at the centre (and,
+#   to check, at other positions).  It also adds design choices (the window,
+#   the MAP fraction, the axial pairs).
+# - **Only a local, linearised model.**  The prediction assumes that the
+#   system is locally shift invariant and that the angular information
+#   follows :math:`a \cos 2 \varphi + b \sin 2 \varphi`; four in-plane
+#   directions cannot follow very strong anisotropy (the factors are
+#   clipped).  It also assumes that the resolution model of the
+#   reconstruction is correct: a mismatch between the true and the modelled
+#   scanner resolution directly changes the result, as for MLEM.
+# - **Quadratic prior.**  The design needs a quadratic prior and a Gaussian
+#   post-filter, i.e. a (locally) linear reconstruction: it gives a
+#   controlled resolution, not the edge preservation of priors like the
+#   relative difference prior.
+# - **Voxel size.**  The axial target is only reachable if the voxels are
+#   fine enough: here 1/3 of the target.  With voxels coarser than about
+#   1/2.4 of the target, the axial MAP resolution cannot be made equal to the
+#   in-plane one (the warning in section 4); the voxel size and the axial
+#   sampling of the scanner (ring spacing) both matter.
+# - **Which targets are reachable.**  The target is set relative to the
+#   resolution of the scanner, i.e. its resolution model (here
+#   :math:`R` = 4 mm FWHM) and its sampling (crystal pitch, ring spacing).
+#   With a Gaussian target :math:`G` and resolution model, the
+#   reconstruction has to restore every frequency by
+#   :math:`G(k) / R(k)`, which grows quickly as the target approaches
+#   :math:`R`; so do the noise and the number of iterations needed (for
+#   both MAP and MLEM).  A rough rule of thumb:
+#
+#   - target :math:`\geq 1.5 \, R` (6 mm here): stable, 100 L-BFGS-B
+#     evaluations suffice;
+#   - :math:`1.25 \, R` to :math:`1.5 \, R` (5 mm here): works, but needs
+#     more evaluations (300 for 5 mm) and gives visibly more noise; with too
+#     few evaluations the measured resolution stays wider than predicted;
+#   - :math:`1.1 \, R` to :math:`1.25 \, R`: only with many more
+#     iterations, and much noisier;
+#   - :math:`\leq R`: this is deconvolution, the noise and the iterations
+#     grow without bound: not reachable in practice.
+#
+#   The target should also not be (much) finer than the sampling of the data
+#   (crystal pitch and ring spacing; 5 mm targets work with 5.3 mm crystals
+#   and 5 mm rings), and the closer the target is to :math:`R`, the more a
+#   mismatch between the modelled and the true scanner resolution matters.
+#   Change ``res_fwhm_mm``, ``crystal_pitch_mm``, ``ring_spacing_mm`` and
+#   ``tof_ps`` in section 0 to try other scanners; a smaller crystal pitch
+#   or ring spacing gives more data and longer run times.
+#   If the measured resolution is wider than predicted, the reconstruction
+#   has not converged: increase ``num_evals``.
+# - **Slow convergence where the sensitivity is very low**, e.g. in the
+#   last planes of a long scanner; here the axial-end probe is 2 rings
+#   inside the last ring.
 
 print(f"total time {(time.time() - T0) / 60:.1f} min")
+
+# fig.show() displays each figure right away in IPython; when run as a
+# script (``python ...``), this keeps all figures open at the end (Jupyter
+# and the documentation build display them themselves)
+if not hasattr(builtins, "__IPYTHON__"):
+    plt.show()
 
 # %%
 # References

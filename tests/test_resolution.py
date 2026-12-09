@@ -160,3 +160,88 @@ def test_rdp_kappa_gives_count_independent_resolution(xp: ModuleType, dev) -> No
         Fh, Hh = ppr.lir_spectra(A, s, x_s, prior, (8, 8, 4), vs)
         res.append(ppr.predicted_resolution(Fh, Hh, 0.5, vs))
     np.testing.assert_allclose(res[0], res[1], rtol=1e-4)
+
+
+def test_gaussian_filter_transfer(xp: ModuleType, dev) -> None:
+    shape, vs = (32, 24, 16), (2.0, 2.5, 4.0)
+    fwhm = (5.0, 7.0, 6.0)
+    T = ppr.gaussian_filter_transfer(shape, vs, fwhm)
+    assert T.shape == shape
+    # the transfer function of the operator: FFT of its (periodic) impulse response
+    sigma = [f / (2 * math.sqrt(2 * math.log(2)) * v) for f, v in zip(fwhm, vs)]
+    G = ppo.GaussianFilterOperator(shape, sigma=sigma, mode="wrap")
+    delta = np.zeros(shape)
+    delta[0, 0, 0] = 1.0
+    h = _np(G(_arr(xp, dev, delta)))
+    np.testing.assert_allclose(T, np.real(np.fft.fftn(h)), atol=1e-6)
+    assert T[0, 0, 0] == pytest.approx(1.0)
+    # well-sampled axis (sigma >= 1 voxel): close to the continuous Gaussian;
+    # coarse axis (z, sigma 0.64 voxels): larger at high frequencies
+    kx = np.fft.fftfreq(shape[0], d=vs[0])
+    np.testing.assert_allclose(T[:, 0, 0], _gaussian_mtf(kx, fwhm[0]), atol=5e-3)
+    kz = np.fft.fftfreq(shape[2], d=vs[2])
+    assert T[0, 0, shape[2] // 2] > _gaussian_mtf(kz[shape[2] // 2], fwhm[2]) + 0.1
+    # scalar FWHM and no filtering
+    np.testing.assert_allclose(ppr.gaussian_filter_transfer(shape, vs, 0.0), 1.0)
+    assert ppr.gaussian_filter_transfer(shape, vs, 6.0).shape == shape
+
+
+def test_post_filter_for_target_resolution(xp: ModuleType, dev) -> None:
+    # T = F / (F + beta H) is a Gaussian of FWHM a (beta = 1, H = F (1/G_a - 1)):
+    # the post-filter of FWHM p gives about sqrt(a^2 + p^2)
+    shape, vs, a, target = (128, 128, 64), (2.0, 2.0, 2.0), 3.6, 6.0
+    ks = np.meshgrid(*[np.fft.fftfreq(n, d=v) for n, v in zip(shape, vs)], indexing="ij")
+    G_a = np.exp(-sum((math.pi * k * a) ** 2 for k in ks) / (4 * math.log(2)))
+    F = np.ones(shape)
+    H = F * (1 / G_a - 1)
+    np.testing.assert_allclose(ppr.predicted_resolution(F, H, 1.0, vs), a, rtol=1e-2)
+    p = ppr.post_filter_for_target_resolution(F, H, 1.0, vs, target)
+    assert p == pytest.approx(math.sqrt(target**2 - a**2), rel=2e-2)
+    G = ppr.gaussian_filter_transfer(shape, vs, p)
+    res = ppr.predicted_resolution(F, H, 1.0, vs, post_filter=G)
+    np.testing.assert_allclose(res[:2].mean(), target, rtol=1e-3)
+    # already blurrier than the target: no post-filter
+    assert ppr.post_filter_for_target_resolution(F, H, 1.0, vs, 3.0) == 0.0
+
+
+def test_halfmax_measure(xp: ModuleType, dev) -> None:
+    # Gaussian response: both measures give the FWHM
+    shape, vs, fwhm = (64, 64, 48), (2.0, 2.0, 2.0), (6.0, 8.0, 5.0)
+    ks = np.meshgrid(*[np.fft.fftfreq(n, d=v) for n, v in zip(shape, vs)], indexing="ij")
+    T = np.exp(-sum((math.pi * k * f) ** 2 for k, f in zip(ks, fwhm)) / (4 * math.log(2)))
+    F, H = np.ones(shape), 1 / T - 1
+    for measure in ("mtf50", "halfmax"):
+        np.testing.assert_allclose(ppr.predicted_resolution(F, H, 1.0, vs, measure=measure), fwhm, rtol=0.02)
+    # measured: profiles through the centre of a Gaussian blob
+    centre = (30, 33, 20)
+    grids = np.meshgrid(*[(np.arange(n) - c) * v for n, c, v in zip(shape, centre, vs)], indexing="ij")
+    blob = np.exp(-4 * math.log(2) * sum((g / f) ** 2 for g, f in zip(grids, fwhm)))
+    res = ppr.measured_resolution(_arr(xp, dev, blob), centre, vs, measure="halfmax")
+    np.testing.assert_allclose(res, fwhm, rtol=0.03)
+    x = (np.arange(21) - 10) * 2.0
+    for f in (5.0, 6.0, 9.0):  # 2.5 to 4.5 samples per FWHM
+        g = np.exp(-4 * math.log(2) * (x / f) ** 2)
+        assert ppr.halfmax_fwhm(g, 10, 2.0) == pytest.approx(f, rel=0.01)
+    assert math.isnan(ppr.halfmax_fwhm(np.ones(5), 2, 1.0))
+    # no positive peak
+    assert math.isnan(ppr.halfmax_fwhm(np.zeros(5), 2, 1.0))
+    assert math.isnan(ppr.halfmax_fwhm(-np.ones(5), 2, 1.0))
+    with pytest.raises(ValueError):
+        ppr.predicted_resolution(F, H, 1.0, vs, measure="fwtm")
+
+
+def test_axial_weight_for_isotropic_resolution(xp: ModuleType, dev) -> None:
+    # F = 1, H_xy = (2 pi)^2 (kx^2 + ky^2), H_z = (2 pi)^2 kz^2: isotropic for g_z = 1
+    shape, vs = (64, 64, 64), (2.0, 2.0, 2.0)
+    kx, ky, kz = np.meshgrid(*[np.fft.fftfreq(n, d=v) for n, v in zip(shape, vs)], indexing="ij")
+    F = np.ones(shape)
+    H_xy, H_z = (2 * math.pi) ** 2 * (kx**2 + ky**2), (2 * math.pi) ** 2 * kz**2
+    for measure in ("mtf50", "halfmax"):
+        g = ppr.axial_weight_for_isotropic_resolution(F, H_xy, H_z, 4.0, vs, measure=measure)
+        assert g == pytest.approx(1.0, rel=0.05)
+    # 4 x the axial prior needs 1/4 of the weight
+    g4 = ppr.axial_weight_for_isotropic_resolution(F, H_xy, 4 * H_z, 4.0, vs, measure="mtf50")
+    assert g4 == pytest.approx(0.25, rel=0.05)
+    # unreachable: warning
+    with pytest.warns(UserWarning):
+        ppr.axial_weight_for_isotropic_resolution(F, H_xy, 0 * H_z, 4.0, vs)
