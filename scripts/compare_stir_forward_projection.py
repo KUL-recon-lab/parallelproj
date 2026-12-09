@@ -26,7 +26,8 @@ to 0.7 % in its most oblique segments (span 11).
 
 Usage::
 
-    # STIR and parallelproj in one environment
+    # STIR and parallelproj in one environment; the data set directory is
+    # the argument or, without it, $PARALLELPROJ_PETRIC_DATASETDIR
     python scripts/compare_stir_forward_projection.py data/Mediso_NEMA_IQ
     # or in two steps (two environments)
     python scripts/compare_stir_forward_projection.py data/Mediso_NEMA_IQ --stir_only   # STIR env
@@ -34,18 +35,29 @@ Usage::
 """
 
 import argparse
+import os
 import time
 from pathlib import Path
 
 import numpy as np
 
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-parser.add_argument("dataset", type=Path, help="directory with prompts.hs and the image")
+parser.add_argument(
+    "dataset", type=Path, nargs="?", default=None,
+    help="directory with prompts.hs and the image (default: $PARALLELPROJ_PETRIC_DATASETDIR)",
+)
 parser.add_argument("--image", default="OSEM_image.hv", help="image (.hv, relative to the data set), default OSEM_image.hv")
 parser.add_argument("--outdir", type=Path, default=Path("results"))
 parser.add_argument("--stir_only", action="store_true", help="only compute the STIR forward projection")
 parser.add_argument("--tol", type=float, default=1e-3, help="tolerance of the relative L2 difference per segment")
 args = parser.parse_args()
+if args.dataset is None:
+    if "PARALLELPROJ_PETRIC_DATASETDIR" not in os.environ:
+        parser.error("give the data set directory or set PARALLELPROJ_PETRIC_DATASETDIR")
+    args.dataset = Path(os.environ["PARALLELPROJ_PETRIC_DATASETDIR"])
+for f in ("prompts.hs", args.image):
+    if not (args.dataset / f).exists():
+        parser.error(f"{args.dataset / f} not found")
 
 args.outdir.mkdir(parents=True, exist_ok=True)
 image_file = args.dataset / args.image
