@@ -54,7 +54,8 @@ import time
 
 import matplotlib.pyplot as plt
 import numpy as np
-from utils import LSF_BOX, ResolutionPhantom, np_
+from mpl_toolkits.mplot3d.art3d import Path3DCollection
+from utils import LSF_BOX, ResolutionPhantom, map_lbfgsb, np_, osem
 
 from parallelproj._examples_utils import (
     iterations_for_device,
@@ -80,19 +81,26 @@ target_fwhm_mm = 6.0  # target resolution in x, y and z
 voxel_mm = target_fwhm_mm / 3  # see section 7
 
 # scanner: change these to simulate other scanners (see section 7 for which
-# targets are reachable); the axial FOV stays at about 11.5 cm
+# targets are reachable)
 res_fwhm_mm = 4.0  # FWHM of the resolution model (data and reconstruction)
 crystal_pitch_mm = 16 / 3  # transaxial sampling: LOR endpoint spacing
 ring_spacing_mm = 5.0  # axial sampling
+radius_mm = 300.0  # ring radius, at least 255 mm (body with arms)
+axial_fov_mm = 115.0  # first to last ring centre, at least 114 mm (phantom)
 tof_ps = 200.0  # TOF FWHM (0: non-TOF)
-num_rings = math.ceil(115.0 / ring_spacing_mm) + 1
-max_ring_difference = num_rings // 2 - 1
+num_rings = math.ceil(axial_fov_mm / ring_spacing_mm) + 1
+# ring differences up to an axial acceptance of about 5 degrees (11 for the
+# default scanner): the data grow only linearly with the axial length
+max_ring_difference = min(
+    num_rings - 1, round(math.tan(math.radians(5.24)) * 2 * radius_mm / ring_spacing_mm)
+)
 
 map_fraction = 0.6  # the MAP stage alone aims at 0.6 x the target
 alpha_z = 0.75  # axial pairs at distance 2 (section 3)
 window_fwhm_mm = 60.0  # window of the local Fourier analysis
 pilot_fwhm_mm = 8.0  # smoothing of the pilot image
-osem_epochs = 10  # pilot: OSEM with 14 subsets
+osem_epochs = 10  # pilot: OSEM
+num_subsets = 14
 num_view_groups = 12  # groups of contiguous views (15 degrees each)
 counts_low = 3e6  # count level of the noisy data (section 6)
 # closer to the scanner resolution, the MAP stage must recover more of the
@@ -139,15 +147,37 @@ ph = ResolutionPhantom(
     tof_ps=tof_ps,
     res_fwhm_mm=res_fwhm_mm,
     crystal_pitch_mm=crystal_pitch_mm,
+    radius_mm=radius_mm,
     num_rings=num_rings,
     ring_spacing_mm=ring_spacing_mm,
     max_ring_difference=max_ring_difference,
 )
 A, ybar, s, fov = ph.A, ph.ybar, ph.s, ph.fov
+A_sub, sub_slices = ph.subset_models(num_subsets)  # for OSEM
 img_shape, voxel_size = ph.img_shape, ph.voxel_size
 PROBE_VOX = ph.probe_voxels(ph.probes, LSF_BOX)
 names, centre = list(PROBE_VOX), PROBE_VOX["centre"]
 print(f"image {img_shape}, voxel {voxel_size} mm, data {ph.data_shape}")
+
+fig = plt.figure(figsize=(6, 6), layout="constrained")
+ax = fig.add_subplot(projection="3d")
+ph.proj.show_geometry(ax, alpha=0.3)
+for c in ax.collections:  # small grey crystals, to see the FOV inside
+    if isinstance(c, Path3DCollection):
+        c.set_color("0.6")
+        c.set_sizes([0.5])
+ax.view_init(elev=20, azim=-60)
+ax.set_title(
+    f"{2 * radius_mm:.0f} mm diameter, {num_rings} rings of "
+    f"{ring_spacing_mm:.3g} mm, crystals of {crystal_pitch_mm:.3g} mm",
+    fontsize="medium",
+)
+plt.show()
+
+# %%
+# The crystals (LOR endpoints, grey) of the scanner and the image field of
+# view (red box); change the diameter, axial length, crystal pitch and ring
+# spacing in section 0 to see other scanners.  The phantom:
 
 ph.show_images({"activity": ph.x_true_np, "attenuation (1/mm)": ph.mu_np}, probes=True)
 plt.show()
@@ -269,7 +299,11 @@ def quadratic_prior(kappa, a, b, beta, g_z, g_xy=1.0):
 
 def pilot(y, s_):
     """pilot image and body mask"""
-    x_s = xp.clip(ph.smooth(ph.osem(y, s_, osem_epochs), pilot_fwhm_mm), 0, None)
+    x_s = xp.clip(
+        ph.smooth(osem(A_sub, sub_slices, y, s_, fov, osem_epochs), pilot_fwhm_mm),
+        0,
+        None,
+    )
     return x_s, x_s > 0.1 * xp.max(x_s)
 
 
@@ -370,8 +404,10 @@ for k, v in PROBE_VOX.items():
 
 t = time.time()
 probes = ph.probe_image(PROBE_VOX, x_s0, 1.0)
-x0 = ph.solve(prior0, ybar, s, xp.where(fov, x_s0, 0.0), num_evals)
-x1 = ph.solve(prior0, ybar + A(probes), s, xp.where(fov, x_s0, 0.0), num_evals)
+x0 = map_lbfgsb(A, prior0, ybar, s, xp.where(fov, x_s0, 0.0), fov, num_evals)
+x1 = map_lbfgsb(
+    A, prior0, ybar + A(probes), s, xp.where(fov, x_s0, 0.0), fov, num_evals
+)
 response = np_(ph.smooth(x1 - x0, post_fwhm))
 meas = {
     k: measured_resolution(response, v, voxel_size, **hm) for k, v in PROBE_VOX.items()
@@ -420,11 +456,13 @@ y = xp.asarray(
 )
 x_s, obj = pilot(y, fac * s)
 kappa, a, b = kappa_and_direction_factors(x_s, fac * s, obj)
-x_map = ph.solve(
+x_map = map_lbfgsb(
+    A,
     quadratic_prior(kappa, a, b, beta, g_z),
     y,
     fac * s,
     xp.where(fov, x_s, 0.0),
+    fov,
     num_evals,
 )
 x_final = np_(ph.smooth(x_map, post_fwhm)) / (

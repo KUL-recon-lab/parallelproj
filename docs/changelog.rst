@@ -408,8 +408,10 @@ Documentation
   ``00_map_target_resolution.py``, part of `#208
   <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_, `#215
   <https://github.com/KUL-recon-lab/parallelproj/issues/215>`_).  A 3D TOF
-  scanner (24 rings, 11.5 cm axial FOV; resolution model, crystal pitch,
-  ring spacing and TOF can be changed to simulate other scanners) and a
+  scanner (by default 600 mm diameter, 24 rings, 11.5 cm axial FOV;
+  diameter, axial length, resolution model, crystal pitch, ring spacing and
+  TOF can be changed to simulate other scanners, and the scanner is shown in
+  3D) and a
   torso phantom with arms, spine, lungs, liver and a hot heart that varies
   along z: a quadratic prior with :math:`\kappa` for uniform
   resolution, direction-dependent in-plane pair weights from the Fisher

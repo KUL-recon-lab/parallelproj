@@ -1,7 +1,10 @@
-"""Helpers for the resolution example: a 3D TOF scanner (24 rings, 11.5 cm
-axial FOV), a torso phantom with arms, simulated data, OSEM, a
-preconditioned L-BFGS-B MAP solver, the Fisher information of groups of
-views, probes and figures.
+"""Helpers for the resolution example.
+
+- reconstruction: :func:`osem` and :func:`map_lbfgsb` (preconditioned
+  L-BFGS-B MAP), independent of the phantom;
+- :class:`ResolutionPhantom`: a 3D TOF scanner (by default 24 rings, 11.5 cm
+  axial FOV), a torso phantom with arms, the forward model, simulated data,
+  the Fisher information of groups of views, probes and figures.
 
 Not an example itself (sphinx-gallery ignores ``utils.py``).
 """
@@ -14,6 +17,7 @@ from itertools import pairwise
 
 import matplotlib.pyplot as plt
 import numpy as np
+from array_api_compat import array_namespace, device
 from scipy.optimize import Bounds, minimize
 
 import parallelproj.operators
@@ -37,12 +41,73 @@ def np_(x) -> np.ndarray:
     return np.asarray(to_numpy_array(x), dtype=np.float64)
 
 
+# --- reconstruction ------------------------------------------------------
+
+
+def osem(A_sub, slices, y, s, fov, epochs):
+    """OSEM with the subset forward models ``A_sub`` and data ``slices``, in
+    the (boolean) ``fov``, started from a uniform image"""
+    xp = array_namespace(y)
+    S_sub = [Ak.adjoint(xp.ones_like(y[sl])) for Ak, sl in zip(A_sub, slices)]
+    S = sum(S_sub)
+    x0 = float(xp.sum(y) - xp.sum(s)) / float(xp.sum(S))
+    x = xp.where(fov, xp.full(S.shape, x0, dtype=xp.float32, device=device(S)), 0.0)
+    for _ in range(epochs):
+        for Ak, Sk, sl in zip(A_sub, S_sub, slices):
+            ratio = Ak.adjoint(y[sl] / (Ak(x) + s[sl]))
+            x = xp.where(fov, x / xp.where(fov, Sk, 1.0) * ratio, 0.0)
+    return x
+
+
+def map_lbfgsb(A, prior, y, s, x_start, fov, num_eval):
+    """MAP reconstruction min_x D(A x + s; y) + prior(x), x >= 0 in the
+    (boolean) ``fov``, with the Poisson deviance D (:class:`.NegPoissonLogL`,
+    value and gradient).
+
+    L-BFGS-B (SciPy) on u = x / d with d = sqrt(diagonal EM preconditioner at
+    x_start, data term and majorizer curvature of the prior), at most
+    ``num_eval`` evaluations (one forward and one back projection each).
+    Returns the image with the lowest objective."""
+    xp = array_namespace(y)
+    dev = device(y)
+    fov_np = np_(fov) > 0
+    S = A.adjoint(xp.ones_like(y))
+    nll = NegPoissonLogL(y)  # evaluated on ybar = A x + s, summed in float64
+    d = np_(diagonal_em_preconditioner(x_start, S, prior, mask=fov))[fov_np]
+    d = np.sqrt(np.maximum(d, 1e-12 * d.max()))
+    best = [np.inf, x_start]
+
+    def fun(u):
+        z = np.zeros(fov_np.shape, dtype=np.float32)
+        z[fov_np] = d * u
+        x = xp.asarray(z, device=dev)
+        yb = A(x) + s
+        f = float(nll(yb)) + float(prior(x))
+        if f < best[0]:
+            best[:] = [f, x]
+        g = A.adjoint(nll.gradient(yb)) + prior.gradient(x)
+        return f, d * np_(g)[fov_np]
+
+    minimize(
+        fun,
+        np_(x_start)[fov_np] / d,
+        jac=True,
+        method="L-BFGS-B",
+        bounds=Bounds(0, np.inf),
+        options={"maxiter": num_eval, "maxfun": num_eval, "ftol": 0.0, "gtol": 0.0},
+    )
+    return best[1]
+
+
+# --- scanner, phantom, forward model, data, probes, figures ---------------
+
+
 class ResolutionPhantom:
     """Scanner, torso phantom, forward model and noise-free data.
 
-    - scanner: 600 mm diameter, 28 modules with LOR endpoints (crystals)
-      every ``crystal_pitch_mm`` (default 16/3 mm: 12 per module, 336 per
-      ring), ``num_rings`` rings of ``ring_spacing_mm`` (default 24 x 5 mm:
+    - scanner: ``radius_mm`` (default 300 mm), modules of 64 mm (28 at the
+      default radius) with LOR endpoints (crystals) every
+      ``crystal_pitch_mm`` (default 16/3 mm: 12 per module, 336 per ring), ``num_rings`` rings of ``ring_spacing_mm`` (default 24 x 5 mm:
       11.5 cm between the first and last ring centre), ring differences up
       to ``max_ring_difference``, TOF with ``tof_ps`` FWHM (0: non-TOF);
     - image: isotropic voxels of ``voxel_mm``, covering the body
@@ -69,18 +134,21 @@ class ResolutionPhantom:
         tof_ps=200.0,
         res_fwhm_mm=4.0,
         crystal_pitch_mm=16 / 3,
+        radius_mm=300.0,
         counts=3e7,
         num_rings=24,
         ring_spacing_mm=5.0,
         max_ring_difference=11,
-        num_subsets=14,
     ):
         self.xp, self.dev = xp, dev
         r_obj = 231.0  # radius (mm) of the body incl. the arms, plus 5 %
         z_ring = ring_spacing_mm * (num_rings - 1) / 2
         if z_ring < 57.0:
             raise ValueError("the axial FOV must be at least 114 mm (probes, liver)")
-        # crystals per module: a module is 64 mm wide (12 x 16/3 mm)
+        if radius_mm < 1.1 * r_obj:
+            raise ValueError(f"the radius must be at least {1.1 * r_obj:.0f} mm")
+        # modules of 64 mm crystals (sides of about 68 mm: 28 at 300 mm)
+        n_mod = round(math.pi / math.atan(33.8 / radius_mm))
         n_side = max(1, round(64.0 / crystal_pitch_mm))
         self.voxel_size = (voxel_mm,) * 3
         self.img_shape = (
@@ -91,16 +159,16 @@ class ResolutionPhantom:
         scanner = parallelproj.pet_scanners.RegularPolygonPETScannerGeometry(
             xp,
             dev,
-            radius=300.0,
-            num_sides=28,
+            radius=radius_mm,
+            num_sides=n_mod,
             num_lor_endpoints_per_side=n_side,
             lor_spacing=64.0 / n_side,
             ring_positions=xp.linspace(-z_ring, z_ring, num_rings, device=dev),
             symmetry_axis=2,
         )
         # radial bins: only those through the body
-        n_end = 28 * n_side
-        r_bin = math.pi * 300.0 / n_end
+        n_end = n_mod * n_side
+        r_bin = math.pi * radius_mm / n_end
         lor_desc = parallelproj.pet_lors.RegularPolygonPETLORDescriptor(
             scanner,
             parallelproj.pet_lors.Michelogram(
@@ -178,26 +246,10 @@ class ResolutionPhantom:
         self.data_shape = proj.out_shape
         self._res_model = self.gaussian_filter(res_fwhm_mm)
         self.A = self._system_model(proj, att_sino)
-        self._proj, self._att = proj, att_sino
+        self.proj, self._att = proj, att_sino
 
-        # ordered subsets (views) for OSEM
-        views, self.slices = proj.lor_descriptor.get_distributed_views_and_slices(
-            num_subsets, len(proj.out_shape)
-        )
-        _, slices3 = proj.lor_descriptor.get_distributed_views_and_slices(
-            num_subsets, 3
-        )
-        proj.clear_cached_lor_endpoints()
-        self.A_sub = []
-        for k in range(num_subsets):
-            p = copy(proj)
-            p.views = views[k]
-            self.A_sub.append(self._system_model(p, att_sino[slices3[k]]))
-        ones = lambda op: xp.ones(op.out_shape, dtype=xp.float32, device=dev)
-        self.S_sub = [Ak.adjoint(ones(Ak)) for Ak in self.A_sub]
-        self.S = self.A.adjoint(ones(self.A))
+        self.S = self.A.adjoint(xp.ones(self.data_shape, dtype=xp.float32, device=dev))
         self.fov = self.S > 1e-3 * xp.max(self.S)
-        self.fov_np = np_(self.fov) > 0
 
         # noise-free data
         x_true = xp.asarray(x, device=dev)
@@ -235,56 +287,23 @@ class ResolutionPhantom:
         """Gaussian post-filter (FWHM in mm)"""
         return self.gaussian_filter(fwhm_mm)(x)
 
-    def osem(self, y, s, epochs):
-        """OSEM in the FOV, started from a uniform image"""
-        xp = self.xp
-        x0 = float(xp.sum(y) - xp.sum(s)) / float(xp.sum(self.S))
-        x = xp.where(
-            self.fov,
-            xp.full(self.img_shape, x0, dtype=xp.float32, device=self.dev),
-            0.0,
+    def subset_models(self, num_subsets):
+        """forward models of ``num_subsets`` ordered subsets of views and the
+        slices of the data that belong to them (for OSEM)"""
+        proj = self.proj
+        views, slices = proj.lor_descriptor.get_distributed_views_and_slices(
+            num_subsets, len(proj.out_shape)
         )
-        for _ in range(epochs):
-            for k, (Ak, Sk, sl) in enumerate(zip(self.A_sub, self.S_sub, self.slices)):
-                ratio = Ak.adjoint(y[sl] / (Ak(x) + s[sl]))
-                x = xp.where(self.fov, x / xp.where(self.fov, Sk, 1.0) * ratio, 0.0)
-        return x
-
-    def solve(self, prior, y, s, x_start, num_eval):
-        """MAP reconstruction min_x D(A x + s; y) + prior(x), x >= 0 in the FOV,
-        with the Poisson deviance D (:class:`.NegPoissonLogL`, value and
-        gradient): L-BFGS-B (SciPy) on u = x / d with d = sqrt(diagonal EM
-        preconditioner at x_start, data term and majorizer curvature of the
-        prior), at most ``num_eval`` evaluations (one forward and one back
-        projection each).  Returns the image with the lowest objective."""
-        xp, A, fov_np = self.xp, self.A, self.fov_np
-        nll = NegPoissonLogL(y)  # evaluated on ybar = A x + s, summed in float64
-        d = np_(diagonal_em_preconditioner(x_start, self.S, prior, mask=self.fov))[
-            fov_np
-        ]
-        d = np.sqrt(np.maximum(d, 1e-12 * d.max()))
-        best = [np.inf, x_start]
-
-        def fun(u):
-            z = np.zeros(self.img_shape, dtype=np.float32)
-            z[fov_np] = d * u
-            x = xp.asarray(z, device=self.dev)
-            yb = A(x) + s
-            f = float(nll(yb)) + float(prior(x))
-            if f < best[0]:
-                best[:] = [f, x]
-            g = A.adjoint(nll.gradient(yb)) + prior.gradient(x)
-            return f, d * np_(g)[fov_np]
-
-        minimize(
-            fun,
-            np_(x_start)[fov_np] / d,
-            jac=True,
-            method="L-BFGS-B",
-            bounds=Bounds(0, np.inf),
-            options={"maxiter": num_eval, "maxfun": num_eval, "ftol": 0.0, "gtol": 0.0},
+        _, slices3 = proj.lor_descriptor.get_distributed_views_and_slices(
+            num_subsets, 3
         )
-        return best[1]
+        proj.clear_cached_lor_endpoints()
+        A_sub = []
+        for k in range(num_subsets):
+            p = copy(proj)
+            p.views = views[k]
+            A_sub.append(self._system_model(p, self._att[slices3[k]]))
+        return A_sub, slices
 
     def angular_fisher_diagonals(self, x, s, num_groups=12):
         """Fisher diagonals of groups of contiguous views.
@@ -295,7 +314,7 @@ class ResolutionPhantom:
         diagonal of all data: one forward and one back projection in total)
         and the mean transaxial LOR direction ``theta_g`` (rad, in [0, pi)).
         """
-        xp, proj = self.xp, self._proj
+        xp, proj = self.xp, self.proj
         ld = proj.lor_descriptor
         va, nv = ld.view_axis_num, ld.num_views
         # transaxial direction of every view (mean over radial bins and planes,
