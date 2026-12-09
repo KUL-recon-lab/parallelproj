@@ -184,3 +184,21 @@ def test_gaussian_filter_transfer(xp: ModuleType, dev) -> None:
     # scalar FWHM and no filtering
     np.testing.assert_allclose(ppr.gaussian_filter_transfer(shape, vs, 0.0), 1.0)
     assert ppr.gaussian_filter_transfer(shape, vs, 6.0).shape == shape
+
+
+def test_post_filter_for_target_resolution(xp: ModuleType, dev) -> None:
+    # T = F / (F + beta H) is a Gaussian of FWHM a (beta = 1, H = F (1/G_a - 1)):
+    # the post-filter of FWHM p gives about sqrt(a^2 + p^2)
+    shape, vs, a, target = (128, 128, 64), (2.0, 2.0, 2.0), 3.6, 6.0
+    ks = np.meshgrid(*[np.fft.fftfreq(n, d=v) for n, v in zip(shape, vs)], indexing="ij")
+    G_a = np.exp(-sum((math.pi * k * a) ** 2 for k in ks) / (4 * math.log(2)))
+    F = np.ones(shape)
+    H = F * (1 / G_a - 1)
+    np.testing.assert_allclose(ppr.predicted_resolution(F, H, 1.0, vs), a, rtol=1e-2)
+    p = ppr.post_filter_for_target_resolution(F, H, 1.0, vs, target)
+    assert p == pytest.approx(math.sqrt(target**2 - a**2), rel=2e-2)
+    G = ppr.gaussian_filter_transfer(shape, vs, p)
+    res = ppr.predicted_resolution(F, H, 1.0, vs, post_filter=G)
+    np.testing.assert_allclose(res[:2].mean(), target, rtol=1e-3)
+    # already blurrier than the target: no post-filter
+    assert ppr.post_filter_for_target_resolution(F, H, 1.0, vs, 3.0) == 0.0

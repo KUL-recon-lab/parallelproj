@@ -10,7 +10,9 @@ of emission data with a (smoothing) prior:
 - :func:`lir_spectra` and :func:`predicted_resolution`: the local Fourier
   analysis of the local impulse response (LIR)
   :footcite:p:`Fessler1996,Qi2000`, and :func:`beta_for_target_resolution`
-  to choose :math:`\\beta` for a target resolution;
+  to choose :math:`\\beta` for a target resolution, and
+  :func:`post_filter_for_target_resolution` to choose the FWHM of a Gaussian
+  post-filter;
 - :func:`measured_resolution`: the resolution of a measured response (e.g.
   the difference of two reconstructions with and without a small probe);
 - :func:`mtf50_fwhm`: the resolution measure used throughout, the FWHM of
@@ -69,6 +71,7 @@ __all__ = [
     "lir_spectra",
     "measured_resolution",
     "mtf50_fwhm",
+    "post_filter_for_target_resolution",
     "predicted_resolution",
 ]
 
@@ -397,6 +400,8 @@ def predicted_resolution(
     prior_spectrum: np.ndarray,
     beta: float,
     voxel_size: Sequence[float],
+    *,
+    post_filter: np.ndarray | None = None,
 ) -> np.ndarray:
     """Predicted resolution (mm) per axis of the local impulse response.
 
@@ -415,6 +420,10 @@ def predicted_resolution(
         Prior strength (relative to the prior used in :func:`lir_spectra`).
     voxel_size : sequence of float
         Voxel size (mm) per axis.
+    post_filter : numpy.ndarray or None, optional
+        Transfer function of a post-filter applied to the reconstruction
+        (e.g. :func:`gaussian_filter_transfer`), same shape and FFT order as
+        the spectra; default: none.
 
     Returns
     -------
@@ -423,6 +432,8 @@ def predicted_resolution(
     """
     F, H = fisher_spectrum, prior_spectrum
     T = F / np.maximum(F + beta * H, 1e-30 * F.max())
+    if post_filter is not None:
+        T = T * post_filter
     out = []
     for ax, (n, vs) in enumerate(zip(T.shape, voxel_size)):
         line = T[tuple(slice(None) if a == ax else 0 for a in range(T.ndim))]
@@ -475,6 +486,59 @@ def beta_for_target_resolution(
         else:
             hi = mid
     return 10 ** (0.5 * (lo + hi))
+
+
+def post_filter_for_target_resolution(
+    fisher_spectrum: np.ndarray,
+    prior_spectrum: np.ndarray,
+    beta: float,
+    voxel_size: Sequence[float],
+    target_fwhm_mm: float,
+    *,
+    axes: Sequence[int] = (0, 1),
+    num_iter: int = 30,
+) -> float:
+    """FWHM (mm) of the Gaussian post-filter that gives the target resolution.
+
+    Bisection on the FWHM of the filter of :class:`.GaussianFilterOperator`
+    (its transfer function :func:`gaussian_filter_transfer`, not the
+    continuous Gaussian) such that the mean of :func:`predicted_resolution`
+    over ``axes`` is ``target_fwhm_mm`` after post-filtering.  Returns 0 if
+    the predicted resolution is already at or above the target without a
+    post-filter.
+
+    Parameters
+    ----------
+    fisher_spectrum, prior_spectrum : numpy.ndarray
+        :math:`\\hat F_j`, :math:`\\hat H_j` from :func:`lir_spectra`.
+    beta : float
+        Prior strength (relative to the prior used in :func:`lir_spectra`).
+    voxel_size : sequence of float
+        Voxel size (mm) per axis.
+    target_fwhm_mm : float
+        Target resolution (mm) after post-filtering.
+    axes : sequence of int, optional
+        Axes over which the resolution is averaged (default: 0 and 1).
+    num_iter : int, optional
+        Number of bisection steps.
+
+    Returns
+    -------
+    float
+    """
+    axes, shape = list(axes), fisher_spectrum.shape
+
+    def res(fwhm):
+        G = gaussian_filter_transfer(shape, voxel_size, fwhm)
+        return predicted_resolution(fisher_spectrum, prior_spectrum, beta, voxel_size, post_filter=G)[axes].mean()
+
+    if res(0.0) >= target_fwhm_mm:
+        return 0.0
+    lo, hi = 0.0, 2.0 * target_fwhm_mm
+    for _ in range(num_iter):
+        mid = 0.5 * (lo + hi)
+        lo, hi = (mid, hi) if res(mid) < target_fwhm_mm else (lo, mid)
+    return 0.5 * (lo + hi)
 
 
 def measured_resolution(
