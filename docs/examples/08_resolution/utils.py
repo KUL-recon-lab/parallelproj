@@ -585,33 +585,25 @@ def show_responses(response, probe_vox, voxel_size, half_width=10):
     fig, axs = plt.subplots(
         2, len(names), figsize=(1.4 * len(names), 3.2), layout="constrained"
     )
-    w = (half_width + 0.5) * voxel_size[0]
+    h = half_width
+    # zero padding: probes near the edge of the image (or the FOV) are shown
+    # in full-size crops, outside the image in white
+    padded = np.pad(response, h)
+    e = [-(h + 0.5) * voxel_size[0], (h + 0.5) * voxel_size[0]]
     for j, k in enumerate(names):
-        v = probe_vox[k]
-        sx = slice(v[0] - half_width, v[0] + half_width + 1)
-        sy = slice(v[1] - half_width, v[1] + half_width + 1)
-        sz = slice(max(v[2] - half_width, 0), v[2] + half_width + 1)
-        z = (np.arange(response.shape[2])[sz] - v[2]) * voxel_size[2]
-        for row, crop, e in (
-            (0, response[sx, sy, v[2]], [-w, w, -w, w]),
-            (
-                1,
-                response[sx, v[1], sz],
-                [
-                    -w,
-                    w,
-                    z[0] - 0.5 * voxel_size[2],
-                    z[-1] + 0.5 * voxel_size[2],
-                ],
-            ),
-        ):
+        vx, vy, vz = (c + h for c in probe_vox[k])
+        crops = (
+            (padded[vx - h : vx + h + 1, vy - h : vy + h + 1, vz], voxel_size[1]),
+            (padded[vx - h : vx + h + 1, vy, vz - h : vz + h + 1], voxel_size[2]),
+        )
+        for row, (crop, vs) in enumerate(crops):
             axs[row, j].imshow(
-                crop.T / response[v],
+                crop.T / response[probe_vox[k]],
                 origin="lower",
                 cmap="Greys",
                 vmin=-0.1,
                 vmax=1,
-                extent=e,
+                extent=e + [-(h + 0.5) * vs, (h + 0.5) * vs],
             )
             axs[row, j].set_xticks([])
             axs[row, j].set_yticks([])
