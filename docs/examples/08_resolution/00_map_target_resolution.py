@@ -575,7 +575,8 @@ fig.show()
 # %%
 # :math:`\kappa` **from the noisy data is good enough.**  The resolution is
 # the same as with :math:`\kappa` from the noise-free data, within the
-# measurement precision (0.1-0.2 mm, on a GPU: also with 1e6 counts).
+# measurement precision (0.1-0.2 mm; on a GPU we found the same for 1e6,
+# 1e7 and 1e8 counts).
 # :math:`F_{jj} = \sum_i A_{ij}^2 / \bar y_i` depends on the pilot image
 # only through its (smoothed) projections :math:`\bar y_i`, which average
 # the noise over many voxels, and the direction factors are just as smooth.
@@ -607,7 +608,7 @@ fig.show()
 # - **Independent of the count level** (for the same :math:`\beta`, see
 #   section 6), which makes it attractive for comparing scans or scanners at
 #   a fixed resolution.  :math:`\kappa` and the direction factors can come
-#   from the noisy data themselves: with 1e7 or 1e6 counts the resolution is
+#   from the noisy data themselves: from 1e6 to 1e8 counts the resolution is
 #   the same as with :math:`\kappa` from noise-free data.
 #
 # **Cons**
