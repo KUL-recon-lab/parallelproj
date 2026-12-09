@@ -114,13 +114,14 @@ dataset_dir = Path(os.environ.get("PARALLELPROJ_PETRIC_DATASETDIR", "data/Siemen
 #   guarantee**: on some data sets it diverges (the objective printed at
 #   the anchors increases); use ``"safe"`` then.
 #
-# On the default data set (Siemens mMR NEMA IQ of PETRIC 1, GPU), all
-# metrics of section 7 are below the thresholds of the challenge after 7
-# SVRG epochs (RMSE whole object 0.002, RMSE background 0.002, AEM 0.005;
-# about 1 s per epoch), and they keep decreasing (0.0013, 0.0009, 0.0008
-# after 12 epochs) with ``"fast"``.  With ``"safe"``, the AEM is still
-# 0.014 after 12 epochs.  Without the curvature of the prior in the preconditioner, SVRG
-# diverges on this data set with both step sizes.
+# On the default data set (Siemens mMR NEMA IQ of PETRIC 1, 28 subsets,
+# GPU) with ``"fast"``, all metrics of section 7 are below the thresholds
+# of the challenge after 5 SVRG epochs (RMSE whole object 0.002, RMSE
+# background 0.002, AEM 0.004; about 1.5 s per epoch), and they keep
+# decreasing (0.0014, 0.0009, 0.0010 after 8 epochs).  With 14 subsets
+# ``"fast"`` needs 7 epochs, ``"safe"`` more than 12 (AEM 0.014 after 12
+# epochs), and without the curvature of the prior in the preconditioner,
+# SVRG diverges on this data set with both step sizes.
 
 num_osem_epochs = 3
 post_filter_fwhm_mm = 5.0
@@ -143,9 +144,11 @@ def step_size(t: int) -> float:
 #
 # The views are distributed over the subsets (views :math:`k, k + n_s,
 # \dots`).  The number of subsets :math:`n_s` is the divisor of the number
-# of views closest to "16 unmashed views per subset" (40 for strongly
-# mashed views) -- the rule of the winning submission of PETRIC 2 (14
-# subsets for the mMR); set ``num_subsets`` above to override it.  Every
+# of views closest to "9 unmashed views per subset" (2.5 times as many for
+# strongly mashed views; ``utils.petric_num_subsets``): 28 subsets for the
+# mMR.  The winning submission of PETRIC 2 used 16 unmashed views per
+# subset, for the low-count PETRIC 2 data.  Set ``num_subsets`` above to
+# override the rule.  Every
 # subset model :math:`A_k x = m_k \odot (P_k x)` (``utils.subset_models``)
 # projects only the views of the subset; :math:`s_k = m_k \odot a_k` is the
 # contamination of the subset.
@@ -350,7 +353,7 @@ fig.show()
 # algorithm "converged" when all metrics stay below them.  Data sets
 # without VOIs show the RMSE in the object instead.  Below: the objective
 # at the anchors (it must decrease).  On the mMR NEMA IQ data of PETRIC 1
-# all three metrics are below the thresholds from epoch 7 on.
+# all three metrics are below the thresholds from epoch 5 on.
 
 if data.reference is not None:
     thresholds = {"RMSE_whole_object": 0.01, "RMSE_background": 0.01, "AEM_VOI": 0.005}

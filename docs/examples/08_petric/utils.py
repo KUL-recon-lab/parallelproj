@@ -228,13 +228,15 @@ def load_petric_data(
     )
 
 
-def petric_num_subsets(data: PETRICData) -> int:
-    """Number of view subsets: a divisor of the number of views, with about
-    16 unmashed views per subset (40 for strongly mashed data, view mashing
-    > 3) -- the rule of the winning PETRIC2 submission."""
+def petric_num_subsets(data: PETRICData, views_per_subset: float = 9.0) -> int:
+    """Number of view subsets: the divisor of the number of views closest to
+    ``views_per_subset`` unmashed views per subset (2.5 times as many for
+    strongly mashed data, view mashing > 3).  The winning PETRIC 2
+    submission used 16 (40) for the low-count PETRIC 2 data; 9 is faster
+    for the PETRIC 1 data (mMR NEMA IQ: 28 instead of 14 subsets)."""
     num_views = data.projector.lor_descriptor.num_views
     native_views = int(data.projdata.header["number of detectors per ring"]) / 2
-    target = native_views / (40.0 if native_views / num_views > 3 else 16.0)
+    target = native_views / (views_per_subset * (2.5 if native_views / num_views > 3 else 1.0))
     divisors = np.array([d for d in range(1, num_views + 1) if num_views % d == 0])
     return int(divisors[np.argmin(np.abs(divisors - target))])
 
