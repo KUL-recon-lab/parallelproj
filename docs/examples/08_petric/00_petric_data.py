@@ -14,8 +14,9 @@ not needed.
 
 This example reads a data set, shows the scanner geometry and the
 (non-TOF or TOF) sinograms, and checks the forward model
-:math:`\\bar y = m \\odot (A x + a)` by projecting the OSEM image of the data
-set.
+:math:`\\bar y = m \\odot (A x + a)` by projecting the reference image of the
+challenge (or the OSEM image of the data set), including the residuals
+between the data and the model.
 
 **You will learn**
 
@@ -212,11 +213,13 @@ fig.show()
 # 5. Forward model
 # ----------------
 #
-# The expected data of the OSEM image, :math:`\bar y = m \odot (A x) + m
-# \odot a`, should match the prompts up to noise (the OSEM image is not the
-# maximum-likelihood solution, so small differences remain).  We compare
-# the plane of section 3, its profile summed over the views, the sums per
-# view and per plane, and for TOF data the sum per TOF bin.
+# The expected data :math:`\bar y = m \odot (A x) + m \odot a` of the
+# reference image (the converged MAP solution of the challenge; the OSEM
+# image of the data set if there is no reference) should match the prompts
+# up to noise -- up to the small bias of the prior, which smooths the
+# image.  We compare the plane of section 3, its profile summed over the
+# views, the sums per view and per plane, and for TOF data the sum per TOF
+# bin.
 #
 # This forward projection validates the geometry: wrong LORs, a rotated or
 # mirrored sinogram or a wrong image origin show up as large differences.
@@ -225,7 +228,8 @@ fig.show()
 # normalisation and attenuation factors: STIR's forward projection agrees
 # with parallelproj's to :math:`10^{-4}` and gives the same model.)
 
-ybar = data.mult * proj(data.osem) + data.contamination
+x_model = data.reference if data.reference is not None else data.osem
+ybar = data.mult * proj(x_model) + data.contamination
 print(f"total counts: prompts {float(xp.sum(data.prompts)):.5g}, model {float(xp.sum(ybar)):.5g}")
 
 yb_np = to_numpy_array(ybar[:, :, plane, ...])
@@ -283,3 +287,59 @@ if tof is not None:
     ax[2].set_ylabel("TOF bin")
     ax[2].set_title(f"view {v}, sum over planes")
     fig.show()
+
+# %%
+# 6. Residuals
+# ------------
+#
+# The relative residual :math:`(\sum y - \sum \bar y) / \sum \bar y` of
+# the full sinogram, summed over the planes (left: view against radial
+# bin) and over the views (right: plane against radial bin; for TOF data
+# also over the TOF bins).  The sums average out the Poisson noise, so
+# that systematic errors of the model become visible as structure: errors
+# of the normalisation show up as patterns of the detectors (diagonal lines
+# in the view-radial plane, or single planes), errors of the attenuation or
+# of a misaligned attenuation map follow the object's outline, and errors of
+# the scatter estimate show up in the tails outside the object, where the
+# data are only randoms and scatter.  The third panel shows the residuals
+# summed over the planes in units of their noise, :math:`(\sum y - \sum
+# \bar y) / \sqrt{\sum \bar y}`: values well above 3 are not noise.  (Bins whose model is below :math:`10^{-3}` of the
+# largest are not shown, e.g. the gaps between detectors.)
+
+sum_tof = (3,) if tof is not None else ()
+res_pl = [to_numpy_array(xp.sum(a, axis=(2,) + sum_tof)).astype(np.float64) for a in (data.prompts, ybar)]
+res_vw = [to_numpy_array(xp.sum(a, axis=(0,) + sum_tof)).astype(np.float64) for a in (data.prompts, ybar)]
+
+
+def relative_residual(y_sum, yb_sum):
+    """(y - ybar) / ybar of sums, nan where ybar is (almost) 0"""
+    ok = yb_sum > 1e-3 * yb_sum.max()
+    return np.where(ok, (y_sum - yb_sum) / np.where(ok, yb_sum, 1.0), np.nan), ok
+
+
+r_pl, ok_pl = relative_residual(*res_pl)  # (view, radial)
+r_vw, ok_vw = relative_residual(*res_vw)  # (radial, plane)
+z_pl = np.where(ok_pl, (res_pl[0] - res_pl[1]) / np.sqrt(np.where(ok_pl, res_pl[1], 1.0)), np.nan)
+
+vr = max(0.01, float(np.nanpercentile(np.abs(np.concatenate([r_pl.ravel(), r_vw.ravel()])), 99)))
+vz = max(3.0, float(np.nanpercentile(np.abs(z_pl), 99)))
+cmap = plt.get_cmap("seismic").copy()
+cmap.set_bad("0.8")
+fig, ax = plt.subplots(1, 3, figsize=(15, 4.6), layout="constrained")
+pi = ax[0].imshow(r_pl, aspect="auto", cmap=cmap, vmin=-vr, vmax=vr, interpolation="none")
+ax[0].set_title("relative residual, sum over planes")
+ax[0].set_xlabel("radial bin")
+ax[0].set_ylabel("view")
+fig.colorbar(pi, ax=ax[0], location="bottom", shrink=0.8)
+pi = ax[1].imshow(r_vw.T, aspect="auto", cmap=cmap, vmin=-vr, vmax=vr, interpolation="none")
+ax[1].set_title("relative residual, sum over views")
+ax[1].set_xlabel("radial bin")
+ax[1].set_ylabel("plane")
+fig.colorbar(pi, ax=ax[1], location="bottom", shrink=0.8)
+pi = ax[2].imshow(z_pl, aspect="auto", cmap=cmap, vmin=-vz, vmax=vz, interpolation="none")
+ax[2].set_title("residual / noise std, sum over planes")
+ax[2].set_xlabel("radial bin")
+ax[2].set_ylabel("view")
+fig.colorbar(pi, ax=ax[2], location="bottom", shrink=0.8)
+fig.suptitle(f"{data.name}: (prompts - model) of the {'reference' if data.reference is not None else 'OSEM'} image")
+fig.show()
