@@ -58,8 +58,14 @@ if not stir_file.exists():
     try:
         import stir
     except ImportError:
-        raise SystemExit(f"{stir_file} does not exist and STIR's Python bindings are not installed: run this script "
-                         "with --stir_only in an environment with STIR >= 6.3 first") from None
+        raise SystemExit(
+            f"STIR's Python bindings ('import stir') are not installed in this environment, and {stir_file} does not "
+            "exist yet.  Create it in an environment with STIR >= 6.3, e.g.\n"
+            "    conda create -n stir -c conda-forge 'stir>=6.3' python=3.12\n"
+            "    conda activate stir\n"
+            f"    python {Path(__file__).name} {args.dataset} --stir_only\n"
+            "then run this script again here (without --stir_only)."
+        ) from None
     pd = stir.ProjData.read_from_file(str(args.dataset / "prompts.hs"))
     img = stir.FloatVoxelsOnCartesianGrid.read_from_file(str(image_file))
     pp = stir.ProjectorByBinPairUsingParallelproj()
