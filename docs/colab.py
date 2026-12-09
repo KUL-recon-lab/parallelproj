@@ -116,7 +116,9 @@ extra = "cuda12" if gpu else "cpu"
 have = installed()
 if have is None or (VERSION and have[0] != VERSION):
     pip = [sys.executable, "-m", "pip", "install", "-q"]
-    if not (VERSION and subprocess.run([*pip, f"parallelproj[{{extra}}]=={{VERSION}}"]).returncode == 0):
+    if not (VERSION and subprocess.run([*pip, f"parallelproj[{{extra}}]=={{VERSION}}"], capture_output=True).returncode == 0):
+        if VERSION:
+            print(f"NOTE: parallelproj {{VERSION}} is not available on PyPI (yet), installing it from GitHub")
         subprocess.run([*pip, f"parallelproj[{{extra}}] @ {{GIT}}"], check=True)'''
     ]
     if files:
