@@ -122,7 +122,7 @@ New features
   (Poisson + relative difference prior with STIR's parameters converted to
   parallelproj units), solved with a few epochs of SVRG with the diagonal EM
   preconditioner plus the majorizer curvature of the prior, started from the
-  OSEM image.  Gallery section ``09_petric``, after ``08_resolution``.
+  OSEM image.  Gallery section ``08_petric``, after ``07_resolution``.
   Default data set: the Mediso AnyScan NEMA IQ phantom of PETRIC 2 (non-TOF,
   :math:`3.4 \cdot 10^8` prompts: high counts, so that the RDP problem is
   not dominated by noise).  The examples need a downloaded data set
@@ -419,7 +419,7 @@ Documentation
 ~~~~~~~~~~~~~
 
 - **New example: MAP reconstruction at a uniform, isotropic target
-  resolution** (new gallery section ``08_resolution``,
+  resolution** (new gallery section ``07_resolution``,
   ``00_map_target_resolution.py``, part of `#208
   <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_, `#215
   <https://github.com/KUL-recon-lab/parallelproj/issues/215>`_).  A 3D TOF
@@ -440,7 +440,7 @@ Documentation
   the approach is discussed against post-smoothed MLEM, with a rule of thumb
   for which targets are reachable relative to the scanner resolution.  The
   scanner, phantom, OSEM, the L-BFGS-B MAP solver, the probes and the
-  figures are in ``08_resolution/utils.py``.  Not executed on Read the Docs
+  figures are in ``07_resolution/utils.py``.  Not executed on Read the Docs
   (on a GPU about 5 minutes for the brain scanner, 25 for the body scanner;
   hours on a CPU).
 

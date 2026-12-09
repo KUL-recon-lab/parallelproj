@@ -47,7 +47,7 @@ and
     (fast to reconstruct) and has high counts (:math:`3.4 \\cdot 10^8`
     prompts), so that the MAP problem of the challenge is not dominated by
     noise.  The helpers in `utils.py
-    <https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/examples/09_petric/utils.py>`_
+    <https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/examples/08_petric/utils.py>`_
     (download it next to this file) read the data and convert the units.
 """
 

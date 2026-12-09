@@ -39,7 +39,7 @@ MAP solution, computed with STIR) using the metrics of the challenge.
   (much closer than post-smoothed OSEM).
 
 **Prerequisites:**
-:ref:`sphx_glr_auto_examples_09_petric_00_petric_data.py` (reading the data,
+:ref:`sphx_glr_auto_examples_08_petric_00_petric_data.py` (reading the data,
 units), :ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py`
 (OSEM) and :ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`
 (SVRG and its preconditioner).
@@ -48,9 +48,9 @@ units), :ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py`
 
     This example needs a PETRIC data set and is **not run** when the
     documentation is built; see
-    :ref:`sphx_glr_auto_examples_09_petric_00_petric_data.py` for the
+    :ref:`sphx_glr_auto_examples_08_petric_00_petric_data.py` for the
     download and the helpers in `utils.py
-    <https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/examples/09_petric/utils.py>`_;
+    <https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/examples/08_petric/utils.py>`_;
     set ``dataset_dir`` below (or the environment variable
     ``PARALLELPROJ_PETRIC_DATASETDIR``) to the directory of your data set.
     An epoch takes seconds on a GPU and minutes on a CPU.

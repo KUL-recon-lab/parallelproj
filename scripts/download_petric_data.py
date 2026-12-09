@@ -1,4 +1,4 @@
-"""Download a data set of the PETRIC challenges (for the examples in docs/examples/09_petric).
+"""Download a data set of the PETRIC challenges (for the examples in docs/examples/08_petric).
 
 The data of PETRIC 1 (2024) and PETRIC 2 (2025) are published at
 https://petric.tomography.stfc.ac.uk (``/data`` and ``/2/data``).  This
