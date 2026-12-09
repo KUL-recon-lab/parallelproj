@@ -164,7 +164,7 @@ def load_petric_data(
     if not (path / "prompts.hs").exists():
         raise FileNotFoundError(
             f"no PETRIC data set in '{path}' (prompts.hs missing). Download one, e.g. with "
-            "'python scripts/download_petric_data.py Mediso_NEMA_IQ --outdir data', "
+            "'python scripts/download_petric_data.py Mediso_NEMA_IQ --version 1 --outdir data', "
             "and set dataset_dir at the top of the example to its directory."
         )
     prompts = interfile.read_projdata(path / "prompts.hs", xp=xp, dev=dev, cache_dir=cache_dir)

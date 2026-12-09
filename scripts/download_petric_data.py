@@ -9,7 +9,7 @@ size are skipped.
 Usage::
 
     python scripts/download_petric_data.py --list
-    python scripts/download_petric_data.py Mediso_NEMA_IQ --outdir data
+    python scripts/download_petric_data.py Mediso_NEMA_IQ --version 1 --outdir data
     python scripts/download_petric_data.py GE_DMI3_Torso --version 1 --outdir data1
 
 The data sets are a few hundred MB (non-TOF) up to several GB (TOF).  Please

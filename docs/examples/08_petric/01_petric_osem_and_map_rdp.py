@@ -109,7 +109,7 @@ dataset_dir = Path(os.environ.get("PARALLELPROJ_PETRIC_DATASETDIR", "data/Mediso
 # :math:`\alpha_t = 3.5 / (1 + 0.01\, t)` (as in the winning PETRIC 2
 # submission), but there is no guarantee.
 #
-# On the default data set (Mediso AnyScan NEMA IQ, PETRIC 2) step size 1
+# On the default data set (Mediso AnyScan NEMA IQ of PETRIC 1) step size 1
 # is enough: after 5 SVRG epochs all metrics of section 7 are below the
 # thresholds of the challenge (RMSE whole object 0.002, RMSE background
 # 0.002, AEM 0.003), in about 10 s on a GPU (plus 3 s for OSEM).

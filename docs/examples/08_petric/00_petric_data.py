@@ -39,15 +39,16 @@ and
     This example needs a PETRIC data set and is **not run** when the
     documentation is built.  Download a data set, e.g. ::
 
-        python scripts/download_petric_data.py Mediso_NEMA_IQ --outdir data
+        python scripts/download_petric_data.py Mediso_NEMA_IQ --version 1 --outdir data
 
     and set ``dataset_dir`` below to its directory (or the environment
     variable ``PARALLELPROJ_PETRIC_DATASETDIR``).  All data sets of
     PETRIC 1 and 2 are supported, non-TOF and TOF.  The default, the NEMA
-    image quality phantom of the Mediso AnyScan (PETRIC 2), is non-TOF
+    image quality phantom of the Mediso AnyScan of PETRIC 1, is non-TOF
     (fast to reconstruct) and has high counts (:math:`3.4 \\cdot 10^8`
     prompts), so that the MAP problem of the challenge is not dominated by
-    noise.  The helpers in `utils.py
+    noise.  (The data set of the same name in PETRIC 2 has 100 times fewer
+    counts.)  The helpers in `utils.py
     <https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/examples/08_petric/utils.py>`_
     (download it next to this file) read the data and convert the units.
 """

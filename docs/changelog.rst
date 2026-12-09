@@ -123,7 +123,7 @@ New features
   parallelproj units), solved with a few epochs of SVRG with the diagonal EM
   preconditioner plus the majorizer curvature of the prior, started from the
   OSEM image.  Gallery section ``08_petric``, after ``07_resolution``.
-  Default data set: the Mediso AnyScan NEMA IQ phantom of PETRIC 2 (non-TOF,
+  Default data set: the Mediso AnyScan NEMA IQ phantom of PETRIC 1 (non-TOF,
   :math:`3.4 \cdot 10^8` prompts: high counts, so that the RDP problem is
   not dominated by noise).  The examples need a downloaded data set
   (``scripts/download_petric_data.py``) and are not run when the
