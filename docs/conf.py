@@ -3,11 +3,19 @@
 # For the full list of built-in configuration values, see the documentation:
 # https://www.sphinx-doc.org/en/master/usage/configuration.html
 
+import json
 import os
+import re
 import tomllib
 from pathlib import Path
 
 from sphinx_gallery.sorting import FileNameSortKey
+
+# Google Colab support of the examples (docs/colab.py)
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import colab  # noqa: E402
 
 # The shared example helpers now live in ``parallelproj._examples_utils`` (a
 # private, examples-only module shipped inside the package), so the gallery
@@ -23,6 +31,10 @@ project = "parallelproj"
 
 with open(Path(__file__).parent.parent / "pyproject.toml", "rb") as _f:
     release = tomllib.load(_f)["project"]["version"]
+
+# notebooks of this docs version: vX.Y.Z (release, parallelproj==X.Y.Z from PyPI) or
+# main (dev version, parallelproj from the main branch); see docs/colab.py
+_COLAB_REF, _COLAB_VERSION = colab.notebook_target(release)
 
 # The documentation is English-only (and intended to stay that way).  Set the
 # language explicitly so the HTML ``lang`` attribute, full-text-search stemming
@@ -123,15 +135,11 @@ sphinx_gallery_conf = {
     # hide "# sphinx_gallery_thumbnail_number = N" etc. in the rendered examples
     "remove_config_comments": True,
     "parallel": _num_workers,
-    # Inject a setup note at the top of every generated Jupyter notebook.  The
-    # example helpers ship inside parallelproj (parallelproj._examples_utils),
-    # so installing parallelproj is all that is required to run a notebook.
-    "first_notebook_cell": (
-        "# To run this notebook, install parallelproj (which bundles the\n"
-        "# example helpers used below in ``parallelproj._examples_utils``):\n"
-        "#\n"
-        "#      conda install -c conda-forge parallelproj"
-    ),
+    # The downloadable notebooks start with the setup cell of the Colab notebooks:
+    # installs parallelproj with pip if it is missing (the example helpers ship in
+    # parallelproj._examples_utils). Sections with extra files (utils.py, data) get
+    # their own setup cell, see _colab_badge_and_setup_cell.
+    "first_notebook_cell": colab.setup_cell(_COLAB_REF, _COLAB_VERSION),
 }
 
 # -- Options for HTML output -------------------------------------------------
@@ -322,6 +330,37 @@ def _generate_import_map(app, config):
         f.write("\n".join(lines).rstrip() + "\n")
 
 
+def _colab_badge_and_setup_cell(app, docname, source):
+    """'Open in Colab' badge below the title of every example page, linking to the
+    notebook published by .github/workflows/colab_notebooks.yml (branch
+    colab-notebooks); for sections whose examples need extra files (utils.py, data),
+    the setup cell of the downloadable notebook also fetches them."""
+    m = re.fullmatch(r"auto_examples/(\d+_\w+)/(\d{2,3}_\w+)", docname)
+    if not m:
+        return
+    section, name = m.groups()
+    url = colab.colab_url(_COLAB_REF, f"{section}/{name}.ipynb")
+    badge = (
+        "\n.. raw:: html\n\n"
+        f'    <p><a href="{url}" target="_blank" rel="noopener">'
+        '<img alt="Open In Colab" src="https://colab.research.google.com/assets/colab-badge.svg"></a></p>\n\n'
+    )
+    lines = source[0].split("\n")
+    for i in range(1, len(lines)):  # the first title: a line underlined with "="
+        if re.fullmatch(r"={3,}", lines[i]) and lines[i - 1].strip():
+            lines.insert(i + 1, badge)
+            source[0] = "\n".join(lines)
+            break
+
+    cell = colab.setup_cell(_COLAB_REF, _COLAB_VERSION, section)
+    notebook = Path(app.srcdir) / "auto_examples" / section / f"{name}.ipynb"
+    if cell != colab.setup_cell(_COLAB_REF, _COLAB_VERSION) and notebook.exists():
+        nb = json.loads(notebook.read_text())
+        nb["cells"][0]["source"] = cell
+        notebook.write_text(json.dumps(nb, indent=1))
+
+
 def setup(app):
+    app.connect("source-read", _colab_badge_and_setup_cell)
     app.connect("autodoc-process-docstring", _auto_minigallery)
     app.connect("config-inited", _generate_import_map)
