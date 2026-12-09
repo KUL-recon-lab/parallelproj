@@ -19,8 +19,6 @@ from matplotlib.patches import Rectangle
 from mpl_toolkits.mplot3d import Axes3D
 from array_api_compat import device, get_namespace
 
-import parallelproj_core
-
 from ._backend import (
     Array,
     _current_cuda_stream,
@@ -35,6 +33,10 @@ from .pet_lors import (
     EqualBlockPETLORDescriptor,
 )
 from .tof import TOFParameters, _is_scalar
+from ._core import import_parallelproj_core
+
+# the compiled backend (ImportError with install instructions if it is missing)
+parallelproj_core = import_parallelproj_core()
 
 #: CUDA threads per block for the TOF listmode forward projection.  With the
 #: tabulated TOF kernel, 256 is faster than the backend default (64) by up to

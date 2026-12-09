@@ -24,19 +24,45 @@ license = {text = "Apache-2.0"}
 authors = [
   {name = "Georg Schramm", email = "georg.schramm@kuleuven.be"},
 ]
-# Runtime dependencies are intentionally NOT enumerated here.
+# ``dependencies`` stays empty on purpose: the conda-forge feedstock
+# (recipe/meta.yaml) and [tool.pixi.package.run-dependencies] below declare the
+# runtime dependencies for conda / pixi, and a plain ``pip install parallelproj``
+# does not pull in a projector backend.
 #
-# ``parallelproj`` is distributed only via conda-forge.  The channels
-# that actually install the package have their own dependency declarations:
+# pip users pick the backend with an extra (the ``parallelproj-core*`` wheels
+# built from libparallelproj, which all install the module ``parallelproj_core``):
 #
-#   * the conda-forge feedstock (recipe/meta.yaml) -> ``conda install``
-#   * [tool.pixi.package.run-dependencies] below   -> ``pixi install``
+#   pip install "parallelproj[cpu]"      # CPU (Linux, macOS arm64, Windows)
+#   pip install "parallelproj[cuda12]"   # NVIDIA GPU, CUDA 12 driver (Linux x86_64)
+#   pip install "parallelproj[cuda13]"   # NVIDIA GPU, CUDA 13 driver (Linux x86_64)
 #
-# Listing them here would duplicate them and force a "conda-or-PyPI?"
-# decision every time they change.  ``parallelproj-core`` (the binary
-# backend) is conda-forge-only and listing it here would also break PyPI
-# resolution outright.
+# Besides the backend, every extra lists the runtime dependencies of
+# [tool.pixi.package.run-dependencies]; tests/test_packaging.py checks that the
+# two lists agree.
 dependencies = []
+
+[project.optional-dependencies]
+cpu = [
+  "parallelproj-core>=3.0,<4",
+  "numpy>=1.23",
+  "scipy>=1.15",
+  "array-api-compat>=1.7",
+  "matplotlib",
+]
+cuda12 = [
+  "parallelproj-core-cuda12>=3.0,<4",
+  "numpy>=1.23",
+  "scipy>=1.15",
+  "array-api-compat>=1.7",
+  "matplotlib",
+]
+cuda13 = [
+  "parallelproj-core-cuda13>=3.0,<4",
+  "numpy>=1.23",
+  "scipy>=1.15",
+  "array-api-compat>=1.7",
+  "matplotlib",
+]
 
 [project.urls]
 Homepage = "https://parallelproj.readthedocs.io/"
@@ -48,6 +74,11 @@ Documentation = "https://parallelproj.readthedocs.io/"
 # wants this explicit for the ``src/`` layout we use.
 [tool.hatch.build.targets.wheel]
 packages = ["src/parallelproj"]
+
+# The sdist (PyPI) only needs the package, the tests and the metadata files
+# (not the docs, pixi.lock, benchmarks, ...).
+[tool.hatch.build.targets.sdist]
+include = ["src/parallelproj", "tests", "README.md", "LICENSE", "CITATION.cff"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -114,9 +145,9 @@ requires-pixi = ">=0.84.2"
 # from the plain ``linux-64`` / ``win-64`` (they carry a ``__cuda`` virtual
 # package), so the CPU environments stay on the plain platforms and remain
 # installable on GPU-less CI / Read the Docs runners.  The CUDA-tagged
-# platforms are referenced by name from the ``cuda12`` / ``cuda13`` features;
+# platforms are referenced by name from the ``cuda12-stack`` / ``cuda13-stack`` features;
 # the plain platforms are kept off the GPU envs (and the CUDA ones off the CPU
-# envs) via the ``cpu`` feature below.  This replaces the now-deprecated
+# envs) via the ``cpu-platforms`` feature below.  This replaces the now-deprecated
 # feature-level ``system-requirements = { cuda = ... }``.
 platforms = [
     "linux-64",
@@ -219,7 +250,7 @@ pytest-cov = "*"
 array-api-strict = "*"
 # NOTE: pytorch is intentionally NOT declared here.  It is pulled in per
 # environment instead: the CPU environments add the ``torch-cpu`` feature
-# (CPU build), while the CUDA environments get it from the ``cuda*``
+# (CPU build), while the CUDA environments get it from the ``cuda*-stack``
 # features (CUDA build).  Declaring an unconstrained ``pytorch = "*"`` here
 # would let the solver pick the higher-numbered CUDA build on linux-64
 # whenever the locking machine exposes ``__cuda`` -- which then needs
@@ -249,7 +280,7 @@ furo = "*"
 sphinxcontrib-bibtex = "*"
 joblib = "*"        # used by sphinx-gallery for parallel example execution
 # pytorch (used by docs/examples/05_torch/01_run_projection_layer.py) comes
-# from the ``torch-cpu`` feature on the ``docs`` env and from the ``cuda13``
+# from the ``torch-cpu`` feature on the ``docs`` env and from the ``cuda13-stack``
 # feature on the ``docs-gpu`` env -- see the note in the ``test`` feature.
 
 [tool.pixi.feature.docs.tasks]
@@ -261,7 +292,7 @@ docs-clean = "rm -rf docs/_build docs/auto_examples"
 
 # ---- docs-gpu feature ----
 #
-# Task-only feature: combined with the ``docs`` and ``cuda13`` features in
+# Task-only feature: combined with the ``docs`` and ``cuda13-stack`` features in
 # the ``docs-gpu`` environment below, it allows building the docs locally
 # on a system with a GPU (``pixi run docs-gpu``).  The gallery examples
 # then auto-select the CUDA backend via suggest_array_backend_and_device().
@@ -304,6 +335,12 @@ ipython-examples = { cmd = "ipython", description = "Start IPython for interacti
 [tool.pixi.feature.torch-cpu.dependencies]
 pytorch = { version = "*", build = "cpu*" }
 
+# NOTE on feature names: pixi turns every [project.optional-dependencies]
+# extra into a pixi feature of the same name with PyPI dependencies.  The pixi
+# features below are therefore NOT called ``cpu`` / ``cuda12`` / ``cuda13``
+# (the names of the pip extras): with the same name, the pip wheels of the
+# extras would be merged into the conda environments.
+#
 # ---- CPU platform restriction ----
 #
 # Restricts the CPU environments to the plain OS/arch platforms, i.e. keeps
@@ -313,9 +350,9 @@ pytorch = { version = "*", build = "cpu*" }
 # *all* workspace platforms -- including the CUDA-tagged ones, which require
 # ``__cuda`` and would again break installs on GPU-less runners.  Add this
 # feature to every non-GPU environment; leave it off the GPU environments
-# (whose ``cuda*`` feature already restricts them to a CUDA-tagged platform).
+# (whose ``cuda*-stack`` feature already restricts them to a CUDA-tagged platform).
 
-[tool.pixi.feature.cpu]
+[tool.pixi.feature.cpu-platforms]
 platforms = ["linux-64", "osx-arm64", "osx-64", "win-64"]
 
 # ---- CUDA 12 stack ----
@@ -333,10 +370,10 @@ platforms = ["linux-64", "osx-arm64", "osx-64", "win-64"]
 # environments carry the ``__cuda`` requirement.  The ``cuda-version``
 # constraint then steers pytorch/cupy to their cuda-12 builds.
 
-[tool.pixi.feature.cuda12]
+[tool.pixi.feature.cuda12-stack]
 platforms = ["linux-64-cuda12", "win-64-cuda12"]
 
-[tool.pixi.feature.cuda12.dependencies]
+[tool.pixi.feature.cuda12-stack.dependencies]
 cuda-version = "12.*"
 # The CUDA build of libparallelproj (the backend of parallelproj-core).
 # Without the build constraint, the solver may pick the CPU build when that
@@ -349,15 +386,15 @@ pytorch = "*"
 
 # On Windows a system-wide CUDA install may set CUDA_PATH; override it so
 # cupy's NVRTC uses the conda-managed CUDA headers instead of the system ones.
-[tool.pixi.feature.cuda12.target.win-64.activation.env]
+[tool.pixi.feature.cuda12-stack.target.win-64.activation.env]
 CUDA_PATH = "$CONDA_PREFIX/Library"
 
 # ---- CUDA 13 stack ----
 
-[tool.pixi.feature.cuda13]
+[tool.pixi.feature.cuda13-stack]
 platforms = ["linux-64-cuda13", "win-64-cuda13"]
 
-[tool.pixi.feature.cuda13.dependencies]
+[tool.pixi.feature.cuda13-stack.dependencies]
 cuda-version = "13.*"
 # The CUDA build of libparallelproj (the backend of parallelproj-core).
 # Without the build constraint, the solver may pick the CPU build when that
@@ -368,7 +405,7 @@ cupy = "*"
 # CUDA build of pytorch (selected via the cuda-tagged platform above).
 pytorch = "*"
 
-[tool.pixi.feature.cuda13.target.win-64.activation.env]
+[tool.pixi.feature.cuda13-stack.target.win-64.activation.env]
 CUDA_PATH = "$CONDA_PREFIX/Library"
 
 # ---- environments ----
@@ -402,10 +439,10 @@ CUDA_PATH = "$CONDA_PREFIX/Library"
 # env, which is what we want for local development.
 
 [tool.pixi.environments]
-default = { features = ["cpu", "py312", "examples"] }
-test = { features = ["cpu", "test", "torch-cpu", "py312", "examples"] }
-test-py-latest = { features = ["cpu", "test", "torch-cpu", "py-latest", "examples"] }
-docs = { features = ["cpu", "docs", "torch-cpu", "py312", "examples"] }
-cuda12 = { features = ["test", "cuda12", "py312", "examples"] }
-cuda13 = { features = ["test", "cuda13", "py312", "examples"] }
-docs-gpu = { features = ["docs", "docs-gpu", "cuda13", "py312", "examples"] }
+default = { features = ["cpu-platforms", "py312", "examples"] }
+test = { features = ["cpu-platforms", "test", "torch-cpu", "py312", "examples"] }
+test-py-latest = { features = ["cpu-platforms", "test", "torch-cpu", "py-latest", "examples"] }
+docs = { features = ["cpu-platforms", "docs", "torch-cpu", "py312", "examples"] }
+cuda12 = { features = ["test", "cuda12-stack", "py312", "examples"] }
+cuda13 = { features = ["test", "cuda13-stack", "py312", "examples"] }
+docs-gpu = { features = ["docs", "docs-gpu", "cuda13-stack", "py312", "examples"] }
