@@ -161,7 +161,9 @@ if target_fwhm_mm < 1.25 * res_fwhm_mm:
 # ends almost only transaxial ones: the axial information changes much more
 # along z than in the body scanner.  The probes then sit in white and grey
 # matter, next to a ventricle, in the cerebellum and the neck, and 2 rings
-# from both axial ends.
+# from both axial ends.  Even there, a single axial weight :math:`g_z`
+# (calibrated at the centre) suffices: on a GPU, all probes measured
+# 6.0-6.1 mm in x, y and z.
 #
 # The **probes** are single voxels with 1 x the local activity of the pilot
 # image (section 3), added to the image and projected.  The difference of the

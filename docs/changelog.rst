@@ -413,7 +413,9 @@ Documentation
   resolution model, crystal pitch, ring spacing and TOF can be changed to
   simulate other scanners, and the scanner is shown in 3D) and a torso
   phantom with arms, spine, lungs, liver and a hot heart that varies along
-  z: a quadratic prior with :math:`\kappa` for uniform resolution,
+  z; or (``scanner = "brain"``) a 300 mm diameter scanner with a 30 cm axial
+  FOV and no ring-difference limit (LORs up to 45 degrees) and a head
+  phantom: a quadratic prior with :math:`\kappa` for uniform resolution,
   direction-dependent in-plane pair weights from the Fisher information of
   groups of views and an axial weight, plus a Gaussian post-filter,
   calibrated with :mod:`parallelproj.resolution` for the same target
