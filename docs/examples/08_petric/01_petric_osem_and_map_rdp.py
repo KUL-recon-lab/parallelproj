@@ -120,6 +120,9 @@ dataset_dir = Path(os.environ.get("PARALLELPROJ_PETRIC_DATASETDIR", "data/Siemen
 num_osem_epochs = 3
 post_filter_fwhm_mm = 5.0
 
+# number of view subsets (OSEM and SVRG); None: the rule of section 2
+num_subsets = None
+
 num_svrg_epochs = 8
 
 
@@ -135,13 +138,15 @@ def step_size(t: int) -> float:
 # The views are distributed over the subsets (views :math:`k, k + n_s,
 # \dots`).  The number of subsets :math:`n_s` is the divisor of the number
 # of views closest to "16 unmashed views per subset" (40 for strongly
-# mashed views) -- the rule of the winning submission of PETRIC 2.  Every
+# mashed views) -- the rule of the winning submission of PETRIC 2 (14
+# subsets for the mMR); set ``num_subsets`` above to override it.  Every
 # subset model :math:`A_k x = m_k \odot (P_k x)` (``utils.subset_models``)
 # projects only the views of the subset; :math:`s_k = m_k \odot a_k` is the
 # contamination of the subset.
 
 data = load_petric_data(dataset_dir, xp, dev)
-num_subsets = petric_num_subsets(data)
+if num_subsets is None:
+    num_subsets = petric_num_subsets(data)
 A_k, y_k, s_k = subset_models(data, num_subsets)
 print(f"{data.name}: {data.projector.lor_descriptor.num_views} views -> {num_subsets} subsets")
 
@@ -242,27 +247,43 @@ print(f"beta {beta:.4g} (penalisation factor {data.penalisation_factor:.4g}), ep
 # anchor.  Without the curvature, the steps are far too large where the
 # prior dominates (low sensitivity, low activity), and SVRG diverges.  The prior costs no
 # projections and enters with its exact gradient (its terms of the
-# variance reduction cancel).  The objective is recorded at the anchors
-# (the data term comes for free with the gradients).
+# variance reduction cancel).  The objective is computed at the anchors
+# (the data term comes for free with the gradients).  The decaying step
+# sizes are not guaranteed to converge: if the objective increases from
+# one anchor to the next, the iteration goes back to the previous anchor
+# and all later step sizes are halved.
 
 x = x_osem
 rng = np.random.default_rng(1)
 
+
+def anchor(x):
+    """all subset data gradients at x, their sum, the objective and the preconditioner"""
+    grads, data_terms = zip(*(subset_data_gradient(k, x) for k in range(num_subsets)))
+    return grads, sum(grads), sum(data_terms) + float(prior(x)), diagonal_em_preconditioner(x, S, prior, mask=fov)
+
+
 history = {"epoch": [0], "metrics": [petric_metrics(data, x)], "objective": []}
 update = 0  # update number t of the step size
+step_scale = 1.0  # halved whenever the objective increases between anchors
+x_last, obj_last = x, float("inf")
 t0 = time.time()
 for epoch in range(num_svrg_epochs):
     if epoch % 2 == 0:  # anchor: all subset gradients at the current image
-        grad_anchor, data_terms = zip(*(subset_data_gradient(k, x) for k in range(num_subsets)))
-        history["objective"].append((epoch, sum(data_terms) + float(prior(x))))
-        grad_data_anchor = sum(grad_anchor)
-        p = diagonal_em_preconditioner(x, S, prior, mask=fov)
-        x = xp.clip(x - step_size(update) * p * (grad_data_anchor + prior.gradient(x)), 0, None)
+        grad_anchor, grad_data_anchor, obj, p = anchor(x)
+        if obj > obj_last + 1e-6 * abs(obj_last):  # diverging: back to the last anchor, half the step
+            step_scale /= 2
+            print(f"objective increased ({obj:.6g} > {obj_last:.6g}): step sizes halved")
+            x = x_last
+            grad_anchor, grad_data_anchor, obj, p = anchor(x)
+        history["objective"].append((epoch, obj))
+        x_last, obj_last = x, obj
+        x = xp.clip(x - step_scale * step_size(update) * p * (grad_data_anchor + prior.gradient(x)), 0, None)
         update += 1
     for k in rng.permutation(num_subsets):
         grad, _ = subset_data_gradient(k, x)
         g = grad_data_anchor + num_subsets * (grad - grad_anchor[k]) + prior.gradient(x)
-        x = xp.clip(x - step_size(update) * p * g, 0, None)
+        x = xp.clip(x - step_scale * step_size(update) * p * g, 0, None)
         update += 1
     history["epoch"].append(epoch + 1)
     history["metrics"].append(petric_metrics(data, x))
