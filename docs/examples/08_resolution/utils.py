@@ -140,7 +140,7 @@ class ResolutionPhantom:
             "arm": (198.0, 15.0, 0.0),
             "body edge": (-150.0, 20.0, 0.0),
             "background": (60.0, -55.0, 0.0),
-            "lung, z/2": (75.0, 15.0, z_end / 2),
+            "lung, z/2": (60.0, 40.0, z_end / 2),
             "axial end": (-60.0, -50.0, z_end),
         }
 
@@ -402,10 +402,13 @@ class ResolutionPhantom:
         axs[0].legend(fontsize="small")
         return fig
 
-    def show_images(self, images, *, vmin=0.0, vmax=None, cmap="Greys", probes=False):
-        """transaxial (z = 0) and coronal (y = 0) slice of every image (dict
-        title -> NumPy image); ``vmax`` None: per image; ``probes``: mark the
-        probe positions (projected onto the slices)"""
+    def show_images(
+        self, images, *, vmin=0.0, vmax=None, cmap="Greys", probes=False, y_mm=15.0
+    ):
+        """transaxial (z = 0) and coronal (y = ``y_mm``: through the lungs and
+        the lesion) slice of every image (dict title -> NumPy image), with the
+        same grey scale; ``vmax`` None: the maximum of each image; ``probes``:
+        mark the probe positions (projected onto the slices)"""
         ext, ext_xz = self._extents()
         n = len(images)
         fig, axs = plt.subplots(
@@ -416,9 +419,11 @@ class ResolutionPhantom:
             squeeze=False,
             height_ratios=[1, 0.75],
         )
-        iz, iy = self.img_shape[2] // 2, self.img_shape[1] // 2
+        iz = self.img_shape[2] // 2
+        iy = int(np.argmin(np.abs(self.coords[1] - y_mm)))
         for j, (title, x) in enumerate(images.items()):
-            kw = {"origin": "lower", "cmap": cmap, "vmin": vmin, "vmax": vmax}
+            vm = float(np.max(x)) if vmax is None else vmax
+            kw = {"origin": "lower", "cmap": cmap, "vmin": vmin, "vmax": vm}
             im = axs[0, j].imshow(x[:, :, iz].T, extent=ext, **kw)
             axs[1, j].imshow(x[:, iy, :].T, extent=ext_xz, aspect="auto", **kw)
             axs[0, j].set_title(title, fontsize="small")
@@ -447,7 +452,10 @@ class ResolutionPhantom:
             fontsize="small",
         )
         axs[1, 0].annotate(
-            "coronal (y = 0)", (0.01, 1.04), xycoords="axes fraction", fontsize="small"
+            f"coronal (y = {self.coords[1][iy]:g} mm)",
+            (0.01, 1.04),
+            xycoords="axes fraction",
+            fontsize="small",
         )
         return fig
 
