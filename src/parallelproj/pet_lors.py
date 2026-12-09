@@ -3149,6 +3149,402 @@ class SinogramSegmentSelectionOperator(LinearOperator):
         )
 
 
+class SinogramResolutionOperator(LinearOperator):
+    r"""Sinogram-based (projection-space) resolution model with shift-variant kernels.
+
+    Blurs a sinogram along the **radial** axis and/or along the **planes** of
+    every segment (axial axis), with kernels that may vary with the position:
+
+    .. math::
+
+        y_{v, r, p} \;=\; \sum_{r'} \sum_{p'}
+            K^{\mathrm{rad}}_{c(v)}[r, r'] \; K^{\mathrm{ax}}_{g(p)}[p, p'] \;
+            x_{v, r', p'}\,,
+
+    where :math:`c(v)` is the *view class* of view :math:`v` (e.g. the position
+    of the view relative to the detector modules of a polygonal scanner; one
+    class for a rotationally symmetric model) and :math:`g(p)` the *plane group*
+    (segment) of plane :math:`p`; :math:`p'` runs over the planes of the same
+    group only, so planes of different segments are never mixed.  The view axis
+    is not blurred, and TOF sinograms get the same spatial kernels in every TOF
+    bin.  Together with an image-based model :math:`R_{\mathrm{img}}`, the
+    forward model reads :math:`A = M \, R_{\mathrm{sino}} \, P \, R_{\mathrm{img}}`
+    (:math:`M`: multiplicative corrections, :math:`P`: projector).
+
+    The kernels are given as dense matrices (``kernel[out, in]``):
+    column :math:`r'` of :math:`K^{\mathrm{rad}}` is the response in the
+    sinogram to a single radial bin :math:`r'`.  Any (asymmetric,
+    shift-variant) kernel can be described this way, e.g. the parallax / depth
+    of interaction blurring that grows towards the edge of the field of view.
+    By convention the columns sum to one (the model preserves counts); columns
+    near the edges of the radial range may sum to less than one if part of the
+    response falls outside the sinogram.  The operator does not normalise the
+    kernels.  The adjoint applies the transposed matrices, so it is exact.
+
+    With a Joseph projector and voxels that are small compared to the radial
+    bin width, the projection alone can show sampling artefacts that a
+    sinogram model does not remove.  It can then help to combine a narrow,
+    shift-invariant image-based Gaussian :math:`R_{\mathrm{img}}` (e.g.
+    :class:`.GaussianFilterOperator`) with the shift-variant sinogram model.
+
+    Parameters
+    ----------
+    lor_descriptor : RegularPolygonPETLORDescriptor or TabulatedSinogramLORDescriptor
+        descriptor of the sinogram (axis order, shape and, for a regular-polygon
+        descriptor, the segments of the planes).
+    radial_kernels : Array or None, optional
+        radial kernel matrices, shape ``(num_rad, num_rad)`` (one kernel for all
+        views) or ``(num_classes, num_rad, num_rad)`` (one kernel per view class,
+        see ``view_classes``).  ``None``: no radial blurring.
+    view_classes : Array or None, optional
+        integer view class of every view of the descriptor, shape
+        ``(num_views,)``, values in ``[0, num_classes)``.  Required if
+        ``radial_kernels`` has more than one kernel.
+    axial_kernels : Sequence[Array | None] or None, optional
+        one axial kernel matrix per plane group, shape
+        ``(num_planes_in_group, num_planes_in_group)``; ``None`` for a group
+        means no axial blurring in that group.  ``None``: no axial blurring.
+    plane_groups : Sequence[slice] or None, optional
+        the planes of every group, as contiguous slices along the plane axis that
+        cover all planes in order (e.g. ``segment_planes`` of
+        :func:`parallelproj.io.interfile.read_projdata`).  ``None``: the
+        segments of a :class:`RegularPolygonPETLORDescriptor`
+        (:attr:`plane_groups_from_segments`).  Only used with ``axial_kernels``.
+    views : Array or None, optional
+        the views of the sinogram the operator acts on (e.g. a subset, as
+        ``views`` of :class:`.RegularPolygonPETProjector`), by default all
+        views.  The view classes of these views are used, so a subset operator
+        is consistent with the full one.
+    num_tof_bins : int or None, optional
+        number of TOF bins (trailing TOF axis), ``None`` (default) for non-TOF
+        sinograms.
+
+    Example
+    -------
+    A shift-invariant radial Gaussian (sigma = 1 radial bin) for a small scanner:
+
+    >>> import numpy as np
+    >>> import array_api_compat.numpy as xp
+    >>> import parallelproj.pet_scanners as pps
+    >>> import parallelproj.pet_lors as ppl
+    >>> scanner = pps.RegularPolygonPETScannerGeometry(
+    ...     xp, "cpu", radius=65.0, num_sides=12, num_lor_endpoints_per_side=8,
+    ...     lor_spacing=4.0, ring_positions=xp.asarray([0.0, 4.0, 8.0]),
+    ...     symmetry_axis=2)
+    >>> desc = ppl.RegularPolygonPETLORDescriptor(
+    ...     scanner, ppl.Michelogram(scanner.num_rings, 1, span=1))
+    >>> r = np.arange(desc.num_rad)
+    >>> k = np.exp(-0.5 * (r[:, None] - r[None, :]) ** 2)
+    >>> k /= k.sum(axis=0, keepdims=True)
+    >>> res = ppl.SinogramResolutionOperator(desc, radial_kernels=xp.asarray(k))
+    >>> res.in_shape == res.out_shape == desc.spatial_sinogram_shape
+    True
+    """
+
+    def __init__(
+        self,
+        lor_descriptor: "RegularPolygonPETLORDescriptor | TabulatedSinogramLORDescriptor",
+        radial_kernels: Array | None = None,
+        view_classes: Array | None = None,
+        axial_kernels: Sequence[Array | None] | None = None,
+        plane_groups: Sequence[slice] | None = None,
+        views: Array | None = None,
+        num_tof_bins: int | None = None,
+    ) -> None:
+        if not isinstance(lor_descriptor, _SinogramLayoutMixin):
+            raise TypeError(
+                "lor_descriptor must be a sinogram LOR descriptor "
+                "(RegularPolygonPETLORDescriptor or TabulatedSinogramLORDescriptor)"
+            )
+        if num_tof_bins is not None and (
+            not isinstance(num_tof_bins, int) or num_tof_bins < 1
+        ):
+            raise ValueError("num_tof_bins must be a positive integer or None")
+
+        super().__init__()
+
+        xp = lor_descriptor.xp
+        dev = lor_descriptor.dev
+        self._lor_descriptor = lor_descriptor
+        self._xp = xp
+        self._dev = dev
+        self._num_tof_bins = num_tof_bins
+        self._view_axis = lor_descriptor.view_axis_num
+        self._rad_axis = lor_descriptor.radial_axis_num
+        self._plane_axis = lor_descriptor.plane_axis_num
+        num_views = int(lor_descriptor.num_views)
+        num_rad = int(lor_descriptor.num_rad)
+        num_planes = int(lor_descriptor.num_planes)
+
+        # ---- views ------------------------------------------------------
+        if views is None:
+            views_np = np.arange(num_views, dtype=np.int64)
+        else:
+            views_np = np.asarray(to_numpy_array(views)).astype(np.int64).ravel()
+            if views_np.size == 0 or views_np.min() < 0 or views_np.max() >= num_views:
+                raise ValueError(f"views must be non-empty and in [0, {num_views})")
+        self._views = xp.asarray(views_np, device=dev)
+
+        # ---- radial kernels and view classes ----------------------------
+        self._radial_kernels = None
+        self._radial_blocks: list[tuple[int, Array]] = []
+        self._radial_perm = None
+        self._radial_inv_perm = None
+        if radial_kernels is not None:
+            k = xp.asarray(radial_kernels, device=dev)
+            if k.ndim == 2:
+                k = xp.reshape(k, (1,) + tuple(k.shape))
+            if k.ndim != 3 or tuple(k.shape[1:]) != (num_rad, num_rad):
+                raise ValueError(
+                    "radial_kernels must have shape (num_rad, num_rad) or "
+                    f"(num_classes, num_rad, num_rad) with num_rad = {num_rad}, "
+                    f"got {tuple(radial_kernels.shape)}"
+                )
+            num_classes = int(k.shape[0])
+            if view_classes is None:
+                if num_classes != 1:
+                    raise ValueError(
+                        "view_classes is required for more than one radial kernel"
+                    )
+                classes_np = np.zeros(num_views, dtype=np.int64)
+            else:
+                classes_np = np.asarray(to_numpy_array(view_classes)).astype(np.int64).ravel()
+                if classes_np.shape != (num_views,):
+                    raise ValueError(f"view_classes must have shape ({num_views},)")
+                if classes_np.min() < 0 or classes_np.max() >= num_classes:
+                    raise ValueError(f"view_classes must be in [0, {num_classes})")
+            self._radial_kernels = k
+            self._view_classes = xp.asarray(classes_np, device=dev)
+
+            # the views of the operator sorted by class: contiguous blocks of
+            # views with the same kernel (gather -> matmul per block -> concat
+            # -> inverse gather; no scatter needed)
+            cls = classes_np[views_np]
+            perm = np.argsort(cls, kind="stable")
+            if np.any(perm != np.arange(perm.size)):
+                self._radial_perm = xp.asarray(perm, device=dev)
+                self._radial_inv_perm = xp.asarray(np.argsort(perm), device=dev)
+            sorted_cls = cls[perm]
+            starts = np.flatnonzero(np.r_[True, sorted_cls[1:] != sorted_cls[:-1]])
+            stops = np.r_[starts[1:], sorted_cls.size]
+            self._radial_blocks = [
+                (int(stop - start), k[int(sorted_cls[start]), ...])
+                for start, stop in zip(starts, stops)
+            ]
+        else:
+            if view_classes is not None:
+                raise ValueError("view_classes given without radial_kernels")
+            self._view_classes = None
+
+        # ---- axial kernels per plane group -------------------------------
+        self._axial_kernels = None
+        self._plane_groups = None
+        if axial_kernels is not None:
+            if plane_groups is None:
+                plane_groups = self.plane_groups_from_segments(lor_descriptor)
+            groups = [slice(*g.indices(num_planes)) for g in plane_groups]
+            pos = 0
+            for g in groups:
+                if g.step != 1 or g.start != pos or g.stop <= g.start:
+                    raise ValueError(
+                        "plane_groups must be contiguous, non-empty slices that "
+                        "cover all planes in order"
+                    )
+                pos = g.stop
+            if pos != num_planes:
+                raise ValueError(
+                    f"plane_groups cover {pos} planes, the descriptor has {num_planes}"
+                )
+            if len(axial_kernels) != len(groups):
+                raise ValueError(
+                    f"one axial kernel (or None) per plane group needed: "
+                    f"{len(groups)} groups, {len(axial_kernels)} kernels"
+                )
+            kernels = []
+            for g, kg in zip(groups, axial_kernels):
+                if kg is None:
+                    kernels.append(None)
+                    continue
+                kg = xp.asarray(kg, device=dev)
+                n = g.stop - g.start
+                if tuple(kg.shape) != (n, n):
+                    raise ValueError(
+                        f"axial kernel of planes {g.start}:{g.stop} must have shape "
+                        f"({n}, {n}), got {tuple(kg.shape)}"
+                    )
+                kernels.append(kg)
+            self._axial_kernels = kernels
+            self._plane_groups = groups
+        elif plane_groups is not None:
+            raise ValueError("plane_groups given without axial_kernels")
+
+        shape = list(lor_descriptor.spatial_sinogram_shape)
+        shape[self._view_axis] = int(views_np.size)
+        if num_tof_bins is not None:
+            shape.append(int(num_tof_bins))
+        self._shape = tuple(shape)
+
+    # ------------------------------------------------------------------
+    # helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def plane_groups_from_segments(
+        lor_descriptor: "RegularPolygonPETLORDescriptor",
+    ) -> list[slice]:
+        """The planes of every segment of a regular-polygon descriptor, as
+        contiguous slices in plane order."""
+        if not hasattr(lor_descriptor, "plane_segment"):
+            raise ValueError(
+                "the descriptor has no segment information (plane_segment); "
+                "pass plane_groups, e.g. segment_planes of interfile.read_projdata"
+            )
+        seg = np.asarray(to_numpy_array(lor_descriptor.plane_segment))
+        starts = np.flatnonzero(np.r_[True, seg[1:] != seg[:-1]])
+        stops = np.r_[starts[1:], seg.size]
+        if np.unique(seg[starts]).size != starts.size:
+            raise ValueError("the planes of a segment are not contiguous")
+        return [slice(int(a), int(b)) for a, b in zip(starts, stops)]
+
+    def _matmul_last(self, x: Array, k: Array, transpose: bool) -> Array:
+        """``y[..., i] = sum_j k[i, j] x[..., j]`` along the last axis
+        (``transpose``: with the transposed kernel, for the adjoint)"""
+        xp = self._xp
+        if k.dtype != x.dtype:
+            k = xp.astype(k, x.dtype)
+        return xp.matmul(x, k if transpose else xp.matrix_transpose(k))
+
+    def _radial(self, x: Array, transpose: bool) -> Array:
+        xp = self._xp
+        nd = x.ndim
+        # view axis first, radial axis last
+        rest = [a for a in range(nd) if a not in (self._view_axis, self._rad_axis)]
+        order = [self._view_axis] + rest + [self._rad_axis]
+        xt = xp.permute_dims(x, tuple(order))
+        if self._radial_perm is not None:
+            xt = xp.take(xt, self._radial_perm, axis=0)
+        parts = []
+        start = 0
+        for n, k in self._radial_blocks:
+            parts.append(self._matmul_last(xt[start : start + n, ...], k, transpose))
+            start += n
+        yt = parts[0] if len(parts) == 1 else xp.concat(parts, axis=0)
+        if self._radial_inv_perm is not None:
+            yt = xp.take(yt, self._radial_inv_perm, axis=0)
+        inv = np.argsort(order)
+        return self._c_order(xp.permute_dims(yt, tuple(int(i) for i in inv)))
+
+    def _axial(self, x: Array, transpose: bool) -> Array:
+        xp = self._xp
+        nd = x.ndim
+        ax = self._plane_axis
+        # plane axis last
+        order = [a for a in range(nd) if a != ax] + [ax]
+        inv = tuple(int(i) for i in np.argsort(order))
+        xt = xp.permute_dims(x, tuple(order))
+        parts = []
+        for g, k in zip(self._plane_groups, self._axial_kernels):
+            xg = xt[..., g]
+            if k is None:
+                parts.append(xg)
+                continue
+            parts.append(self._matmul_last(xg, k, transpose))
+        yt = parts[0] if len(parts) == 1 else xp.concat(parts, axis=-1)
+        return self._c_order(xp.permute_dims(yt, inv))
+
+    def _c_order(self, x: Array) -> Array:
+        """C-ordered copy of a permuted array (the projectors need C order);
+        flattening a non C-ordered array copies it in C order"""
+        return self._xp.reshape(self._xp.reshape(x, (-1,)), x.shape)
+
+    # ------------------------------------------------------------------
+    # LinearOperator interface
+    # ------------------------------------------------------------------
+
+    @property
+    def in_shape(self) -> tuple[int, ...]:
+        """sinogram shape (with the operator's views and an optional trailing TOF axis)"""
+        return self._shape
+
+    @property
+    def out_shape(self) -> tuple[int, ...]:
+        """sinogram shape (same as :attr:`in_shape`)"""
+        return self._shape
+
+    def _apply(self, x: Array) -> Array:
+        if self._radial_kernels is not None:
+            x = self._radial(x, transpose=False)
+        if self._axial_kernels is not None:
+            x = self._axial(x, transpose=False)
+        return x
+
+    def _adjoint(self, y: Array) -> Array:
+        if self._axial_kernels is not None:
+            y = self._axial(y, transpose=True)
+        if self._radial_kernels is not None:
+            y = self._radial(y, transpose=True)
+        return y
+
+    # ------------------------------------------------------------------
+    # properties
+    # ------------------------------------------------------------------
+
+    @property
+    def xp(self) -> ModuleType:
+        """array module"""
+        return self._xp
+
+    @property
+    def dev(self) -> str:
+        """device"""
+        return self._dev
+
+    @property
+    def lor_descriptor(self):
+        """the LOR descriptor of the sinogram"""
+        return self._lor_descriptor
+
+    @property
+    def views(self) -> Array:
+        """the views the operator acts on"""
+        return self._views
+
+    @property
+    def radial_kernels(self) -> Array | None:
+        """radial kernels, shape ``(num_classes, num_rad, num_rad)``, or ``None``"""
+        return self._radial_kernels
+
+    @property
+    def view_classes(self) -> Array | None:
+        """view class of every view of the descriptor, or ``None``"""
+        return self._view_classes
+
+    @property
+    def axial_kernels(self) -> list[Array | None] | None:
+        """axial kernel of every plane group, or ``None``"""
+        return self._axial_kernels
+
+    @property
+    def plane_groups(self) -> list[slice] | None:
+        """the planes of every group (axial kernels), or ``None``"""
+        return self._plane_groups
+
+    @property
+    def num_tof_bins(self) -> int | None:
+        """number of TOF bins, or ``None`` for non-TOF sinograms"""
+        return self._num_tof_bins
+
+    def __str__(self) -> str:
+        parts = []
+        if self._radial_kernels is not None:
+            parts.append(f"{int(self._radial_kernels.shape[0])} radial kernel(s)")
+        if self._axial_kernels is not None:
+            n = sum(k is not None for k in self._axial_kernels)
+            parts.append(f"axial kernels in {n}/{len(self._axial_kernels)} plane groups")
+        tof = f", {self._num_tof_bins} TOF bins" if self._num_tof_bins else ""
+        return f"{self.__class__.__name__}({', '.join(parts) or 'identity'}{tof}, shape {self._shape})"
+
+
 class SinogramMashingOperator(LinearOperator):
     """Detector mashing for a span-1 regular-polygon PET sinogram.
 

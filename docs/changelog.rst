@@ -58,6 +58,16 @@ New features
   ``ImportError`` that lists the install commands; with more than one backend
   wheel installed it warns.  Releases are uploaded to PyPI automatically by
   ``.github/workflows/pypi.yml`` (trusted publishing).
+- **Sinogram-based, shift-variant resolution models:** new
+  :class:`.SinogramResolutionOperator` (`#220
+  <https://github.com/KUL-recon-lab/parallelproj/issues/220>`_), the
+  :math:`R_{\mathrm{sino}}` in :math:`A = M R_{\mathrm{sino}} P R_{\mathrm{img}}`.
+  It applies dense radial kernel matrices (one for all views, or one per view
+  class, e.g. for the views of a polygon with different crystal angles) and
+  axial kernel matrices per plane group (segment; planes of different
+  segments are never mixed), works for non-TOF and TOF sinograms (the same
+  spatial kernel for every TOF bin), for all sinogram axis orders, view
+  subsets, and both sinogram LOR descriptors, and has an exact adjoint.
 - **Resolution of MAP reconstruction:** new module
   :mod:`parallelproj.resolution` (part of `#208
   <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_).
