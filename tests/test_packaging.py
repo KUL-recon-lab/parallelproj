@@ -63,3 +63,43 @@ def test_warning_for_several_backend_wheels(monkeypatch):
     ]
     with pytest.warns(RuntimeWarning, match="more than one projector backend"):
         core.import_parallelproj_core()
+
+
+def test_missing_dependency_of_backend_is_reraised(monkeypatch):
+    """a missing dependency *of* parallelproj_core is not reported as a missing backend"""
+    import builtins
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "parallelproj_core":
+            raise ModuleNotFoundError("No module named 'some_dependency'", name="some_dependency")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    with pytest.raises(ModuleNotFoundError, match="some_dependency"):
+        core.import_parallelproj_core()
+
+
+@pytest.mark.parametrize(
+    "missing, error, match",
+    [
+        ("numpy", ImportError, r'(?s)needs the Python package numpy.*pip install "parallelproj\[cpu\]"'),
+        ("parallelproj._backend", ModuleNotFoundError, r"parallelproj\._backend"),
+    ],
+)
+def test_import_parallelproj_without_dependencies(monkeypatch, missing, error, match):
+    """``pip install parallelproj`` without an extra: import explains what to install
+    (only for missing numpy / array-api-compat, other errors are re-raised)"""
+    import importlib
+
+    import parallelproj
+
+    try:
+        with monkeypatch.context() as m:
+            m.delitem(sys.modules, "parallelproj._backend")
+            m.setitem(sys.modules, missing, None)  # "not installed"
+            with pytest.raises(error, match=match):
+                importlib.reload(parallelproj)
+    finally:
+        importlib.reload(parallelproj)  # restore the package
