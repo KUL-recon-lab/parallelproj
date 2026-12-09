@@ -223,6 +223,9 @@ def test_halfmax_measure(xp: ModuleType, dev) -> None:
         g = np.exp(-4 * math.log(2) * (x / f) ** 2)
         assert ppr.halfmax_fwhm(g, 10, 2.0) == pytest.approx(f, rel=0.01)
     assert math.isnan(ppr.halfmax_fwhm(np.ones(5), 2, 1.0))
+    # no positive peak
+    assert math.isnan(ppr.halfmax_fwhm(np.zeros(5), 2, 1.0))
+    assert math.isnan(ppr.halfmax_fwhm(-np.ones(5), 2, 1.0))
     with pytest.raises(ValueError):
         ppr.predicted_resolution(F, H, 1.0, vs, measure="fwtm")
 
