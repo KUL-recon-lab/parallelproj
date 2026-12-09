@@ -247,43 +247,29 @@ print(f"beta {beta:.4g} (penalisation factor {data.penalisation_factor:.4g}), ep
 # anchor.  Without the curvature, the steps are far too large where the
 # prior dominates (low sensitivity, low activity), and SVRG diverges.  The prior costs no
 # projections and enters with its exact gradient (its terms of the
-# variance reduction cancel).  The objective is computed at the anchors
-# (the data term comes for free with the gradients).  The decaying step
-# sizes are not guaranteed to converge: if the objective increases from
-# one anchor to the next, the iteration goes back to the previous anchor
-# and all later step sizes are halved.
+# variance reduction cancel).  The objective is recorded at the anchors
+# (the data term comes for free with the gradients): it must decrease.
+# The decaying step sizes are not guaranteed to converge; if the
+# objective increases on your data set, use step size 1 (section 1).
 
 x = x_osem
 rng = np.random.default_rng(1)
 
-
-def anchor(x):
-    """all subset data gradients at x, their sum, the objective and the preconditioner"""
-    grads, data_terms = zip(*(subset_data_gradient(k, x) for k in range(num_subsets)))
-    return grads, sum(grads), sum(data_terms) + float(prior(x)), diagonal_em_preconditioner(x, S, prior, mask=fov)
-
-
 history = {"epoch": [0], "metrics": [petric_metrics(data, x)], "objective": []}
 update = 0  # update number t of the step size
-step_scale = 1.0  # halved whenever the objective increases between anchors
-x_last, obj_last = x, float("inf")
 t0 = time.time()
 for epoch in range(num_svrg_epochs):
     if epoch % 2 == 0:  # anchor: all subset gradients at the current image
-        grad_anchor, grad_data_anchor, obj, p = anchor(x)
-        if obj > obj_last + 1e-6 * abs(obj_last):  # diverging: back to the last anchor, half the step
-            step_scale /= 2
-            print(f"objective increased ({obj:.6g} > {obj_last:.6g}): step sizes halved")
-            x = x_last
-            grad_anchor, grad_data_anchor, obj, p = anchor(x)
-        history["objective"].append((epoch, obj))
-        x_last, obj_last = x, obj
-        x = xp.clip(x - step_scale * step_size(update) * p * (grad_data_anchor + prior.gradient(x)), 0, None)
+        grad_anchor, data_terms = zip(*(subset_data_gradient(k, x) for k in range(num_subsets)))
+        history["objective"].append((epoch, sum(data_terms) + float(prior(x))))
+        grad_data_anchor = sum(grad_anchor)
+        p = diagonal_em_preconditioner(x, S, prior, mask=fov)
+        x = xp.clip(x - step_size(update) * p * (grad_data_anchor + prior.gradient(x)), 0, None)
         update += 1
     for k in rng.permutation(num_subsets):
         grad, _ = subset_data_gradient(k, x)
         g = grad_data_anchor + num_subsets * (grad - grad_anchor[k]) + prior.gradient(x)
-        x = xp.clip(x - step_scale * step_size(update) * p * g, 0, None)
+        x = xp.clip(x - step_size(update) * p * g, 0, None)
         update += 1
     history["epoch"].append(epoch + 1)
     history["metrics"].append(petric_metrics(data, x))
