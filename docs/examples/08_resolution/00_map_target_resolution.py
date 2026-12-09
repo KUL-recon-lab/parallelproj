@@ -92,14 +92,22 @@ target_fwhm_mm = 6.0  # target resolution in x, y and z
 voxel_mm = target_fwhm_mm / 3  # see section 7
 
 # scanner: change these to simulate other scanners (see section 7 for which
-# targets are reachable)
+# targets are reachable).
+# - "body": a torso with arms in a 600 mm diameter scanner of 11.5 cm axial
+#   FOV, LORs up to 10 degrees from the transaxial plane;
+# - "brain": a head in a 300 mm diameter scanner of 30 cm axial FOV without a
+#   ring-difference limit: LORs up to 45 degrees at the axial centre, but
+#   (nearly) transaxial ones only near the axial ends.  The data are about
+#   as large as for "body".
+scanner = "body"
+phantom, radius_mm, axial_fov_mm, acceptance_deg = {
+    "body": ("torso", 300.0, 115.0, 10.0),  # radius >= 255 mm, FOV >= 114 mm
+    "brain": ("head", 150.0, 300.0, 45.0),  # radius >= 110 mm, FOV >= 290 mm
+}[scanner]
 res_fwhm_mm = 4.0  # FWHM of the resolution model (data and reconstruction)
 crystal_pitch_mm = 16 / 3  # transaxial sampling: LOR endpoint spacing
 ring_spacing_mm = 5.0  # axial sampling
-radius_mm = 300.0  # ring radius, at least 255 mm (body with arms)
-axial_fov_mm = 115.0  # first to last ring centre, at least 114 mm (phantom)
 tof_ps = 200.0  # TOF FWHM (0: non-TOF)
-acceptance_deg = 10.0  # max. axial angle of the LORs
 num_rings = math.ceil(axial_fov_mm / ring_spacing_mm) + 1
 # ring differences up to the acceptance angle (21 for the default scanner):
 # the data grow only linearly with the axial length
@@ -145,6 +153,16 @@ if target_fwhm_mm < 1.25 * res_fwhm_mm:
 # target (2 mm, see section 7).  The data are noise free (3e7 expected counts),
 # with scatter and randoms.
 #
+# With ``scanner = "brain"`` (section 0) it is instead a 300 mm diameter
+# scanner with an axial FOV of 30 cm and no ring-difference limit, and a head
+# (skull, grey and white matter, cold ventricles, basal ganglia, cerebellum,
+# a small hot lesion) and neck that fill the FOV.  At the axial centre, LORs
+# up to 45 degrees from the transaxial plane are measured, near the axial
+# ends almost only transaxial ones: the axial information changes much more
+# along z than in the body scanner.  The probes then sit in white and grey
+# matter, next to a ventricle, in the cerebellum and the neck, and 2 rings
+# from both axial ends.
+#
 # The **probes** are single voxels with 1 x the local activity of the pilot
 # image (section 3), added to the image and projected.  The difference of the
 # reconstructions with and without the probes is the response of the
@@ -164,6 +182,7 @@ ph = ResolutionPhantom(
     num_rings=num_rings,
     ring_spacing_mm=ring_spacing_mm,
     max_ring_difference=max_ring_difference,
+    phantom=phantom,
 )
 A, ybar, s, fov = ph.A, ph.ybar, ph.s, ph.fov
 A_sub, sub_slices = ph.subset_models(num_subsets)  # for OSEM
@@ -195,6 +214,7 @@ fig.show()
 fig = show_images(
     {"activity": ph.x_true_np, "attenuation (1/mm)": ph.mu_np},
     ph.coords,
+    **ph.slices_mm,
     probes=ph.probes,
 )
 fig.show()
@@ -347,6 +367,7 @@ kappa0, a0, b0 = kappa_and_direction_factors(x_s0, s, obj0)
 fig = show_images(
     {"a (x vs y)": np_(a0), "b (diagonals)": np_(b0)},
     ph.coords,
+    **ph.slices_mm,
     vmin=-0.6,
     vmax=0.6,
     cmap="RdBu_r",
@@ -456,7 +477,7 @@ fig.show()
 fig = show_profiles(
     response,
     PROBE_VOX,
-    ["centre", "lung", "arm", "axial end"],
+    ph.profile_probes,
     voxel_size,
     target_fwhm_mm,
 )
@@ -497,6 +518,7 @@ fig = show_images(
         f"MAP + post-filter, {counts_low:.0e} counts": x_final,
     },
     ph.coords,
+    **ph.slices_mm,
     vmax=2.5,
 )
 fig.show()

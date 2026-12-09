@@ -101,7 +101,105 @@ def map_lbfgsb(A, prior, y, s, x_start, fov, num_eval):
     return best[1]
 
 
-# --- scanner, phantom, forward model, data, probes, figures ---------------
+# --- phantoms ---------------------------------------------------------------
+
+#: half size (mm) of the image in x and y, radius (mm) of the object incl. 5 %
+#: margin, and the minimum half axial FOV (mm) of each phantom
+PHANTOM_SIZES = {
+    "torso": {"half_xy": (228.0, 105.0), "r_obj": 231.0, "min_z": 57.0},
+    "head": {"half_xy": (80.0, 100.0), "r_obj": 100.0, "min_z": 145.0},
+}
+
+
+def _ellipsoid(X, Y, Z):
+    def ell(cx, cy, rx, ry, cz=0.0, rz=np.inf):
+        """ellipsoid (an elliptical cylinder for rz = inf)"""
+        return ((X - cx) / rx) ** 2 + ((Y - cy) / ry) ** 2 + ((Z - cz) / rz) ** 2 <= 1
+
+    return ell
+
+
+def torso_phantom(X, Y, Z, z_ring, z_end):
+    """torso with arms: activity, attenuation (1/mm), probes (mm), the probes
+    for the profile figure and the slices to show (mm)"""
+    ell = _ellipsoid(X, Y, Z)
+    # the torso tapers by 8 % from z = -z_ring to z = +z_ring
+    taper = 1 - 0.04 * (1 + Z / z_ring)
+    torso = (X / (170 * taper)) ** 2 + (Y / (95 * taper)) ** 2 <= 1
+    body = torso | ell(-198, 0, 20, 30) | ell(198, 0, 20, 30)
+    # lungs: ellipsoids ending at z = -50 mm (diaphragm), liver below
+    lungs = ell(-75, 15, 50, 55, 30, 80) | ell(75, 15, 50, 55, 30, 80)
+    liver = ell(50, -5, 85, 60, -60, 35) & torso
+    bone = ell(0, -65, 15, 15) | ell(-198, -5, 7, 7) | ell(198, -5, 7, 7)
+    x, mu = np.zeros(X.shape, np.float32), np.zeros(X.shape, np.float32)
+    x[body], mu[body] = 1.0, 0.0096  # water (1/mm)
+    x[liver] = 2.0
+    x[lungs], mu[lungs] = 0.15, 0.003
+    x[bone], mu[bone] = 0.5, 0.0172
+    x[ell(0, 35, 20, 20, 5, 30)] = 5.0  # heart
+    x[ell(112, 15, 6, 6, 0, 6)] = 4.0  # spherical lesion
+    probes = {
+        "centre": (0.0, -25.0, 0.0),
+        "near heart": (0.0, 65.0, 0.0),
+        "lung": (-75.0, 15.0, 0.0),
+        "hot lesion": (112.0, 15.0, 0.0),
+        "next to spine": (-25.0, -65.0, 0.0),
+        "arm": (198.0, 15.0, 0.0),
+        "body edge": (-150.0, 20.0, 0.0),
+        "background": (60.0, -55.0, 0.0),
+        "lung, z/2": (60.0, 40.0, z_end / 2),
+        "lung base": (-75.0, 15.0, -42.0),
+        "liver": (60.0, -20.0, -52.0),
+        "axial end": (-60.0, -50.0, z_end),
+    }
+    slices = {"y_mm": 20.0, "z_mm": 0.0}  # through lungs, heart, lesion
+    return x, mu, probes, ["centre", "lung", "arm", "axial end"], slices
+
+
+def head_phantom(X, Y, Z, z_ring, z_end):
+    """head and neck (brain scanner): activity, attenuation (1/mm), probes
+    (mm), the probes for the profile figure and the slices to show (mm).  The head (150 x 190 x 220 mm) reaches the top of the FOV, the
+    neck the bottom."""
+    ell = _ellipsoid(X, Y, Z)
+    zc = 40.0  # centre of the head
+    head = ell(0, 0, 75, 95, zc, 110)
+    brain = ell(0, 0, 68, 88, zc, 103)  # inside the skull
+    white = ell(0, 0, 60, 80, zc, 95)  # inside an 8 mm cortex
+    neck = ell(0, -10, 55, 60) & (Z < zc)
+    x, mu = np.zeros(X.shape, np.float32), np.zeros(X.shape, np.float32)
+    x[head | neck], mu[head | neck] = 1.0, 0.0096
+    x[head & ~brain], mu[head & ~brain] = 0.3, 0.0172  # skull
+    x[ell(0, -25, 8, 8) & neck & ~head] = 0.3  # cervical spine
+    mu[ell(0, -25, 8, 8) & neck & ~head] = 0.0172
+    x[brain] = 4.0  # grey matter (cortex)
+    x[white] = 1.0  # white matter
+    x[ell(-22, 5, 10, 15, zc, 12) | ell(22, 5, 10, 15, zc, 12)] = 4.0  # basal g.
+    x[ell(-10, 5, 6, 25, zc + 10, 18) | ell(10, 5, 6, 25, zc + 10, 18)] = 0.2
+    x[ell(0, -55, 45, 25, -20, 22) & brain] = 3.0  # cerebellum
+    x[ell(35, 40, 5, 5, zc + 30, 5)] = 6.0  # small hot lesion
+    probes = {
+        "centre": (0.0, 30.0, 0.0),
+        "white matter": (-35.0, 40.0, zc + 5),
+        "basal ganglia": (-22.0, 5.0, zc),
+        "next to ventricle": (18.0, -10.0, zc + 20),
+        "cortex, front": (0.0, 84.0, zc),
+        "cortex, side": (-64.0, 0.0, zc),
+        "hot lesion": (35.0, 40.0, zc + 30),
+        "cerebellum": (20.0, -55.0, -20.0),
+        "white m., z/2": (-30.0, -40.0, z_end / 2),
+        "neck": (20.0, 15.0, -z_end / 2),
+        "axial end, top": (0.0, 0.0, z_end),
+        "axial end, neck": (0.0, 15.0, -z_end),
+    }
+    slices = {"y_mm": 0.0, "z_mm": zc}  # through ventricles, basal ganglia
+    profiles = ["centre", "cortex, side", "cerebellum", "axial end, top"]
+    return x, mu, probes, profiles, slices
+
+
+PHANTOMS = {"torso": torso_phantom, "head": head_phantom}
+
+
+# --- scanner, phantom, forward model, data, probes ----------------------------
 
 
 class ResolutionPhantom:
@@ -114,7 +212,9 @@ class ResolutionPhantom:
       to ``max_ring_difference``, TOF with ``tof_ps`` FWHM (0: non-TOF);
     - image: isotropic voxels of ``voxel_mm``, covering the body
       transaxially and the scanner axially;
-    - phantom: elliptical torso (340 x 190 mm at the centre, tapering by 8 %
+    - phantom (``phantom="torso"``, see :func:`torso_phantom`; or
+      ``"head"``, a head and neck for a brain scanner, see
+      :func:`head_phantom`): elliptical torso (340 x 190 mm at the centre, tapering by 8 %
       along z, water) with two arms (incl.
       bone), lungs (activity 0.15, lung attenuation), spine (activity 0.5,
       bone attenuation), a hot heart (activity 5, an ellipsoid), a liver
@@ -141,12 +241,17 @@ class ResolutionPhantom:
         num_rings=24,
         ring_spacing_mm=5.0,
         max_ring_difference=21,
+        phantom="torso",
     ):
         self.xp, self.dev = xp, dev
-        r_obj = 231.0  # radius (mm) of the body incl. the arms, plus 5 %
+        size = PHANTOM_SIZES[phantom]
+        r_obj = size["r_obj"]
         z_ring = ring_spacing_mm * (num_rings - 1) / 2
-        if z_ring < 57.0:
-            raise ValueError("the axial FOV must be at least 114 mm (probes, liver)")
+        if z_ring < size["min_z"]:
+            raise ValueError(
+                f"the {phantom} phantom needs an axial FOV of at least "
+                f"{2 * size['min_z']:.0f} mm"
+            )
         if radius_mm < 1.1 * r_obj:
             raise ValueError(f"the radius must be at least {1.1 * r_obj:.0f} mm")
         # modules of 64 mm crystals (sides of about 68 mm: 28 at 300 mm)
@@ -154,8 +259,8 @@ class ResolutionPhantom:
         n_side = max(1, round(64.0 / crystal_pitch_mm))
         self.voxel_size = (voxel_mm,) * 3
         self.img_shape = (
-            2 * math.ceil(228 / voxel_mm),
-            2 * math.ceil(105 / voxel_mm),
+            2 * math.ceil(size["half_xy"][0] / voxel_mm),
+            2 * math.ceil(size["half_xy"][1] / voxel_mm),
             round(2 * z_ring / voxel_mm) + 1,
         )
         scanner = parallelproj.pet_scanners.RegularPolygonPETScannerGeometry(
@@ -189,50 +294,14 @@ class ResolutionPhantom:
             for n, vs in zip(self.img_shape, self.voxel_size)
         ]
         X, Y, Z = np.meshgrid(*self.coords, indexing="ij")
-
-        def ell(cx, cy, rx, ry, cz=0.0, rz=np.inf):
-            """ellipsoid (an elliptical cylinder for rz = inf)"""
-            return ((X - cx) / rx) ** 2 + ((Y - cy) / ry) ** 2 + (
-                (Z - cz) / rz
-            ) ** 2 <= 1
-
-        # the torso tapers by 8 % from z = -z_ring to z = +z_ring
-        taper = 1 - 0.04 * (1 + Z / z_ring)
-        torso = (X / (170 * taper)) ** 2 + (Y / (95 * taper)) ** 2 <= 1
-        self.body = torso | ell(-198, 0, 20, 30) | ell(198, 0, 20, 30)
-        # lungs: ellipsoids ending at z = -50 mm (diaphragm), liver below
-        lungs = ell(-75, 15, 50, 55, 30, 80) | ell(75, 15, 50, 55, 30, 80)
-        liver = ell(50, -5, 85, 60, -60, 35) & torso
-        bone = ell(0, -65, 15, 15) | ell(-198, -5, 7, 7) | ell(198, -5, 7, 7)
-        x, mu = (
-            np.zeros(self.img_shape, np.float32),
-            np.zeros(self.img_shape, np.float32),
+        # probes at the axial ends: 2 rings inside the last ring
+        z_end = z_ring - 2 * ring_spacing_mm
+        x, mu, self.probes, self.profile_probes, self.slices_mm = PHANTOMS[phantom](
+            X, Y, Z, z_ring, z_end
         )
-        x[self.body], mu[self.body] = 1.0, 0.0096  # water (1/mm)
-        x[liver] = 2.0
-        x[lungs], mu[lungs] = 0.15, 0.003
-        x[bone], mu[bone] = 0.5, 0.0172
-        x[ell(0, 35, 20, 20, 5, 30)] = 5.0  # heart
-        x[ell(112, 15, 6, 6, 0, 6)] = 4.0  # spherical lesion
+        del X, Y, Z
         self.x_true_np, self.mu_np = x, mu
         att_sino = xp.exp(-proj(xp.asarray(mu, device=dev)))  # non-TOF
-
-        # probes (mm); the axial-end probe 2 rings inside the last ring
-        z_end = z_ring - 2 * ring_spacing_mm
-        self.probes = {
-            "centre": (0.0, -25.0, 0.0),
-            "near heart": (0.0, 65.0, 0.0),
-            "lung": (-75.0, 15.0, 0.0),
-            "hot lesion": (112.0, 15.0, 0.0),
-            "next to spine": (-25.0, -65.0, 0.0),
-            "arm": (198.0, 15.0, 0.0),
-            "body edge": (-150.0, 20.0, 0.0),
-            "background": (60.0, -55.0, 0.0),
-            "lung, z/2": (60.0, 40.0, z_end / 2),
-            "lung base": (-75.0, 15.0, -42.0),
-            "liver": (60.0, -20.0, -52.0),
-            "axial end": (-60.0, -50.0, z_end),
-        }
 
         if tof_ps > 0:
             # sigma along the LOR: FWHM (ps) * c/2 (0.15 mm/ps) / 2.3548; TOF
@@ -440,32 +509,41 @@ def show_profiles(response, probe_vox, names, voxel_size, target_fwhm_mm, half_w
 
 
 def show_images(
-    images, coords, *, vmin=0.0, vmax=None, cmap="Greys", probes=None, y_mm=20.0
+    images,
+    coords,
+    *,
+    vmin=0.0,
+    vmax=None,
+    cmap="Greys",
+    probes=None,
+    y_mm=20.0,
+    z_mm=0.0,
 ):
-    """transaxial (z = 0) and coronal (y = ``y_mm``: through the lungs, the
-    heart and the lesion) slice of every image (dict title -> NumPy image), with the
-    same grey scale; ``vmax`` None: the maximum of each image; ``probes``:
+    """transaxial (z = ``z_mm``) and coronal (y = ``y_mm``) slice of every
+    image (dict title -> NumPy image), with the same grey scale; ``vmax`` None: the maximum of each image; ``probes``:
     a dict name -> position (mm) of probes to mark (projected onto the
     slices); ``coords``: the voxel centres (mm) along x, y and z"""
     c = coords
     ext = [c[0][0], c[0][-1], c[1][0], c[1][-1]]
     ext_xz = [c[0][0], c[0][-1], c[2][0], c[2][-1]]
     n = len(images)
+    lx, ly, lz = (ci[-1] - ci[0] for ci in c)
+    w = min(5.5, 9.0 * lx / (ly + lz))  # width (inch) of a column
     fig, axs = plt.subplots(
         2,
         n,
-        figsize=(5.5 * n, 5.4),
+        figsize=(w * n + 1.0, w * (ly + lz) / lx + 1.0),
         layout="constrained",
         squeeze=False,
-        height_ratios=[1, 0.75],
+        height_ratios=[ly, lz],
     )
-    iz = len(c[2]) // 2
+    iz = int(np.argmin(np.abs(c[2] - z_mm)))
     iy = int(np.argmin(np.abs(c[1] - y_mm)))
     for j, (title, x) in enumerate(images.items()):
         vm = float(np.max(x)) if vmax is None else vmax
         kw = {"origin": "lower", "cmap": cmap, "vmin": vmin, "vmax": vm}
         im = axs[0, j].imshow(x[:, :, iz].T, extent=ext, **kw)
-        axs[1, j].imshow(x[:, iy, :].T, extent=ext_xz, aspect="auto", **kw)
+        axs[1, j].imshow(x[:, iy, :].T, extent=ext_xz, **kw)
         axs[0, j].set_title(title, fontsize="small")
         axs[0, j].set_xlabel("x (mm)")
         axs[0, j].set_ylabel("y (mm)")
@@ -486,7 +564,7 @@ def show_images(
                     fontsize="x-small",
                 )
     axs[0, 0].annotate(
-        "transaxial (z = 0)",
+        f"transaxial (z = {c[2][iz]:g} mm)",
         (0.01, 1.08),
         xycoords="axes fraction",
         fontsize="small",
