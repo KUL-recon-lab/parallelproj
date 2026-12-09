@@ -7,10 +7,11 @@ name: PyPI
 #   - release tag v* (X.Y.Z, X.Y.ZaN/bN/rcN): PyPI once all checks have passed, and
 #     TestPyPI (independently: a review required by the testpypi environment does not
 #     hold up the PyPI upload). Dev tags (X.Y.Z.devN) only go to TestPyPI.
-#   - manual run (Actions -> PyPI -> Run workflow, "Upload to TestPyPI"): TestPyPI only,
+#   - manual run (Actions -> PyPI -> Run workflow, "Upload to TestPyPI"), or a pull
+#     request from a branch of this repository with the label "testpypi": TestPyPI only,
 #     with the dev version made unique (X.Y.Z.devN -> X.Y.Z.dev<run number>), to test
-#     the pipeline.
-#   - pull requests / main: build and test only.
+#     the pipeline and the package (e.g. on Colab, see the summary of the run).
+#   - other pull requests / main: build and test only.
 #
 # One-time setup: see "Releases (maintainers)" in CONTRIBUTING.md.
 
@@ -25,6 +26,7 @@ on:
       - 'README.md'
       - '.github/workflows/pypi.yml'
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - 'pyproject.toml'
       - 'src/**'
@@ -45,23 +47,29 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # upload a unique dev version to TestPyPI: manual run with "testpypi", or a pull request
+  # (not from a fork) with the label "testpypi"
+  TESTPYPI_DEV: ${{ (github.event_name == 'workflow_dispatch' && inputs.testpypi) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'testpypi') && github.event.pull_request.head.repo.full_name == github.repository) }}
+
 jobs:
   build:
     name: Build wheel and sdist
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+      testpypi_dev: ${{ env.TESTPYPI_DEV }}
     steps:
       - uses: actions/checkout@v6
 
       - uses: astral-sh/setup-uv@v10.4.2
 
       # TestPyPI never accepts the same version twice
-      - name: Unique dev version (manual TestPyPI upload)
-        if: github.event_name == 'workflow_dispatch' && inputs.testpypi
+      - name: Unique dev version (TestPyPI test upload)
+        if: env.TESTPYPI_DEV == 'true'
         run: |
           grep -qE '^version = "[0-9]+\.[0-9]+\.[0-9]+\.dev[0-9]+"$' pyproject.toml \
-            || { echo "::error::manual TestPyPI uploads need a dev version X.Y.Z.devN in pyproject.toml"; exit 1; }
+            || { echo "::error::TestPyPI test uploads need a dev version X.Y.Z.devN in pyproject.toml"; exit 1; }
           sed -i -E 's/^(version = "[0-9]+\.[0-9]+\.[0-9]+\.dev)[0-9]+"$/\1${{ github.run_number }}"/' pyproject.toml
           grep '^version = ' pyproject.toml
 
@@ -135,7 +143,7 @@ jobs:
   publish-testpypi:
     name: Publish to TestPyPI
     needs: [build, test]
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.testpypi)
+    if: startsWith(github.ref, 'refs/tags/v') || needs.build.outputs.testpypi_dev == 'true'
     runs-on: ubuntu-latest
     environment:
       name: testpypi
@@ -172,3 +180,18 @@ jobs:
           path: dist
 
       - uses: pypa/gh-action-pypi-publish@v1.14.3
+
+      - name: How to install this version
+        if: env.TESTPYPI_DEV == 'true'
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          {
+            echo "### parallelproj $VERSION on TestPyPI"
+            echo
+            echo "Install it (the backend parallelproj-core comes from PyPI), e.g. in a Colab cell:"
+            echo
+            echo '```'
+            echo "!pip install --pre --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ \"parallelproj[cuda12]==$VERSION\""
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -18,8 +18,9 @@ to Markdown with links into the documentation of the matching version.
 
 Usage:
     python scripts/make_colab_notebooks.py --out-root nb          # nb/main or nb/vX.Y.Z
-    # notebooks that install parallelproj (and download files) from another branch:
-    python scripts/make_colab_notebooks.py --out-root nb --ref my-branch
+    # notebooks that install parallelproj (and download files) from another branch,
+    # in nb/pr-123 (as CI does for pull requests):
+    python scripts/make_colab_notebooks.py --out-root nb --ref my-branch --name pr-123
 
 Needs sphinx-gallery (e.g. pixi run -e docs python scripts/make_colab_notebooks.py ...).
 """
@@ -228,13 +229,14 @@ def main() -> int:
                         help="output root; the notebooks are written to <out-root>/<ref>")
     parser.add_argument("--ref", help="git ref of parallelproj and the files (default: from the version)")
     parser.add_argument("--version", help="pinned version (default: from the version; 'none': from the git ref)")
+    parser.add_argument("--name", help="output folder in <out-root> (default: the ref), e.g. pr-123")
     args = parser.parse_args()
 
     ref, version = colab.notebook_target()
     ref = args.ref or ref
     if args.version:
         version = None if args.version == "none" else args.version
-    out = args.out_root / ref
+    out = args.out_root / (args.name or ref)
     print(f"notebooks for ref {ref}, parallelproj {'==' + version if version else 'from git ' + ref}")
 
     from sphinx_gallery.gen_gallery import DEFAULT_GALLERY_CONF
@@ -242,7 +244,7 @@ def main() -> int:
     gallery_conf = copy.deepcopy(DEFAULT_GALLERY_CONF)
     gallery_conf["src_dir"] = str(DOCS)
 
-    docs_version = "latest" if ref == "main" else ref
+    docs_version = ref if re.fullmatch(r"v\d+\.\d+\.\d+\w*", ref) else "latest"  # branches: latest
     rst2md = RstToMarkdown(f"https://parallelproj.readthedocs.io/en/{docs_version}",
                            f"https://raw.githubusercontent.com/{colab.REPO}/{ref}/docs")
 

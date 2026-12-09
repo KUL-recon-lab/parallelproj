@@ -123,8 +123,10 @@ A release reaches users through two channels:
   and uploads them to PyPI (trusted publishing, no API tokens) and to TestPyPI. Dev
   versions (`X.Y.Z.devN`) only go to TestPyPI. A version on PyPI cannot be replaced, only
   yanked: a broken release needs a new patch release. To test the pipeline without a
-  release, run the workflow manually (Actions -> PyPI -> Run workflow, "Upload to
-  TestPyPI"); it uploads `X.Y.Z.dev<run number>` to TestPyPI.
+  release, add the label `testpypi` to a pull request (from a branch of this
+  repository), or run the workflow manually (Actions -> PyPI -> Run workflow, "Upload to
+  TestPyPI"): it uploads `X.Y.Z.dev<run number>` to TestPyPI, and the summary of the run
+  shows the pip command to install it (e.g. on Colab).
 - **conda-forge**: the
   [parallelproj feedstock](https://github.com/conda-forge/parallelproj-feedstock) bot
   opens a version-bump PR after the release; check its dependency list against
@@ -135,7 +137,10 @@ the same runtime dependencies as `[tool.pixi.package.run-dependencies]`
 (`tests/test_packaging.py` checks this): change both together.
 
 After a release, the "Colab notebooks" workflow publishes the notebooks of that version
-to the `colab-notebooks` branch (see below).
+to the `colab-notebooks` branch (`vX.Y.Z/`; `main/` for the main branch). For a pull
+request that changes the examples or the Colab setup, it publishes them to `pr-<number>/`,
+installing parallelproj from the pull-request branch; the Colab links are in the summary
+of the workflow run.
 
 ### One-time PyPI setup (repository admins)
 

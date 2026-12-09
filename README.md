@@ -3,7 +3,6 @@
 [![documentation](https://readthedocs.org/projects/parallelproj/badge/?version=stable)](https://parallelproj.readthedocs.io/en/stable/)
 [![license: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/KUL-recon-lab/parallelproj/blob/main/LICENSE)
 [![codecov](https://codecov.io/gh/KUL-recon-lab/parallelproj/graph/badge.svg)](https://codecov.io/gh/KUL-recon-lab/parallelproj)
-[![Binder](https://mybinder.org/badge_logo.svg)](https://mybinder.org/v2/gh/KUL-recon-lab/parallelproj/main?labpath=docs%2Fexamples)
 
 <p align="center">
 <img src="https://raw.githubusercontent.com/KUL-recon-lab/parallelproj/main/docs/_static/parallelproj-logo.png" width="350">
@@ -42,9 +41,10 @@ pip install "parallelproj[cpu]"      # or "parallelproj[cuda12]", "parallelproj[
 Full installation instructions, the API reference and the example gallery are in the
 official documentation on Read the Docs: **https://parallelproj.readthedocs.io/en/stable/**
 
-You can also try the examples in your browser — no install — with the
-"Open in Colab" button of every example in the documentation (GPU runtimes), or via
-[Binder](https://mybinder.org/v2/gh/KUL-recon-lab/parallelproj/main?labpath=docs%2Fexamples),
+You can also run every example in your browser — nothing to install — with its
+"Open in Colab" button in the
+[example gallery](https://parallelproj.readthedocs.io/en/stable/auto_examples/index.html)
+(Google Colab, CPU or GPU runtime),
 or start from the minimal [quickstart example](https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/quickstart_minimal.py).
 
 <br/>
