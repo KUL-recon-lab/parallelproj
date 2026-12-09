@@ -8,7 +8,8 @@ name: Colab notebooks
 #   X.Y.Z (tag vX.Y.Z) -> colab-notebooks:vX.Y.Z/<section>/<example>.ipynb (parallelproj==X.Y.Z)
 # Pull requests from branches of this repository, to test the notebooks before merging:
 #   colab-notebooks:pr-<number>/<section>/<example>.ipynb (parallelproj from the PR branch);
-#   the Colab links are in the summary of the workflow run. Pull requests from forks
+#   the Colab links are in the summary of the workflow run; colab_notebooks_cleanup.yml
+#   removes the folder when the pull request is closed. Pull requests from forks
 #   only build the notebooks (artifact).
 
 on:

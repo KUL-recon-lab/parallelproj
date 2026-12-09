@@ -140,7 +140,8 @@ After a release, the "Colab notebooks" workflow publishes the notebooks of that 
 to the `colab-notebooks` branch (`vX.Y.Z/`; `main/` for the main branch). For a pull
 request that changes the examples or the Colab setup, it publishes them to `pr-<number>/`,
 installing parallelproj from the pull-request branch; the Colab links are in the summary
-of the workflow run.
+of the workflow run. When the pull request is closed or merged, the "Colab notebooks
+cleanup" workflow removes `pr-<number>/` again.
 
 ### One-time PyPI setup (repository admins)
 
