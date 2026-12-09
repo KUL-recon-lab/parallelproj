@@ -183,17 +183,19 @@ ax.set_title(
     f"{ring_spacing_mm:.3g} mm, crystals of {crystal_pitch_mm:.3g} mm",
     fontsize="medium",
 )
+fig.show()
 
 # %%
 # The crystals (LOR endpoints, grey) of the scanner and the image field of
 # view (red box); change the diameter, axial length, crystal pitch and ring
 # spacing in section 0 to see other scanners.  The phantom:
 
-show_images(
+fig = show_images(
     {"activity": ph.x_true_np, "attenuation (1/mm)": ph.mu_np},
     ph.coords,
     probes=ph.probes,
 )
+fig.show()
 
 # %%
 # 2. Why the resolution of MAP varies, and how to fix it
@@ -340,13 +342,14 @@ kappa0, a0, b0 = kappa_and_direction_factors(x_s0, s, obj0)
 # along y, so the prior must smooth more along x.  It is largest where the
 # body is wide and thin, and it changes little along z.
 
-show_images(
+fig = show_images(
     {"a (x vs y)": np_(a0), "b (diagonals)": np_(b0)},
     ph.coords,
     vmin=-0.6,
     vmax=0.6,
     cmap="RdBu_r",
 )
+fig.show()
 
 # %%
 # 4. Calibration at the centre probe
@@ -433,26 +436,29 @@ for k in names:
         f"{k:16s}{'/'.join(f'{q:.1f}' for q in meas[k]):>18s}{'/'.join(f'{q:.1f}' for q in pred[k]):>20s}"
     )
 
-show_resolution_per_axis(meas, pred, target_fwhm_mm)
+fig = show_resolution_per_axis(meas, pred, target_fwhm_mm)
+fig.show()
 
 # %%
 # **The responses** around every probe, transaxial (x-y) and coronal (x-z)
 # slice: round in both, i.e. isotropic in 3D.
 
-show_responses(response, PROBE_VOX, voxel_size)
+fig = show_responses(response, PROBE_VOX, voxel_size)
+fig.show()
 
 # %%
 # **Profiles** through some of the probes, normalised to the value at the
 # probe, and the Gaussian of the target FWHM: close to a Gaussian in x, y and
 # z, also in the lung, in the arm and near the axial end.
 
-show_profiles(
+fig = show_profiles(
     response,
     PROBE_VOX,
     ["centre", "lung", "arm", "axial end"],
     voxel_size,
     target_fwhm_mm,
 )
+fig.show()
 
 # %%
 # 6. Noisy data
@@ -483,7 +489,7 @@ x_final = np_(ph.smooth(x_map, post_fwhm)) / (
     fac * ph.scale
 )  # units of the true activity
 
-show_images(
+fig = show_images(
     {
         "true activity": ph.x_true_np,
         f"MAP + post-filter, {counts_low:.0e} counts": x_final,
@@ -491,6 +497,7 @@ show_images(
     ph.coords,
     vmax=2.5,
 )
+fig.show()
 
 # %%
 # 7. Discussion: compared to post-smoothed MLEM
@@ -574,8 +581,9 @@ show_images(
 
 print(f"total time {(time.time() - T0) / 60:.1f} min")
 
-# show all figures when run as a script (``python ...``); IPython, Jupyter
-# and the documentation build display them themselves
+# fig.show() displays each figure right away in IPython; when run as a
+# script (``python ...``), this keeps all figures open at the end (Jupyter
+# and the documentation build display them themselves)
 if not hasattr(builtins, "__IPYTHON__"):
     plt.show()
 
