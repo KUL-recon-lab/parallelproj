@@ -61,7 +61,11 @@ New features
   weights :math:`\kappa` for uniform resolution with a quadratic prior or
   the relative difference prior (then :math:`\beta` is unit-free).
   Resolution is quoted as the FWHM of the Gaussian with the same MTF50
-  (:func:`.mtf50_fwhm`).
+  (:func:`.mtf50_fwhm`).  :func:`.gaussian_filter_transfer` is the
+  transfer function of the (sampled) filter of
+  :class:`.GaussianFilterOperator`, for the ``post_filter`` of
+  :func:`.predicted_resolution`, and :func:`.post_filter_for_target_resolution`
+  chooses the FWHM of a Gaussian post-filter for a target resolution.
 
 - **Tabulated TOF kernels and per-LOR TOF parameters.** (`#166
   <https://github.com/KUL-recon-lab/parallelproj/issues/166>`_)
@@ -395,27 +399,21 @@ Changes
 Documentation
 ~~~~~~~~~~~~~
 
-- **New example: MAP reconstruction at a uniform target resolution**
-  (new gallery section ``08_resolution``, ``00_map_target_resolution.py``,
-  part of `#208 <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_).
-  A 3D TOF scanner with an elliptical body: predict the resolution of MAP
-  reconstruction with :mod:`parallelproj.resolution`, measure it with probes,
-  and design :math:`\kappa` for uniform resolution.  The prior is quadratic by
-  default (switch to the RDP with ``prior_kind``); post-smoothed
-  OSEM is the reference.  Also shows anisotropy, contrast dependence and a
-  noisy reconstruction with 1e6 counts.  The scanner, phantom, OSEM, the
-  L-BFGS-B MAP solver and the figures are in ``08_resolution/utils.py``.  Not
-  executed on Read the Docs (minutes on a GPU, hours on a CPU).
-
-- **New example: direction-dependent prior weights for isotropic resolution**
-  (``08_resolution/01_directional_weights.py``, `#215
-  <https://github.com/KUL-recon-lab/parallelproj/issues/215>`_).  A quadratic
-  prior with pair weights per neighbour direction, computed from the Fisher
-  information of groups of contiguous views (one forward and one back
-  projection), and an axial weight calibrated with the local Fourier
-  analysis, aims at the same target resolution in x, y and z; compared with
-  the scalar :math:`\kappa` and post-smoothed OSEM.  Not executed on Read the
-  Docs.
+- **New example: MAP reconstruction at a uniform, isotropic target
+  resolution** (new gallery section ``08_resolution``,
+  ``00_map_target_resolution.py``, part of `#208
+  <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_, `#215
+  <https://github.com/KUL-recon-lab/parallelproj/issues/215>`_).  A 3D TOF
+  scanner (24 rings, 11.5 cm axial FOV) and a torso phantom with arms, lungs,
+  spine and a hot heart: a quadratic prior with :math:`\kappa` for uniform
+  resolution, direction-dependent in-plane pair weights from the Fisher
+  information of groups of views and an axial weight, plus a Gaussian
+  post-filter, calibrated with :mod:`parallelproj.resolution` for the same
+  target resolution in x, y and z.  The resolution is predicted and measured
+  with probes at ten positions, and the approach is discussed against
+  post-smoothed MLEM.  The scanner, phantom, OSEM, the L-BFGS-B MAP solver,
+  the probes and the figures are in ``08_resolution/utils.py``.  Not executed
+  on Read the Docs (about two minutes on a GPU, hours on a CPU).
 
 - **Shorter documentation build.** (`#169
   <https://github.com/KUL-recon-lab/parallelproj/issues/169>`_) The six slowest
