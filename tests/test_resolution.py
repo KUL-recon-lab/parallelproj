@@ -202,3 +202,43 @@ def test_post_filter_for_target_resolution(xp: ModuleType, dev) -> None:
     np.testing.assert_allclose(res[:2].mean(), target, rtol=1e-3)
     # already blurrier than the target: no post-filter
     assert ppr.post_filter_for_target_resolution(F, H, 1.0, vs, 3.0) == 0.0
+
+
+def test_halfmax_measure(xp: ModuleType, dev) -> None:
+    # Gaussian response: both measures give the FWHM
+    shape, vs, fwhm = (64, 64, 48), (2.0, 2.0, 2.0), (6.0, 8.0, 5.0)
+    ks = np.meshgrid(*[np.fft.fftfreq(n, d=v) for n, v in zip(shape, vs)], indexing="ij")
+    T = np.exp(-sum((math.pi * k * f) ** 2 for k, f in zip(ks, fwhm)) / (4 * math.log(2)))
+    F, H = np.ones(shape), 1 / T - 1
+    for measure in ("mtf50", "halfmax"):
+        np.testing.assert_allclose(ppr.predicted_resolution(F, H, 1.0, vs, measure=measure), fwhm, rtol=0.02)
+    # measured: profiles through the centre of a Gaussian blob
+    centre = (30, 33, 20)
+    grids = np.meshgrid(*[(np.arange(n) - c) * v for n, c, v in zip(shape, centre, vs)], indexing="ij")
+    blob = np.exp(-4 * math.log(2) * sum((g / f) ** 2 for g, f in zip(grids, fwhm)))
+    res = ppr.measured_resolution(_arr(xp, dev, blob), centre, vs, measure="halfmax")
+    np.testing.assert_allclose(res, fwhm, rtol=0.03)
+    x = (np.arange(21) - 10) * 2.0
+    for f in (5.0, 6.0, 9.0):  # 2.5 to 4.5 samples per FWHM
+        g = np.exp(-4 * math.log(2) * (x / f) ** 2)
+        assert ppr.halfmax_fwhm(g, 10, 2.0) == pytest.approx(f, rel=0.01)
+    assert math.isnan(ppr.halfmax_fwhm(np.ones(5), 2, 1.0))
+    with pytest.raises(ValueError):
+        ppr.predicted_resolution(F, H, 1.0, vs, measure="fwtm")
+
+
+def test_axial_weight_for_isotropic_resolution(xp: ModuleType, dev) -> None:
+    # F = 1, H_xy = (2 pi)^2 (kx^2 + ky^2), H_z = (2 pi)^2 kz^2: isotropic for g_z = 1
+    shape, vs = (64, 64, 64), (2.0, 2.0, 2.0)
+    kx, ky, kz = np.meshgrid(*[np.fft.fftfreq(n, d=v) for n, v in zip(shape, vs)], indexing="ij")
+    F = np.ones(shape)
+    H_xy, H_z = (2 * math.pi) ** 2 * (kx**2 + ky**2), (2 * math.pi) ** 2 * kz**2
+    for measure in ("mtf50", "halfmax"):
+        g = ppr.axial_weight_for_isotropic_resolution(F, H_xy, H_z, 4.0, vs, measure=measure)
+        assert g == pytest.approx(1.0, rel=0.05)
+    # 4 x the axial prior needs 1/4 of the weight
+    g4 = ppr.axial_weight_for_isotropic_resolution(F, H_xy, 4 * H_z, 4.0, vs, measure="mtf50")
+    assert g4 == pytest.approx(0.25, rel=0.05)
+    # unreachable: warning
+    with pytest.warns(UserWarning):
+        ppr.axial_weight_for_isotropic_resolution(F, H_xy, 0 * H_z, 4.0, vs)

@@ -66,6 +66,10 @@ New features
   :class:`.GaussianFilterOperator`, for the ``post_filter`` of
   :func:`.predicted_resolution`, and :func:`.post_filter_for_target_resolution`
   chooses the FWHM of a Gaussian post-filter for a target resolution.
+  ``measure="halfmax"`` (:func:`.halfmax_fwhm`) quotes the resolution as the
+  full width at half maximum of the response profiles instead, and
+  :func:`.axial_weight_for_isotropic_resolution` chooses the weight of the
+  axial prior pairs for the same resolution along z as transaxially.
 
 - **Tabulated TOF kernels and per-LOR TOF parameters.** (`#166
   <https://github.com/KUL-recon-lab/parallelproj/issues/166>`_)

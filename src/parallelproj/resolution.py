@@ -15,8 +15,10 @@ of emission data with a (smoothing) prior:
   post-filter;
 - :func:`measured_resolution`: the resolution of a measured response (e.g.
   the difference of two reconstructions with and without a small probe);
-- :func:`mtf50_fwhm`: the resolution measure used throughout, the FWHM of
-  the Gaussian with the same MTF50;
+- :func:`mtf50_fwhm` and :func:`halfmax_fwhm`: the two resolution measures
+  (``measure="mtf50"``, the default, or ``"halfmax"``), see below;
+- :func:`axial_weight_for_isotropic_resolution`: the weight of the axial
+  prior pairs for the same resolution along z as transaxially;
 - :func:`gaussian_filter_transfer`: the transfer function of the Gaussian
   (post-)filter :class:`.GaussianFilterOperator` applies, to predict the
   resolution after post-filtering.
@@ -49,6 +51,12 @@ structures.  Instead we quote the FWHM of the Gaussian with the same
 **MTF50**, i.e. the same frequency :math:`k_{50}` at which the response
 drops to one half (where data and prior have equal weight):
 :math:`\\mathrm{FWHM} = 2 \\ln 2 / (\\pi k_{50})`.
+
+Where the response is made close to a Gaussian (a MAP reconstruction with a
+Gaussian post-filter), the plain full width at half maximum of its profiles
+(``measure="halfmax"``) is the better measure: it is the width one sees, and
+the two measures can differ a lot for MAP responses (e.g. 6 mm MTF50 and a
+9 mm wide axial profile).
 """
 
 from __future__ import annotations
@@ -65,8 +73,10 @@ from .operators import LinearOperator
 
 __all__ = [
     "approximate_fisher_diagonal",
+    "axial_weight_for_isotropic_resolution",
     "beta_for_target_resolution",
     "gaussian_filter_transfer",
+    "halfmax_fwhm",
     "kappa_for_uniform_resolution",
     "lir_spectra",
     "measured_resolution",
@@ -395,6 +405,61 @@ def mtf50_fwhm(mtf: np.ndarray, axis_length_mm: float) -> float:
     return 2 * math.log(2) / (math.pi * k50)
 
 
+def halfmax_fwhm(profile: np.ndarray, center: int, spacing: float) -> float:
+    """Full width (mm) at half maximum of a 1D profile around ``center``.
+
+    The width at half of ``profile[center]``, with cubic-spline
+    interpolation between the samples on both sides (linear interpolation
+    overestimates the width of a 5 mm Gaussian sampled at 2 mm by 4 %).  NaN if the profile does not drop
+    below half within the array (or ``profile[center] <= 0``).
+
+    Parameters
+    ----------
+    profile : numpy.ndarray
+        1D profile, e.g. through the peak of a response.
+    center : int
+        Index of the peak.
+    spacing : float
+        Sample spacing (mm).
+
+    Returns
+    -------
+    float
+    """
+    from scipy.interpolate import CubicSpline
+    from scipy.optimize import brentq
+
+    p = np.asarray(profile, dtype=np.float64)
+    if not p[center] > 0:
+        return float("nan")
+    h, w = 0.5 * p[center], 0.0
+    spline = CubicSpline(np.arange(p.size), p - h)
+    for step in (-1, 1):
+        i = center
+        while 0 <= i + step < p.size and p[i + step] > h:
+            i += step
+        j = i + step
+        if not 0 <= j < p.size:
+            return float("nan")
+        w += abs(brentq(spline, min(i, j), max(i, j)) - center)
+    return float(w * spacing)
+
+
+def _halfmax_widths(d: np.ndarray, voxel: Sequence[int], voxel_size: Sequence[float]) -> np.ndarray:
+    """halfmax_fwhm of the profiles of d through voxel along every axis"""
+    out = []
+    for ax, vs in enumerate(voxel_size):
+        sl = list(voxel)
+        sl[ax] = slice(None)
+        out.append(halfmax_fwhm(d[tuple(sl)], voxel[ax], vs))
+    return np.array(out)
+
+
+def _check_measure(measure: str) -> None:
+    if measure not in ("mtf50", "halfmax"):
+        raise ValueError(f"measure must be 'mtf50' or 'halfmax', not {measure!r}")
+
+
 def predicted_resolution(
     fisher_spectrum: np.ndarray,
     prior_spectrum: np.ndarray,
@@ -402,6 +467,7 @@ def predicted_resolution(
     voxel_size: Sequence[float],
     *,
     post_filter: np.ndarray | None = None,
+    measure: str = "mtf50",
 ) -> np.ndarray:
     """Predicted resolution (mm) per axis of the local impulse response.
 
@@ -424,16 +490,29 @@ def predicted_resolution(
         Transfer function of a post-filter applied to the reconstruction
         (e.g. :func:`gaussian_filter_transfer`), same shape and FFT order as
         the spectra; default: none.
+    measure : {"mtf50", "halfmax"}, optional
+        ``"mtf50"`` (default): :func:`mtf50_fwhm` of :math:`T` along each
+        frequency axis.  ``"halfmax"``: :func:`halfmax_fwhm` of the profiles
+        through the peak of the predicted response (the inverse FFT of
+        :math:`T`), i.e. the width one sees in a profile.  The two agree for a
+        Gaussian response, but can differ a lot for a MAP response (e.g. a
+        response with 6 mm MTF50 and a 9 mm wide axial profile); use
+        ``"halfmax"`` for a response made close to a Gaussian with a
+        post-filter.
 
     Returns
     -------
     numpy.ndarray
         FWHM (mm) per axis.
     """
+    _check_measure(measure)
     F, H = fisher_spectrum, prior_spectrum
     T = F / np.maximum(F + beta * H, 1e-30 * F.max())
     if post_filter is not None:
         T = T * post_filter
+    if measure == "halfmax":
+        r = np.fft.fftshift(np.real(np.fft.ifftn(T)))
+        return _halfmax_widths(r, [n // 2 for n in r.shape], voxel_size)
     out = []
     for ax, (n, vs) in enumerate(zip(T.shape, voxel_size)):
         line = T[tuple(slice(None) if a == ax else 0 for a in range(T.ndim))]
@@ -450,6 +529,7 @@ def beta_for_target_resolution(
     axes: Sequence[int] = (0, 1),
     log10_beta_range: tuple[float, float] = (-8.0, 4.0),
     num_iter: int = 40,
+    measure: str = "mtf50",
 ) -> float:
     """:math:`\\beta` whose predicted resolution is ``target_fwhm_mm``.
 
@@ -471,6 +551,8 @@ def beta_for_target_resolution(
         Search range of :math:`\\log_{10} \\beta`.
     num_iter : int, optional
         Number of bisection steps.
+    measure : {"mtf50", "halfmax"}, optional
+        Resolution measure, see :func:`predicted_resolution`.
 
     Returns
     -------
@@ -480,7 +562,7 @@ def beta_for_target_resolution(
     lo, hi = log10_beta_range
     for _ in range(num_iter):
         mid = 0.5 * (lo + hi)
-        f = predicted_resolution(fisher_spectrum, prior_spectrum, 10**mid, voxel_size)
+        f = predicted_resolution(fisher_spectrum, prior_spectrum, 10**mid, voxel_size, measure=measure)
         if f[axes].mean() < target_fwhm_mm:
             lo = mid
         else:
@@ -497,6 +579,7 @@ def post_filter_for_target_resolution(
     *,
     axes: Sequence[int] = (0, 1),
     num_iter: int = 30,
+    measure: str = "mtf50",
 ) -> float:
     """FWHM (mm) of the Gaussian post-filter that gives the target resolution.
 
@@ -521,6 +604,8 @@ def post_filter_for_target_resolution(
         Axes over which the resolution is averaged (default: 0 and 1).
     num_iter : int, optional
         Number of bisection steps.
+    measure : {"mtf50", "halfmax"}, optional
+        Resolution measure, see :func:`predicted_resolution`.
 
     Returns
     -------
@@ -530,7 +615,7 @@ def post_filter_for_target_resolution(
 
     def res(fwhm):
         G = gaussian_filter_transfer(shape, voxel_size, fwhm)
-        return predicted_resolution(fisher_spectrum, prior_spectrum, beta, voxel_size, post_filter=G)[axes].mean()
+        return predicted_resolution(fisher_spectrum, prior_spectrum, beta, voxel_size, post_filter=G, measure=measure)[axes].mean()
 
     if res(0.0) >= target_fwhm_mm:
         return 0.0
@@ -541,6 +626,73 @@ def post_filter_for_target_resolution(
     return 0.5 * (lo + hi)
 
 
+def axial_weight_for_isotropic_resolution(
+    fisher_spectrum: np.ndarray,
+    transaxial_prior_spectrum: np.ndarray,
+    axial_prior_spectrum: np.ndarray,
+    beta: float,
+    voxel_size: Sequence[float],
+    *,
+    weight_range: tuple[float, float] = (1e-3, 1e3),
+    num_iter: int = 40,
+    measure: str = "mtf50",
+) -> float:
+    """Weight :math:`g_z` of the axial prior that makes the resolution isotropic.
+
+    For a prior :math:`H_{xy} + g_z H_z` (transaxial and axial neighbour
+    pairs, axis 2 axial): bisection in :math:`\\log g_z` such that the
+    predicted resolution along axis 2 equals the mean along axes 0 and 1 (at
+    the same :math:`g_z`).  Warns if the result is at a limit of
+    ``weight_range``: then the axial resolution cannot be made equal to the
+    transaxial one, e.g. because the voxels are too coarse along z.
+
+    Parameters
+    ----------
+    fisher_spectrum : numpy.ndarray
+        :math:`\\hat F_j` from :func:`lir_spectra`.
+    transaxial_prior_spectrum, axial_prior_spectrum : numpy.ndarray
+        :math:`\\hat H_j` of the transaxial and the axial pairs alone.
+    beta : float
+        Prior strength.
+    voxel_size : sequence of float
+        Voxel size (mm) per axis.
+    weight_range : tuple of float, optional
+        Search range of :math:`g_z`.
+    num_iter : int, optional
+        Number of bisection steps.
+    measure : {"mtf50", "halfmax"}, optional
+        Resolution measure, see :func:`predicted_resolution`.
+
+    Returns
+    -------
+    float
+    """
+    import warnings
+
+    def diff(g):
+        r = predicted_resolution(
+            fisher_spectrum,
+            transaxial_prior_spectrum + g * axial_prior_spectrum,
+            beta,
+            voxel_size,
+            measure=measure,
+        )
+        return r[2] - r[:2].mean()
+
+    lo, hi = (math.log(w) for w in weight_range)
+    for _ in range(num_iter):
+        mid = 0.5 * (lo + hi)
+        lo, hi = (mid, hi) if diff(math.exp(mid)) < 0 else (lo, mid)
+    g = math.exp(0.5 * (lo + hi))
+    if g < 1.01 * weight_range[0] or g > weight_range[1] / 1.01:
+        warnings.warn(
+            f"axial weight {g:.3g} at a limit of {weight_range}: the axial resolution cannot be made"
+            " equal to the transaxial one (voxels too coarse along z?)",
+            stacklevel=2,
+        )
+    return g
+
+
 def measured_resolution(
     response,
     voxel: tuple[int, ...],
@@ -548,6 +700,7 @@ def measured_resolution(
     *,
     box: int = 15,
     nfft: int = 256,
+    measure: str = "mtf50",
 ) -> np.ndarray:
     """Resolution (mm) per axis of a measured response centred at ``voxel``.
 
@@ -570,13 +723,20 @@ def measured_resolution(
         Half width (voxels) of the box (default 15).
     nfft : int, optional
         FFT length (default 256).
+    measure : {"mtf50", "halfmax"}, optional
+        ``"mtf50"`` (default): as above.  ``"halfmax"``: :func:`halfmax_fwhm`
+        of the profiles through ``voxel`` (``box`` and ``nfft`` unused); see
+        :func:`predicted_resolution`.
 
     Returns
     -------
     numpy.ndarray
         FWHM (mm) per axis.
     """
+    _check_measure(measure)
     d = np.asarray(to_numpy_array(response), dtype=np.float64)
+    if measure == "halfmax":
+        return _halfmax_widths(d, voxel, voxel_size)
     sl = tuple(slice(max(c - box, 0), min(c + box + 1, n)) for c, n in zip(voxel, d.shape))
     d = d[sl]
     out = []

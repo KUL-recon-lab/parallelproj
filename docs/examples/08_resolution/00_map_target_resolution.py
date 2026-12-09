@@ -17,8 +17,8 @@ This example designs a quadratic prior and a Gaussian post-filter such that
 MAP reconstruction reaches the same **target resolution** (6 mm FWHM) in x,
 y and z at every position, predicts the resolution from the local Fisher
 information :footcite:p:`Fessler1996,Qi2000`, and checks it by measuring
-the response to small probes in a torso phantom with lungs, spine, a hot
-heart and arms.
+the response to small probes in a 3D torso phantom with arms, lungs, spine,
+a hot heart and a liver.
 
 **You will learn**
 
@@ -62,6 +62,7 @@ from parallelproj._examples_utils import (
 from parallelproj.functions import PairwisePrior, QuadraticPotential
 from parallelproj.operators import NeighbourDifference
 from parallelproj.resolution import (
+    axial_weight_for_isotropic_resolution,
     beta_for_target_resolution,
     gaussian_filter_transfer,
     kappa_for_uniform_resolution,
@@ -91,8 +92,9 @@ num_evals = iterations_for_device(dev, cpu=5, gpu=100, what="L-BFGS-B evaluation
 #
 # A 3D TOF scanner (600 mm diameter, 24 rings of 5 mm: an axial FOV of
 # 11.5 cm, ring differences up to 11, 200 ps TOF) and an elliptical torso
-# (340 x 190 mm) with arms, lungs, spine, a hot heart and a small hot lesion
-# at the edge of a lung.  The voxels are isotropic, 2 mm (a third of the
+# (340 x 190 mm, tapering along z) with arms, spine, a hot heart, lungs that
+# end in the lower part of the FOV with a liver below them, and a small hot
+# lesion at the edge of a lung.  The voxels are isotropic, 2 mm (a third of the
 # target, see section 7).  The data are noise free (3e7 expected counts),
 # with scatter and randoms.
 #
@@ -100,9 +102,9 @@ num_evals = iterations_for_device(dev, cpu=5, gpu=100, what="L-BFGS-B evaluation
 # image (section 3), added to the image and projected.  The difference of the
 # reconstructions with and without the probes is the response of the
 # reconstruction at every probe position :footcite:p:`Fessler1996`.  They
-# sit in very different places: next to the heart, in a lung, in the lesion,
-# next to the spine, in an arm, at the body edge, and in a plane 2 rings
-# inside the last ring of the scanner.
+# sit in very different places: next to the heart, in a lung (also near its
+# base), in the lesion, next to the spine, in an arm, at the body edge, in
+# the liver, and in a plane 2 rings inside the last ring of the scanner.
 
 ph = ResolutionPhantom(xp, dev, voxel_mm=voxel_mm, tof_ps=200.0, res_fwhm_mm=4.0)
 A, ybar, s, fov = ph.A, ph.ybar, ph.s, ph.fov
@@ -127,10 +129,14 @@ plt.show()
 #
 # with the Fourier transforms of the columns of the Fisher information
 # :math:`F = A^T \operatorname{diag}(1/\bar y) A` and of the Hessian
-# :math:`H` of the prior at voxel :math:`j`.  The resolution is where
-# :math:`T_j` drops to one half (we quote the FWHM of the Gaussian with the
-# same MTF50, see :mod:`parallelproj.resolution`).  Three things make it
-# vary, and three parts of the design compensate them:
+# :math:`H` of the prior at voxel :math:`j`; its inverse Fourier transform is
+# the predicted response.  We quote the resolution as the full width at half
+# maximum (FWHM) of the profiles of the response through its peak along x, y
+# and z, the width one sees in the images (``measure="halfmax"`` in
+# :mod:`parallelproj.resolution`; the default there, the FWHM of the Gaussian
+# with the same MTF50, can be much smaller than the visible width of a MAP
+# response).  Three things make the resolution vary, and three parts of the
+# design compensate them:
 #
 # - **Amount of information.**  :math:`\hat F_j` scales with the Fisher
 #   diagonal :math:`F_{jj}`, which varies by orders of magnitude over the
@@ -162,7 +168,7 @@ plt.show()
 #   :math:`k_z` is much larger and flatter than in-plane.  The axial pairs get
 #   one global weight :math:`g_z`, calibrated at the centre.
 #
-# **Why a post-filter.**  Even with the same MTF50 in all directions, the
+# **Why a post-filter.**  Even with the same FWHM in all directions, the
 # *shape* of the MAP response is not Gaussian: :math:`T_j` decays like
 # :math:`1/(1 + c|k|^3)` in-plane and :math:`1/(1 + c k_z^2)` axially, a
 # sharp core on long tails, different along z than in-plane.  We therefore
@@ -263,18 +269,19 @@ plt.show()
 # 4. Calibration at the centre probe
 # ----------------------------------
 #
-# :func:`.lir_spectra` gives :math:`\hat F_j` and :math:`\hat H_j` at the
-# centre probe (one forward and one back projection, in a 60 mm window).
-# Along the frequency axes, the in-plane pairs only contribute to
-# :math:`\hat H_j` along :math:`k_x, k_y` and the axial pairs only along
-# :math:`k_z`.  So we can calibrate one after the other:
+# :func:`.lir_spectra` gives :math:`\hat F_j` and, separately, the
+# :math:`\hat H_j` of the in-plane and of the axial pairs at the centre probe
+# (one forward and one back projection each, in a 60 mm window).  Then, all
+# with the FWHM of the predicted response:
 #
 # 1. :math:`\beta`: the in-plane prior alone, MAP resolution
-#    ``map_fraction`` x target in x and y,
-# 2. :math:`g_z = \beta_z / \beta`: the axial prior alone, the same
-#    resolution in z,
+#    ``map_fraction`` x target in x and y
+#    (:func:`.beta_for_target_resolution`),
+# 2. :math:`g_z`: the same MAP resolution in z as in x and y
+#    (:func:`.axial_weight_for_isotropic_resolution`; it warns if that is not
+#    possible, e.g. with too coarse voxels, see section 7),
 # 3. the FWHM of the Gaussian post-filter: target resolution in x and y
-#    after post-filtering.  :func:`.gaussian_filter_transfer` is the transfer
+#    after post-filtering (:func:`.post_filter_for_target_resolution`).  :func:`.gaussian_filter_transfer` is the transfer
 #    function of the filter that :class:`.GaussianFilterOperator` applies
 #    (sampled on the voxel grid), not the continuous Gaussian.
 
@@ -288,25 +295,21 @@ def spectra(prior, voxel):
 F_c, H_xy = spectra(quadratic_prior(kappa0, a0, b0, 1.0, g_z=0.0), centre)
 _, H_z = spectra(quadratic_prior(kappa0, a0, b0, 1.0, g_z=1.0, g_xy=0.0), centre)
 map_fwhm = map_fraction * target_fwhm_mm
-beta = beta_for_target_resolution(F_c, H_xy, voxel_size, map_fwhm)
-g_z = beta_for_target_resolution(F_c, H_z, voxel_size, map_fwhm, axes=(2,)) / beta
+hm = {"measure": "halfmax"}
+beta = beta_for_target_resolution(F_c, H_xy, voxel_size, map_fwhm, **hm)
+g_z = axial_weight_for_isotropic_resolution(F_c, H_xy, H_z, beta, voxel_size, **hm)
 H_c = H_xy + g_z * H_z
 post_fwhm = post_filter_for_target_resolution(
-    F_c, H_c, beta, voxel_size, target_fwhm_mm
+    F_c, H_c, beta, voxel_size, target_fwhm_mm, **hm
 )
 G = gaussian_filter_transfer(img_shape, voxel_size, post_fwhm)
 
-res_map = predicted_resolution(F_c, H_c, beta, voxel_size)
-res_final = predicted_resolution(F_c, H_c, beta, voxel_size, post_filter=G)
+res_map = predicted_resolution(F_c, H_c, beta, voxel_size, **hm)
+res_final = predicted_resolution(F_c, H_c, beta, voxel_size, post_filter=G, **hm)
 print(f"beta {beta:.3g}, g_z {g_z:.3g}, post-filter FWHM {post_fwhm:.2f} mm")
 print(
     f"predicted resolution x/y/z at the centre: MAP {res_map.round(2)} mm, + post-filter {res_final.round(2)} mm"
 )
-if abs(res_map[2] - map_fwhm) > 0.1:
-    print(
-        f"WARNING: the axial MAP resolution cannot reach {map_fwhm:.1f} mm; "
-        "the voxels are probably too coarse for the target (section 7)"
-    )
 
 # %%
 # **Predicted resolution at every probe** (the LIR at the probe voxel: one
@@ -318,7 +321,7 @@ prior0 = quadratic_prior(kappa0, a0, b0, beta, g_z)
 pred = {}
 for k, v in PROBE_VOX.items():
     Fk, Hk = spectra(prior0, v)
-    pred[k] = predicted_resolution(Fk, Hk, 1.0, voxel_size, post_filter=G)
+    pred[k] = predicted_resolution(Fk, Hk, 1.0, voxel_size, post_filter=G, **hm)
 
 # %%
 # 5. Measured resolution: noise-free data with and without probes
@@ -327,8 +330,7 @@ for k, v in PROBE_VOX.items():
 # MAP reconstruction (L-BFGS-B, preconditioned, 100 evaluations from the
 # pilot image) of the noise-free data with and without the probes, the
 # post-filter applied to the difference, and the resolution at every probe
-# (the FWHM of the Gaussian with the same MTF50 as the measured line spread
-# functions, :func:`.measured_resolution`).
+# (the FWHM of the profiles through the probe, :func:`.measured_resolution`).
 
 t = time.time()
 probes = ph.probe_image(PROBE_VOX, x_s0, 1.0)
@@ -336,8 +338,7 @@ x0 = ph.solve(prior0, ybar, s, xp.where(fov, x_s0, 0.0), num_evals)
 x1 = ph.solve(prior0, ybar + A(probes), s, xp.where(fov, x_s0, 0.0), num_evals)
 response = np_(ph.smooth(x1 - x0, post_fwhm))
 meas = {
-    k: measured_resolution(response, v, voxel_size, box=LSF_BOX)
-    for k, v in PROBE_VOX.items()
+    k: measured_resolution(response, v, voxel_size, **hm) for k, v in PROBE_VOX.items()
 }
 print(f"2 MAP reconstructions: {time.time() - t:.0f} s")
 

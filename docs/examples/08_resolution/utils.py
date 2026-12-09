@@ -46,10 +46,12 @@ class ResolutionPhantom:
       ``max_ring_difference``, TOF with ``tof_ps`` FWHM (0: non-TOF);
     - image: isotropic voxels of ``voxel_mm``, covering the body
       transaxially and the scanner axially;
-    - phantom: elliptical torso (340 x 190 mm, water) with two arms (incl.
+    - phantom: elliptical torso (340 x 190 mm at the centre, tapering by 8 %
+      along z, water) with two arms (incl.
       bone), lungs (activity 0.15, lung attenuation), spine (activity 0.5,
-      bone attenuation), a hot heart (activity 5) and a small hot lesion
-      (activity 4) at the lateral edge of a lung, over the whole axial FOV;
+      bone attenuation), a hot heart (activity 5, an ellipsoid), a liver
+      (activity 2) below the lungs (ellipsoids ending at z = -50 mm), and a
+      small spherical hot lesion (activity 4) at the lateral edge of a lung;
     - forward model: attenuation x projector x Gaussian resolution model
       (``res_fwhm_mm``), used for the data and the reconstruction;
     - contamination: scatter (35 % of the trues, the attenuated projection of
@@ -109,23 +111,32 @@ class ResolutionPhantom:
             (np.arange(n) - (n - 1) / 2) * vs
             for n, vs in zip(self.img_shape, self.voxel_size)
         ]
-        X, Y, _ = np.meshgrid(*self.coords, indexing="ij")
+        X, Y, Z = np.meshgrid(*self.coords, indexing="ij")
 
-        def ell(cx, cy, rx, ry):
-            return ((X - cx) / rx) ** 2 + ((Y - cy) / ry) ** 2 <= 1
+        def ell(cx, cy, rx, ry, cz=0.0, rz=np.inf):
+            """ellipsoid (an elliptical cylinder for rz = inf)"""
+            return ((X - cx) / rx) ** 2 + ((Y - cy) / ry) ** 2 + (
+                (Z - cz) / rz
+            ) ** 2 <= 1
 
-        self.body = ell(0, 0, 170, 95) | ell(-198, 0, 20, 30) | ell(198, 0, 20, 30)
-        lungs = ell(-75, 15, 50, 55) | ell(75, 15, 50, 55)
+        # the torso tapers by 8 % from z = -z_ring to z = +z_ring
+        taper = 1 - 0.04 * (1 + Z / z_ring)
+        torso = (X / (170 * taper)) ** 2 + (Y / (95 * taper)) ** 2 <= 1
+        self.body = torso | ell(-198, 0, 20, 30) | ell(198, 0, 20, 30)
+        # lungs: ellipsoids ending at z = -50 mm (diaphragm), liver below
+        lungs = ell(-75, 15, 50, 55, 30, 80) | ell(75, 15, 50, 55, 30, 80)
+        liver = ell(50, -5, 85, 60, -60, 35) & torso
         bone = ell(0, -65, 15, 15) | ell(-198, -5, 7, 7) | ell(198, -5, 7, 7)
         x, mu = (
             np.zeros(self.img_shape, np.float32),
             np.zeros(self.img_shape, np.float32),
         )
         x[self.body], mu[self.body] = 1.0, 0.0096  # water (1/mm)
+        x[liver] = 2.0
         x[lungs], mu[lungs] = 0.15, 0.003
         x[bone], mu[bone] = 0.5, 0.0172
-        x[ell(0, 35, 20, 20)] = 5.0  # heart
-        x[ell(112, 15, 6, 6)] = 4.0  # lesion
+        x[ell(0, 35, 20, 20, 5, 30)] = 5.0  # heart
+        x[ell(112, 15, 6, 6, 0, 6)] = 4.0  # spherical lesion
         self.x_true_np, self.mu_np = x, mu
         att_sino = xp.exp(-proj(xp.asarray(mu, device=dev)))  # non-TOF
 
@@ -141,6 +152,8 @@ class ResolutionPhantom:
             "body edge": (-150.0, 20.0, 0.0),
             "background": (60.0, -55.0, 0.0),
             "lung, z/2": (60.0, 40.0, z_end / 2),
+            "lung base": (-75.0, 15.0, -42.0),
+            "liver": (60.0, -20.0, -52.0),
             "axial end": (-60.0, -50.0, z_end),
         }
 
@@ -403,10 +416,10 @@ class ResolutionPhantom:
         return fig
 
     def show_images(
-        self, images, *, vmin=0.0, vmax=None, cmap="Greys", probes=False, y_mm=15.0
+        self, images, *, vmin=0.0, vmax=None, cmap="Greys", probes=False, y_mm=20.0
     ):
-        """transaxial (z = 0) and coronal (y = ``y_mm``: through the lungs and
-        the lesion) slice of every image (dict title -> NumPy image), with the
+        """transaxial (z = 0) and coronal (y = ``y_mm``: through the lungs, the
+        heart and the lesion) slice of every image (dict title -> NumPy image), with the
         same grey scale; ``vmax`` None: the maximum of each image; ``probes``:
         mark the probe positions (projected onto the slices)"""
         ext, ext_xz = self._extents()
