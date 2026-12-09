@@ -114,6 +114,28 @@ New features
   crystals.  Identical to STIR 6.3's LORs (to 0.003 mm) and forward
   projections.
 
+- **Examples with real data: PETRIC.** (part of `#208
+  <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_) A new
+  gallery section reconstructs the data sets of the PETRIC challenges (1 and
+  2, non-TOF and TOF) without STIR: reading the data and checking the
+  forward model; early-stopped post-smoothed OSEM and PETRIC's MAP problem
+  (Poisson + relative difference prior with STIR's parameters converted to
+  parallelproj units), solved with a few epochs of SVRG with the diagonal EM
+  preconditioner plus the majorizer curvature of the prior (without it, SVRG
+  diverges on the mMR data) and the decaying step size of the winning PETRIC
+  2 submission, started from the OSEM image: below PETRIC's thresholds after
+  5 epochs (28 subsets) on the default data set.  Gallery section ``08_petric``, after ``07_resolution``.
+  Default data set: the Siemens mMR NEMA IQ phantom of PETRIC 1 (non-TOF,
+  :math:`3.2 \cdot 10^7` prompts, no visible errors of the detector
+  normalisation).  The data example also shows the residuals between the
+  data and the model of the reference image, summed over planes and views:
+  they reveal systematic errors of the PETRIC correction factors
+  (normalisation, attenuation of the PET/MR bed).  The examples need a downloaded data set
+  (``scripts/download_petric_data.py``) and are not run when the
+  documentation is built.  ``scripts/compare_stir_forward_projection.py``
+  compares STIR's (>= 6.3) forward projection of a data set's image with
+  parallelproj's, bin by bin and segment by segment.
+
 - **STIR Interfile images: new module ``parallelproj.io.interfile``.** (part of
   `#208 <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_)
   :func:`.read_image` reads 3D single-frame STIR Interfile images (``.hv``
@@ -404,7 +426,7 @@ Documentation
 ~~~~~~~~~~~~~
 
 - **New example: MAP reconstruction at a uniform, isotropic target
-  resolution** (new gallery section ``08_resolution``,
+  resolution** (new gallery section ``07_resolution``,
   ``00_map_target_resolution.py``, part of `#208
   <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_, `#215
   <https://github.com/KUL-recon-lab/parallelproj/issues/215>`_).  A 3D TOF
@@ -425,7 +447,7 @@ Documentation
   the approach is discussed against post-smoothed MLEM, with a rule of thumb
   for which targets are reachable relative to the scanner resolution.  The
   scanner, phantom, OSEM, the L-BFGS-B MAP solver, the probes and the
-  figures are in ``08_resolution/utils.py``.  Not executed on Read the Docs
+  figures are in ``07_resolution/utils.py``.  Not executed on Read the Docs
   (on a GPU about 5 minutes for the brain scanner, 25 for the body scanner;
   hours on a CPU).
 
