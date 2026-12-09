@@ -408,21 +408,23 @@ Documentation
   ``00_map_target_resolution.py``, part of `#208
   <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_, `#215
   <https://github.com/KUL-recon-lab/parallelproj/issues/215>`_).  A 3D TOF
-  scanner (by default 600 mm diameter, 24 rings, 11.5 cm axial FOV;
-  diameter, axial length, resolution model, crystal pitch, ring spacing and
-  TOF can be changed to simulate other scanners, and the scanner is shown in
-  3D) and a
-  torso phantom with arms, spine, lungs, liver and a hot heart that varies
-  along z: a quadratic prior with :math:`\kappa` for uniform
-  resolution, direction-dependent in-plane pair weights from the Fisher
-  information of groups of views and an axial weight, plus a Gaussian
-  post-filter, calibrated with :mod:`parallelproj.resolution` for the same
-  target resolution in x, y and z.  The resolution is predicted and measured
-  with probes at twelve positions, and the approach is discussed against
-  post-smoothed MLEM, with a rule of thumb for which targets are reachable
-  relative to the scanner resolution.  The scanner, phantom, OSEM, the L-BFGS-B MAP solver,
-  the probes and the figures are in ``08_resolution/utils.py``.  Not executed
-  on Read the Docs (about two minutes on a GPU, hours on a CPU).
+  scanner (by default 600 mm diameter, 24 rings, 11.5 cm axial FOV, 10
+  degrees axial acceptance; diameter, axial length, acceptance angle,
+  resolution model, crystal pitch, ring spacing and TOF can be changed to
+  simulate other scanners, and the scanner is shown in 3D) and a torso
+  phantom with arms, spine, lungs, liver and a hot heart that varies along
+  z: a quadratic prior with :math:`\kappa` for uniform resolution,
+  direction-dependent in-plane pair weights from the Fisher information of
+  groups of views and an axial weight, plus a Gaussian post-filter,
+  calibrated with :mod:`parallelproj.resolution` for the same target
+  resolution in x, y and z.  The resolution is predicted and measured with
+  probes at twelve positions, also with :math:`\kappa` and the direction
+  factors from noisy data (the same resolution as with noise-free data), and
+  the approach is discussed against post-smoothed MLEM, with a rule of thumb
+  for which targets are reachable relative to the scanner resolution.  The
+  scanner, phantom, OSEM, the L-BFGS-B MAP solver, the probes and the
+  figures are in ``08_resolution/utils.py``.  Not executed on Read the Docs
+  (about five minutes on a GPU, hours on a CPU).
 
 - **Shorter documentation build.** (`#169
   <https://github.com/KUL-recon-lab/parallelproj/issues/169>`_) The six slowest
