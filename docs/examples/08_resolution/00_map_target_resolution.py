@@ -113,7 +113,7 @@ pilot_fwhm_mm = 8.0  # smoothing of the pilot image
 osem_epochs = 10  # pilot: OSEM
 num_subsets = 14
 num_view_groups = 12  # groups of contiguous views (15 degrees each)
-counts_low = 3e6  # count level of the noisy data (section 6)
+counts_low = 1e7  # count level of the noisy data (section 6)
 # closer to the scanner resolution, the MAP stage must recover more of the
 # high frequencies, which converge last (section 7)
 num_evals = iterations_for_device(
