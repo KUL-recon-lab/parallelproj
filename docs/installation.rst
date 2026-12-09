@@ -192,9 +192,11 @@ Colab's GPU runtimes), e.g. ``pip install cupy-cuda12x``.
 
 On **Google Colab**, choose *Runtime -> Change runtime type -> GPU* and run
 
-.. code-block:: python
+.. code-block:: text
 
    !pip install "parallelproj[cuda12]"
+
+.. code-block:: python
 
    import parallelproj_core
    print(parallelproj_core.cuda_enabled)  # 1 on a GPU runtime
