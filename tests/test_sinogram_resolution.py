@@ -297,3 +297,13 @@ def test_identity_and_validation(xp: ModuleType, dev: str) -> None:
     assert op.view_classes.shape == (desc.num_views,)
     assert len(op.axial_kernels) == len(groups)
     assert op.views.shape == (desc.num_views,)
+    assert op.xp is not None
+    assert op.dev == desc.dev
+
+
+def test_plane_groups_from_non_contiguous_segments(xp: ModuleType, dev: str) -> None:
+    from types import SimpleNamespace
+
+    fake = SimpleNamespace(plane_segment=xp.asarray([0, 0, 1, 1, 0], device=dev))
+    with pytest.raises(ValueError, match="not contiguous"):
+        ppl.SinogramResolutionOperator.plane_groups_from_segments(fake)
