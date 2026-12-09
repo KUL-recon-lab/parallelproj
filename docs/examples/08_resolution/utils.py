@@ -4,7 +4,9 @@
   L-BFGS-B MAP), independent of the phantom;
 - :class:`ResolutionPhantom`: a 3D TOF scanner (by default 24 rings, 11.5 cm
   axial FOV), a torso phantom with arms, the forward model, simulated data,
-  the Fisher information of groups of views, probes and figures.
+  the Fisher information of groups of views and probes;
+- figures: :func:`show_images`, :func:`show_resolution_per_axis`,
+  :func:`show_responses` and :func:`show_profiles`.
 
 Not an example itself (sphinx-gallery ignores ``utils.py``).
 """
@@ -362,180 +364,177 @@ class ResolutionPhantom:
 
     # --- figures -----------------------------------------------------------
 
-    def _extents(self):
-        c = self.coords
-        return [c[0][0], c[0][-1], c[1][0], c[1][-1]], [
-            c[0][0],
-            c[0][-1],
-            c[2][0],
-            c[2][-1],
-        ]
 
-    def show_resolution_per_axis(self, meas, pred, target_fwhm_mm):
-        """measured (filled) and predicted (open) resolution per axis at the
-        probes (``meas[probe]``, ``pred[probe]``: resolution in x, y, z)"""
-        names = list(meas)
-        fig, axs = plt.subplots(
-            1, 3, figsize=(13, 3.8), layout="constrained", sharey=True
-        )
-        pos = np.arange(len(names))
-        for a, (ax, lab) in enumerate(zip(axs, "xyz")):
-            ax.plot(
-                pos,
-                [meas[k][a] for k in names],
-                "o",
-                ms=7,
-                color=EXAMPLE_COLORS[0],
-                label="measured",
-            )
-            ax.plot(
-                pos,
-                [pred[k][a] for k in names],
-                "o",
-                ms=12,
-                mfc="none",
-                mec=EXAMPLE_COLORS[1],
-                mew=1.5,
-                label="predicted",
-            )
-            ax.axhline(target_fwhm_mm, color="0.5", lw=1, ls="--")
-            ax.set_xticks(pos, names, rotation=45, ha="right")
-            ax.set_title(f"resolution along {lab}")
-        axs[0].set_ylim(target_fwhm_mm - 1.5, target_fwhm_mm + 1.5)
-        axs[0].set_ylabel("resolution (mm)")
-        axs[0].legend(fontsize="small")
-        return fig
+# --- figures -------------------------------------------------------------
 
-    def show_profiles(self, response, probe_vox, names, target_fwhm_mm, half_width=8):
-        """profiles of the response through the probes ``names`` along x, y
-        and z (normalised to the value at the probe), and the Gaussian of the
-        target FWHM"""
-        fig, axs = plt.subplots(
-            1, 3, figsize=(13, 3.4), layout="constrained", sharey=True
-        )
-        for a, (ax, lab) in enumerate(zip(axs, "xyz")):
-            r_fine = np.linspace(-half_width, half_width, 201) * self.voxel_size[a]
-            for i, k in enumerate(names):
-                v = probe_vox[k]
-                lo = max(v[a] - half_width, 0)
-                hi = min(v[a] + half_width + 1, self.img_shape[a])
-                sl = list(v)
-                sl[a] = slice(lo, hi)
-                r = (np.arange(lo, hi) - v[a]) * self.voxel_size[a]
-                ax.plot(
-                    r,
-                    response[tuple(sl)] / response[v],
-                    ".-",
-                    color=EXAMPLE_COLORS[i],
-                    label=k,
-                )
-            ax.plot(
-                r_fine,
-                np.exp(-4 * math.log(2) * (r_fine / target_fwhm_mm) ** 2),
-                "k:",
-                label="Gaussian, target FWHM",
-            )
-            ax.axhline(0, color="0.5", lw=0.8)
-            ax.set_xlabel(f"{lab} (mm)")
-            ax.set_title(f"profile along {lab}")
-        axs[0].legend(fontsize="small")
-        return fig
 
-    def show_images(
-        self, images, *, vmin=0.0, vmax=None, cmap="Greys", probes=False, y_mm=20.0
-    ):
-        """transaxial (z = 0) and coronal (y = ``y_mm``: through the lungs, the
-        heart and the lesion) slice of every image (dict title -> NumPy image), with the
-        same grey scale; ``vmax`` None: the maximum of each image; ``probes``:
-        mark the probe positions (projected onto the slices)"""
-        ext, ext_xz = self._extents()
-        n = len(images)
-        fig, axs = plt.subplots(
-            2,
-            n,
-            figsize=(5.5 * n, 5.4),
-            layout="constrained",
-            squeeze=False,
-            height_ratios=[1, 0.75],
+def show_resolution_per_axis(meas, pred, target_fwhm_mm):
+    """measured (filled) and predicted (open) resolution per axis at the
+    probes (``meas[probe]``, ``pred[probe]``: resolution in x, y, z)"""
+    names = list(meas)
+    fig, axs = plt.subplots(1, 3, figsize=(13, 3.8), layout="constrained", sharey=True)
+    pos = np.arange(len(names))
+    for a, (ax, lab) in enumerate(zip(axs, "xyz")):
+        ax.plot(
+            pos,
+            [meas[k][a] for k in names],
+            "o",
+            ms=7,
+            color=EXAMPLE_COLORS[0],
+            label="measured",
         )
-        iz = self.img_shape[2] // 2
-        iy = int(np.argmin(np.abs(self.coords[1] - y_mm)))
-        for j, (title, x) in enumerate(images.items()):
-            vm = float(np.max(x)) if vmax is None else vmax
-            kw = {"origin": "lower", "cmap": cmap, "vmin": vmin, "vmax": vm}
-            im = axs[0, j].imshow(x[:, :, iz].T, extent=ext, **kw)
-            axs[1, j].imshow(x[:, iy, :].T, extent=ext_xz, aspect="auto", **kw)
-            axs[0, j].set_title(title, fontsize="small")
-            axs[0, j].set_xlabel("x (mm)")
-            axs[0, j].set_ylabel("y (mm)")
-            axs[1, j].set_xlabel("x (mm)")
-            axs[1, j].set_ylabel("z (mm)")
-            fig.colorbar(im, ax=axs[:, j], shrink=0.6)
-            if probes:
-                for name, (px, py, pz) in self.probes.items():
-                    mk = {"mfc": "none", "mec": EXAMPLE_COLORS[0], "ms": 8, "mew": 1.5}
-                    axs[0, j].plot(px, py, "o", **mk)
-                    axs[1, j].plot(px, pz, "o", **mk)
-                    axs[0, j].annotate(
-                        name,
-                        (px, py),
-                        xytext=(4, 4),
-                        textcoords="offset points",
-                        color=EXAMPLE_COLORS[0],
-                        fontsize="x-small",
-                    )
-        axs[0, 0].annotate(
-            "transaxial (z = 0)",
-            (0.01, 1.08),
-            xycoords="axes fraction",
-            fontsize="small",
+        ax.plot(
+            pos,
+            [pred[k][a] for k in names],
+            "o",
+            ms=12,
+            mfc="none",
+            mec=EXAMPLE_COLORS[1],
+            mew=1.5,
+            label="predicted",
         )
-        axs[1, 0].annotate(
-            f"coronal (y = {self.coords[1][iy]:g} mm)",
-            (0.01, 1.04),
-            xycoords="axes fraction",
-            fontsize="small",
-        )
-        return fig
+        ax.axhline(target_fwhm_mm, color="0.5", lw=1, ls="--")
+        ax.set_xticks(pos, names, rotation=45, ha="right")
+        ax.set_title(f"resolution along {lab}")
+    axs[0].set_ylim(target_fwhm_mm - 1.5, target_fwhm_mm + 1.5)
+    axs[0].set_ylabel("resolution (mm)")
+    axs[0].legend(fontsize="small")
+    return fig
 
-    def show_responses(self, response, probe_vox, half_width=10):
-        """the response around every probe (columns), transaxial (x-y) and
-        coronal (x-z) slice through the probe, normalised to its value there"""
-        names = list(probe_vox)
-        fig, axs = plt.subplots(
-            2, len(names), figsize=(1.4 * len(names), 3.2), layout="constrained"
-        )
-        w = (half_width + 0.5) * self.voxel_size[0]
-        for j, k in enumerate(names):
+
+def show_profiles(response, probe_vox, names, voxel_size, target_fwhm_mm, half_width=8):
+    """profiles of the response through the probes ``names`` along x, y
+    and z (normalised to the value at the probe), and the Gaussian of the
+    target FWHM"""
+    fig, axs = plt.subplots(1, 3, figsize=(13, 3.4), layout="constrained", sharey=True)
+    for a, (ax, lab) in enumerate(zip(axs, "xyz")):
+        r_fine = np.linspace(-half_width, half_width, 201) * voxel_size[a]
+        for i, k in enumerate(names):
             v = probe_vox[k]
-            sx = slice(v[0] - half_width, v[0] + half_width + 1)
-            sy = slice(v[1] - half_width, v[1] + half_width + 1)
-            sz = slice(max(v[2] - half_width, 0), v[2] + half_width + 1)
-            z = (np.arange(self.img_shape[2])[sz] - v[2]) * self.voxel_size[2]
-            for row, crop, e in (
-                (0, response[sx, sy, v[2]], [-w, w, -w, w]),
-                (
-                    1,
-                    response[sx, v[1], sz],
-                    [
-                        -w,
-                        w,
-                        z[0] - 0.5 * self.voxel_size[2],
-                        z[-1] + 0.5 * self.voxel_size[2],
-                    ],
-                ),
-            ):
-                axs[row, j].imshow(
-                    crop.T / response[v],
-                    origin="lower",
-                    cmap="Greys",
-                    vmin=-0.1,
-                    vmax=1,
-                    extent=e,
+            lo = max(v[a] - half_width, 0)
+            hi = min(v[a] + half_width + 1, response.shape[a])
+            sl = list(v)
+            sl[a] = slice(lo, hi)
+            r = (np.arange(lo, hi) - v[a]) * voxel_size[a]
+            ax.plot(
+                r,
+                response[tuple(sl)] / response[v],
+                ".-",
+                color=EXAMPLE_COLORS[i],
+                label=k,
+            )
+        ax.plot(
+            r_fine,
+            np.exp(-4 * math.log(2) * (r_fine / target_fwhm_mm) ** 2),
+            "k:",
+            label="Gaussian, target FWHM",
+        )
+        ax.axhline(0, color="0.5", lw=0.8)
+        ax.set_xlabel(f"{lab} (mm)")
+        ax.set_title(f"profile along {lab}")
+    axs[0].legend(fontsize="small")
+    return fig
+
+
+def show_images(
+    images, coords, *, vmin=0.0, vmax=None, cmap="Greys", probes=None, y_mm=20.0
+):
+    """transaxial (z = 0) and coronal (y = ``y_mm``: through the lungs, the
+    heart and the lesion) slice of every image (dict title -> NumPy image), with the
+    same grey scale; ``vmax`` None: the maximum of each image; ``probes``:
+    a dict name -> position (mm) of probes to mark (projected onto the
+    slices); ``coords``: the voxel centres (mm) along x, y and z"""
+    c = coords
+    ext = [c[0][0], c[0][-1], c[1][0], c[1][-1]]
+    ext_xz = [c[0][0], c[0][-1], c[2][0], c[2][-1]]
+    n = len(images)
+    fig, axs = plt.subplots(
+        2,
+        n,
+        figsize=(5.5 * n, 5.4),
+        layout="constrained",
+        squeeze=False,
+        height_ratios=[1, 0.75],
+    )
+    iz = len(c[2]) // 2
+    iy = int(np.argmin(np.abs(c[1] - y_mm)))
+    for j, (title, x) in enumerate(images.items()):
+        vm = float(np.max(x)) if vmax is None else vmax
+        kw = {"origin": "lower", "cmap": cmap, "vmin": vmin, "vmax": vm}
+        im = axs[0, j].imshow(x[:, :, iz].T, extent=ext, **kw)
+        axs[1, j].imshow(x[:, iy, :].T, extent=ext_xz, aspect="auto", **kw)
+        axs[0, j].set_title(title, fontsize="small")
+        axs[0, j].set_xlabel("x (mm)")
+        axs[0, j].set_ylabel("y (mm)")
+        axs[1, j].set_xlabel("x (mm)")
+        axs[1, j].set_ylabel("z (mm)")
+        fig.colorbar(im, ax=axs[:, j], shrink=0.6)
+        if probes:
+            for name, (px, py, pz) in probes.items():
+                mk = {"mfc": "none", "mec": EXAMPLE_COLORS[0], "ms": 8, "mew": 1.5}
+                axs[0, j].plot(px, py, "o", **mk)
+                axs[1, j].plot(px, pz, "o", **mk)
+                axs[0, j].annotate(
+                    name,
+                    (px, py),
+                    xytext=(4, 4),
+                    textcoords="offset points",
+                    color=EXAMPLE_COLORS[0],
+                    fontsize="x-small",
                 )
-                axs[row, j].set_xticks([])
-                axs[row, j].set_yticks([])
-            axs[0, j].set_title(k, fontsize="x-small")
-        axs[0, 0].set_ylabel("x-y", fontsize="small")
-        axs[1, 0].set_ylabel("x-z", fontsize="small")
-        return fig
+    axs[0, 0].annotate(
+        "transaxial (z = 0)",
+        (0.01, 1.08),
+        xycoords="axes fraction",
+        fontsize="small",
+    )
+    axs[1, 0].annotate(
+        f"coronal (y = {c[1][iy]:g} mm)",
+        (0.01, 1.04),
+        xycoords="axes fraction",
+        fontsize="small",
+    )
+    return fig
+
+
+def show_responses(response, probe_vox, voxel_size, half_width=10):
+    """the response around every probe (columns), transaxial (x-y) and
+    coronal (x-z) slice through the probe, normalised to its value there"""
+    names = list(probe_vox)
+    fig, axs = plt.subplots(
+        2, len(names), figsize=(1.4 * len(names), 3.2), layout="constrained"
+    )
+    w = (half_width + 0.5) * voxel_size[0]
+    for j, k in enumerate(names):
+        v = probe_vox[k]
+        sx = slice(v[0] - half_width, v[0] + half_width + 1)
+        sy = slice(v[1] - half_width, v[1] + half_width + 1)
+        sz = slice(max(v[2] - half_width, 0), v[2] + half_width + 1)
+        z = (np.arange(response.shape[2])[sz] - v[2]) * voxel_size[2]
+        for row, crop, e in (
+            (0, response[sx, sy, v[2]], [-w, w, -w, w]),
+            (
+                1,
+                response[sx, v[1], sz],
+                [
+                    -w,
+                    w,
+                    z[0] - 0.5 * voxel_size[2],
+                    z[-1] + 0.5 * voxel_size[2],
+                ],
+            ),
+        ):
+            axs[row, j].imshow(
+                crop.T / response[v],
+                origin="lower",
+                cmap="Greys",
+                vmin=-0.1,
+                vmax=1,
+                extent=e,
+            )
+            axs[row, j].set_xticks([])
+            axs[row, j].set_yticks([])
+        axs[0, j].set_title(k, fontsize="x-small")
+    axs[0, 0].set_ylabel("x-y", fontsize="small")
+    axs[1, 0].set_ylabel("x-z", fontsize="small")
+    return fig

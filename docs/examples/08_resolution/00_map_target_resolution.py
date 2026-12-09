@@ -49,13 +49,24 @@ forward model) and
 # 0. Setup
 # --------
 
+import builtins
 import math
 import time
 
 import matplotlib.pyplot as plt
 import numpy as np
 from mpl_toolkits.mplot3d.art3d import Path3DCollection
-from utils import LSF_BOX, ResolutionPhantom, map_lbfgsb, np_, osem
+from utils import (
+    LSF_BOX,
+    ResolutionPhantom,
+    map_lbfgsb,
+    np_,
+    osem,
+    show_images,
+    show_profiles,
+    show_resolution_per_axis,
+    show_responses,
+)
 
 from parallelproj._examples_utils import (
     iterations_for_device,
@@ -172,15 +183,17 @@ ax.set_title(
     f"{ring_spacing_mm:.3g} mm, crystals of {crystal_pitch_mm:.3g} mm",
     fontsize="medium",
 )
-plt.show()
 
 # %%
 # The crystals (LOR endpoints, grey) of the scanner and the image field of
 # view (red box); change the diameter, axial length, crystal pitch and ring
 # spacing in section 0 to see other scanners.  The phantom:
 
-ph.show_images({"activity": ph.x_true_np, "attenuation (1/mm)": ph.mu_np}, probes=True)
-plt.show()
+show_images(
+    {"activity": ph.x_true_np, "attenuation (1/mm)": ph.mu_np},
+    ph.coords,
+    probes=ph.probes,
+)
 
 # %%
 # 2. Why the resolution of MAP varies, and how to fix it
@@ -327,13 +340,13 @@ kappa0, a0, b0 = kappa_and_direction_factors(x_s0, s, obj0)
 # along y, so the prior must smooth more along x.  It is largest where the
 # body is wide and thin, and it changes little along z.
 
-ph.show_images(
+show_images(
     {"a (x vs y)": np_(a0), "b (diagonals)": np_(b0)},
+    ph.coords,
     vmin=-0.6,
     vmax=0.6,
     cmap="RdBu_r",
 )
-plt.show()
 
 # %%
 # 4. Calibration at the centre probe
@@ -420,25 +433,26 @@ for k in names:
         f"{k:16s}{'/'.join(f'{q:.1f}' for q in meas[k]):>18s}{'/'.join(f'{q:.1f}' for q in pred[k]):>20s}"
     )
 
-ph.show_resolution_per_axis(meas, pred, target_fwhm_mm)
-plt.show()
+show_resolution_per_axis(meas, pred, target_fwhm_mm)
 
 # %%
 # **The responses** around every probe, transaxial (x-y) and coronal (x-z)
 # slice: round in both, i.e. isotropic in 3D.
 
-ph.show_responses(response, PROBE_VOX)
-plt.show()
+show_responses(response, PROBE_VOX, voxel_size)
 
 # %%
 # **Profiles** through some of the probes, normalised to the value at the
 # probe, and the Gaussian of the target FWHM: close to a Gaussian in x, y and
 # z, also in the lung, in the arm and near the axial end.
 
-ph.show_profiles(
-    response, PROBE_VOX, ["centre", "lung", "arm", "axial end"], target_fwhm_mm
+show_profiles(
+    response,
+    PROBE_VOX,
+    ["centre", "lung", "arm", "axial end"],
+    voxel_size,
+    target_fwhm_mm,
 )
-plt.show()
 
 # %%
 # 6. Noisy data
@@ -469,14 +483,14 @@ x_final = np_(ph.smooth(x_map, post_fwhm)) / (
     fac * ph.scale
 )  # units of the true activity
 
-ph.show_images(
+show_images(
     {
         "true activity": ph.x_true_np,
         f"MAP + post-filter, {counts_low:.0e} counts": x_final,
     },
+    ph.coords,
     vmax=2.5,
 )
-plt.show()
 
 # %%
 # 7. Discussion: compared to post-smoothed MLEM
@@ -559,6 +573,11 @@ plt.show()
 #   inside the last ring.
 
 print(f"total time {(time.time() - T0) / 60:.1f} min")
+
+# show all figures when run as a script (``python ...``); IPython, Jupyter
+# and the documentation build display them themselves
+if not hasattr(builtins, "__IPYTHON__"):
+    plt.show()
 
 # %%
 # References
