@@ -7,164 +7,70 @@ It relies on two lower-level dependencies:
 - `libparallelproj <https://libparallelproj.readthedocs.io>`_ -- a compiled C++/CUDA library providing the core projector implementations
 - `parallelproj-core <https://libparallelproj.readthedocs.io>`_ -- a minimal Python interface to ``libparallelproj``
 
-Both ``libparallelproj`` and ``parallelproj-core`` are available on **conda-forge** and are documented at `libparallelproj.readthedocs.io <https://libparallelproj.readthedocs.io>`_.
+Both are installed automatically with ``parallelproj`` (from conda-forge, or
+from PyPI with pip) and are documented at
+`libparallelproj.readthedocs.io <https://libparallelproj.readthedocs.io>`_.
 
-.. note::
-    We strongly recommend installing ``parallelproj`` from **conda-forge**, which automatically pulls in the correct pre-compiled ``libparallelproj`` variant (CPU or CUDA) for your system.
+**Requirements:** Python ≥ 3.12 on Linux, macOS or Windows.  CUDA builds of
+the backend are available for NVIDIA GPUs on Linux and Windows.  Nothing needs
+to be compiled.
 
-**Requirements**
+Recommended: conda-forge
+^^^^^^^^^^^^^^^^^^^^^^^^
 
-- **Python ≥ 3.12**.
-- A platform for which ``libparallelproj`` is built on conda-forge (Linux, macOS and Windows; CUDA builds are available on the platforms supported by the feedstock). conda-forge selects the right build automatically; you do not need to compile anything yourself.
+We recommend installing ``parallelproj`` from **conda-forge** into a dedicated
+environment.  conda-forge automatically picks the right build of the backend:
+the CUDA build if your system has an NVIDIA GPU driver, the CPU build
+otherwise.  (``parallelproj`` and its backend are also on PyPI, but only as a
+backup for environments without conda such as Google Colab, see
+:ref:`installation-pip`.)  If you don't have ``conda`` yet, install
+`Miniforge <https://github.com/conda-forge/miniforge>`_ (a minimal conda
+installer configured for conda-forge).
 
-.. note::
-    ``parallelproj`` can also be installed with ``pip`` (from version 3.0), see
-    :ref:`installation-pip` -- e.g. on Google Colab or other systems without conda.
+.. code-block:: console
 
-.. tip::
+   $ conda create -n parallelproj -c conda-forge parallelproj
+   $ conda activate parallelproj
 
-   You can get **miniforge** (a minimal conda installer configured for conda-forge) `here <https://github.com/conda-forge/miniforge>`_.
-   Alternatively, `pixi <https://pixi.sh>`_ is a modern, cross-platform package manager built on conda-forge that handles environments automatically.
-   We recommend installing into a **dedicated virtual environment** regardless of the tool you choose.
+To use ``parallelproj`` with **PyTorch** or **CuPy** (e.g. to run on the GPU),
+add them to the environment:
 
-Default install (auto CUDA detection)
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.. code-block:: console
 
-The following commands create a new environment and install the package along with all required compiled libraries.
+   $ conda install -n parallelproj -c conda-forge pytorch
+   $ conda install -n parallelproj -c conda-forge cupy  # NVIDIA GPUs (Linux, Windows) only
 
-.. tab-set::
+**A specific CUDA version.**  To pin the CUDA version of the backend (e.g. to
+match an older driver), add ``cuda-version``:
 
-    .. tab-item:: mamba
+.. code-block:: console
 
-        .. code-block:: console
+   $ conda create -n parallelproj -c conda-forge parallelproj cuda-version=12.9
 
-           $ mamba create -n parallelproj -c conda-forge parallelproj
+**CPU only.**  To install the CPU build of the backend even on a machine with a
+GPU:
 
-    .. tab-item:: conda
+.. code-block:: console
 
-        .. code-block:: console
-
-           $ conda create -n parallelproj -c conda-forge parallelproj
-
-    .. tab-item:: pixi
-
-        Run the following from your project directory.  ``pixi`` ties the
-        environment to the directory rather than a global name.
-
-        .. code-block:: console
-
-           $ pixi init -c conda-forge
-           $ pixi add parallelproj
-
-After creation, activate the environment:
-
-.. tab-set::
-
-    .. tab-item:: mamba
-
-        .. code-block:: console
-
-           $ mamba activate parallelproj
-
-    .. tab-item:: conda
-
-        .. code-block:: console
-
-           $ conda activate parallelproj
-
-    .. tab-item:: pixi
-
-        .. code-block:: console
-
-           $ pixi shell
-
-.. tip::
-
-   To use ``parallelproj`` with **PyTorch** or **CuPy**, add them as extra dependencies:
-
-   .. tab-set::
-
-       .. tab-item:: mamba
-
-           .. code-block:: console
-
-              $ mamba create -n parallelproj -c conda-forge parallelproj pytorch
-
-           .. code-block:: console
-
-              $ mamba create -n parallelproj -c conda-forge parallelproj cupy
-
-       .. tab-item:: pixi
-
-           .. code-block:: console
-
-              $ pixi add pytorch
-
-           .. code-block:: console
-
-              $ pixi add cupy
-
-Force a specific CUDA build
-^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-If you need a particular CUDA toolkit version of ``libparallelproj``, you can pin it explicitly when creating the environment.
-Replace ``cuda129`` below with the CUDA version matching your system (e.g. ``cuda129``, ``cuda13``).
-
-.. tab-set::
-
-    .. tab-item:: mamba
-
-        .. code-block:: console
-
-           $ mamba create -n parallelproj-cuda129 -c conda-forge cuda-version=12.9 parallelproj
-
-    .. tab-item:: conda
-
-        .. code-block:: console
-
-           $ conda create -n parallelproj-cuda129 -c conda-forge cuda-version=12.9 parallelproj
-
-    .. tab-item:: pixi
-
-        .. code-block:: console
-
-           $ pixi add 'cuda-version=12.9' parallelproj
-
-Force a CPU-only build
-^^^^^^^^^^^^^^^^^^^^^^
-
-To explicitly install the CPU-only variant of ``libparallelproj`` (e.g. on a machine without a GPU):
-
-.. tab-set::
-
-    .. tab-item:: mamba
-
-        .. code-block:: console
-
-           $ mamba create -n parallelproj-cpu -c conda-forge parallelproj "libparallelproj=*=cpu*"
-
-    .. tab-item:: conda
-
-        .. code-block:: console
-
-           $ conda create -n parallelproj-cpu -c conda-forge parallelproj "libparallelproj=*=cpu*"
-
-    .. tab-item:: pixi
-
-        .. code-block:: console
-
-           $ pixi add 'libparallelproj=*=cpu*' parallelproj
+   $ conda create -n parallelproj -c conda-forge parallelproj "libparallelproj=*=cpu*"
 
 .. _installation-pip:
 
-Installing with pip
-^^^^^^^^^^^^^^^^^^^
+Backup: pip (e.g. Google Colab)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-conda-forge is the recommended route.  Where conda is not available (e.g. on
-`Google Colab <https://colab.research.google.com>`_), install ``parallelproj``
-from PyPI with **one** of the following extras, which select the compiled
-backend (the ``parallelproj-core*`` wheels of
-`libparallelproj <https://libparallelproj.readthedocs.io>`_):
+.. important::
+    We **strongly recommend conda-forge** (see above).  The PyPI packages are a
+    backup for environments without conda, mainly
+    `Google Colab <https://colab.research.google.com>`_: the pip wheels of the
+    backend cover fewer platforms than the conda-forge builds (no macOS on
+    Intel, CUDA only on Linux x86_64), and pip does not choose the CPU or CUDA
+    build for you.
+
+``parallelproj`` and its compiled backend (the ``parallelproj-core*`` wheels of
+`libparallelproj <https://libparallelproj.readthedocs.io>`_) are also on PyPI.
+Install ``parallelproj`` with **one** of the following extras, which select the
+backend:
 
 .. list-table::
    :header-rows: 1
@@ -219,5 +125,8 @@ First check that the backend imports and report whether it was compiled with CUD
    print(parallelproj_core.cuda_enabled)  # 1 = CUDA enabled, 0 = CPU only
 
 Then confirm that the full stack works end to end by building a small projector
-and running a forward and back projection (the same minimal example as the
-:doc:`quickstart`).
+and running a forward and back projection (the minimal example of the
+:doc:`quickstart`):
+
+.. literalinclude:: quickstart_minimal.py
+    :language: python

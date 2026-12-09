@@ -25,14 +25,16 @@ array libraries (e.g. numpy, cupy, **pytorch**) and devices (CPU and CUDA GPUs).
 
 ## Installation, Documentation & Examples (for users)
 
-`parallelproj` is distributed through **conda-forge** (recommended):
+We **strongly recommend** installing `parallelproj` from **conda-forge**, which picks the CPU
+or CUDA build of the compiled backend automatically:
 
 ```bash
-mamba create -n parallelproj -c conda-forge parallelproj
+conda create -n parallelproj -c conda-forge parallelproj
 ```
 
-and on PyPI, with the compiled backend chosen by an extra (CPU, or NVIDIA GPUs with a
-CUDA 12 / CUDA 13 driver):
+`parallelproj` and its backend are also on PyPI, as a backup for environments without conda
+(mainly Google Colab); the extra selects the backend (CPU, or NVIDIA GPUs with a CUDA 12 / 13
+driver):
 
 ```bash
 pip install "parallelproj[cpu]"      # or "parallelproj[cuda12]", "parallelproj[cuda13]"

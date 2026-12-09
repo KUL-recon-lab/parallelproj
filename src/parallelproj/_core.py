@@ -23,9 +23,10 @@ BACKEND_DISTRIBUTIONS = (
 
 INSTALL_HELP = """\
 parallelproj needs {missing}, which is not installed.
-Install parallelproj with its dependencies with one of:
+Install parallelproj with its dependencies:
 
-  conda install -c conda-forge parallelproj   # recommended: picks the CPU or CUDA build automatically
+  conda install -c conda-forge parallelproj   # strongly recommended: picks the CPU or CUDA build automatically
+or, if conda is not available (e.g. on Google Colab):
   pip install "parallelproj[cpu]"             # CPU
   pip install "parallelproj[cuda12]"          # NVIDIA GPU with a CUDA 12 driver (Linux x86_64)
   pip install "parallelproj[cuda13]"          # NVIDIA GPU with a CUDA 13 driver (>= 580, Linux x86_64)
