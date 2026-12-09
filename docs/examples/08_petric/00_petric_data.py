@@ -39,16 +39,17 @@ and
     This example needs a PETRIC data set and is **not run** when the
     documentation is built.  Download a data set, e.g. ::
 
-        python scripts/download_petric_data.py Mediso_NEMA_IQ --version 1 --outdir data
+        python scripts/download_petric_data.py Siemens_mMR_NEMA_IQ --version 1 --outdir data
 
     and set ``dataset_dir`` below to its directory (or the environment
     variable ``PARALLELPROJ_PETRIC_DATASETDIR``).  All data sets of
     PETRIC 1 and 2 are supported, non-TOF and TOF.  The default, the NEMA
-    image quality phantom of the Mediso AnyScan of PETRIC 1, is non-TOF
-    (fast to reconstruct) and has high counts (:math:`3.4 \\cdot 10^8`
-    prompts), so that the MAP problem of the challenge is not dominated by
-    noise.  (The data set of the same name in PETRIC 2 has 100 times fewer
-    counts.)  The helpers in `utils.py
+    image quality phantom of the Siemens mMR of PETRIC 1, is non-TOF (fast
+    to reconstruct), has enough counts (:math:`3.2 \\cdot 10^7` prompts)
+    for the MAP problem of the challenge, and its correction factors have
+    no visible errors of the detector normalisation (section 6).  The
+    PETRIC 2 versions of the phantom data sets have 10 to 100 times fewer
+    counts.  The helpers in `utils.py
     <https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/examples/08_petric/utils.py>`_
     (download it next to this file) read the data and convert the units.
 """
@@ -72,7 +73,7 @@ xp, dev = suggest_array_backend_and_device()
 # the directory of the data set: the environment variable
 # PARALLELPROJ_PETRIC_DATASETDIR if it is set, otherwise the default below
 # (adapt it to your download)
-dataset_dir = Path(os.environ.get("PARALLELPROJ_PETRIC_DATASETDIR", "data/Mediso_NEMA_IQ"))
+dataset_dir = Path(os.environ.get("PARALLELPROJ_PETRIC_DATASETDIR", "data/Siemens_mMR_NEMA_IQ"))
 
 # %%
 # 1. Read the data
@@ -295,17 +296,42 @@ if tof is not None:
 #
 # The relative residual :math:`(\sum y - \sum \bar y) / \sum \bar y` of
 # the full sinogram, summed over the planes (left: view against radial
-# bin) and over the views (right: plane against radial bin; for TOF data
-# also over the TOF bins).  The sums average out the Poisson noise, so
-# that systematic errors of the model become visible as structure: errors
-# of the normalisation show up as patterns of the detectors (diagonal lines
-# in the view-radial plane, or single planes), errors of the attenuation or
-# of a misaligned attenuation map follow the object's outline, and errors of
-# the scatter estimate show up in the tails outside the object, where the
-# data are only randoms and scatter.  The third panel shows the residuals
-# summed over the planes in units of their noise, :math:`(\sum y - \sum
-# \bar y) / \sqrt{\sum \bar y}`: values well above 3 are not noise.  (Bins whose model is below :math:`10^{-3}` of the
+# bin) and over the views (middle: plane against radial bin; for TOF data
+# also over the TOF bins), and the residual summed over the planes in
+# units of its noise, :math:`(\sum y - \sum \bar y) / \sqrt{\sum \bar y}`
+# (right: values well above 3 are not noise).  The sums average out the
+# Poisson noise, so that systematic errors of the model -- of the
+# correction factors :math:`m` and :math:`a` of the data set -- become
+# visible as structure.  (Bins whose model is below :math:`10^{-3}` of the
 # largest are not shown, e.g. the gaps between detectors.)
+#
+# **Reading the residuals.**  Typical patterns and their causes:
+#
+# - **Diagonal lines** in the sum over the planes (a lattice like that of
+#   the detector gaps in :math:`m`): the LORs of one detector or module lie
+#   on a diagonal of the view-radial plane, so the **detector
+#   normalisation** is wrong.  This is a high-frequency error: reconstructions
+#   turn it into streaks, which sharpen with the iterations.
+# - **Horizontal stripes** in the sum over the views: the efficiencies of
+#   single **planes** (axial normalisation) are wrong.
+# - **A bow-tie**: a region bounded by two sine curves that cross at one
+#   view.  It contains the LORs through a **straight structure** of the
+#   attenuation map that is wrong (too strong, too weak or shifted): the
+#   crossing is the view parallel to the structure, at its distance from
+#   the centre.  If its tip touches the outline of the object, the
+#   structure lies directly under the object: typically the **bed**.  On
+#   PET/MR scanners the bed and the coils are invisible to the MR and are
+#   added to the attenuation map from templates, a common source of such
+#   errors.  The error is low-frequency: a smooth bias near the structure.
+# - **Lines along the outline** of the object (a sine curve per edge): a
+#   blurred edge of the image -- e.g. by the prior of a MAP reference --
+#   or an attenuation map that is shifted with respect to the emission.
+# - **Offsets in the tails** outside the object, where the data are only
+#   randoms and scatter: a wrongly scaled scatter or randoms estimate.
+#
+# The PETRIC reference images solve the MAP problem with the same model,
+# so such errors do not affect a comparison with them, but they limit how
+# well any reconstruction can quantify the activity.
 #
 # Summing over all planes averages out the most noise.  To see whether a
 # pattern is in the direct planes or only in the oblique segments, sum

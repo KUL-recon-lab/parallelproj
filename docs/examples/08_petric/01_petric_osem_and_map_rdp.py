@@ -91,7 +91,7 @@ xp, dev = suggest_array_backend_and_device()
 # the directory of the data set: the environment variable
 # PARALLELPROJ_PETRIC_DATASETDIR if it is set, otherwise the default below
 # (adapt it to your download)
-dataset_dir = Path(os.environ.get("PARALLELPROJ_PETRIC_DATASETDIR", "data/Mediso_NEMA_IQ"))
+dataset_dir = Path(os.environ.get("PARALLELPROJ_PETRIC_DATASETDIR", "data/Siemens_mMR_NEMA_IQ"))
 
 # %%
 # 1. Settings
@@ -109,10 +109,10 @@ dataset_dir = Path(os.environ.get("PARALLELPROJ_PETRIC_DATASETDIR", "data/Mediso
 # :math:`\alpha_t = 3.5 / (1 + 0.01\, t)` (as in the winning PETRIC 2
 # submission), but there is no guarantee.
 #
-# On the default data set (Mediso AnyScan NEMA IQ of PETRIC 1) step size 1
-# is enough: after 5 SVRG epochs all metrics of section 7 are below the
-# thresholds of the challenge (RMSE whole object 0.002, RMSE background
-# 0.002, AEM 0.003), in about 10 s on a GPU (plus 3 s for OSEM).
+# On the Mediso AnyScan NEMA IQ data of PETRIC 1, step size 1 is enough:
+# after 5 SVRG epochs all metrics of section 7 are below the thresholds of
+# the challenge (RMSE whole object 0.002, RMSE background 0.002, AEM
+# 0.003), in about 10 s on a GPU (plus 3 s for OSEM).
 
 num_osem_epochs = 3
 post_filter_fwhm_mm = 5.0
@@ -333,9 +333,9 @@ fig.show()
 # start image.  The dashed lines are the thresholds of the challenge: an
 # algorithm "converged" when all metrics stay below them.  Data sets
 # without VOIs show the RMSE in the object instead.  Below: the objective
-# at the anchors (it must decrease).  On the Mediso NEMA IQ data the
-# metrics fall by about a factor 2 per epoch, and all three are below the
-# thresholds from epoch 5 on.
+# at the anchors (it must decrease).  On the Mediso NEMA IQ data of
+# PETRIC 1 the metrics fall by about a factor 2 per epoch, and all three
+# are below the thresholds from epoch 5 on.
 
 if data.reference is not None:
     thresholds = {"RMSE_whole_object": 0.01, "RMSE_background": 0.01, "AEM_VOI": 0.005}
