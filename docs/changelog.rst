@@ -408,14 +408,17 @@ Documentation
   ``00_map_target_resolution.py``, part of `#208
   <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_, `#215
   <https://github.com/KUL-recon-lab/parallelproj/issues/215>`_).  A 3D TOF
-  scanner (24 rings, 11.5 cm axial FOV) and a torso phantom with arms, lungs,
-  spine and a hot heart: a quadratic prior with :math:`\kappa` for uniform
+  scanner (24 rings, 11.5 cm axial FOV; resolution model, crystal pitch,
+  ring spacing and TOF can be changed to simulate other scanners) and a
+  torso phantom with arms, spine, lungs, liver and a hot heart that varies
+  along z: a quadratic prior with :math:`\kappa` for uniform
   resolution, direction-dependent in-plane pair weights from the Fisher
   information of groups of views and an axial weight, plus a Gaussian
   post-filter, calibrated with :mod:`parallelproj.resolution` for the same
   target resolution in x, y and z.  The resolution is predicted and measured
-  with probes at ten positions, and the approach is discussed against
-  post-smoothed MLEM.  The scanner, phantom, OSEM, the L-BFGS-B MAP solver,
+  with probes at twelve positions, and the approach is discussed against
+  post-smoothed MLEM, with a rule of thumb for which targets are reachable
+  relative to the scanner resolution.  The scanner, phantom, OSEM, the L-BFGS-B MAP solver,
   the probes and the figures are in ``08_resolution/utils.py``.  Not executed
   on Read the Docs (about two minutes on a GPU, hours on a CPU).
 

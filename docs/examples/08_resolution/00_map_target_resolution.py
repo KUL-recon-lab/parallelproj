@@ -49,6 +49,7 @@ forward model) and
 # 0. Setup
 # --------
 
+import math
 import time
 
 import matplotlib.pyplot as plt
@@ -77,6 +78,16 @@ T0 = time.time()
 
 target_fwhm_mm = 6.0  # target resolution in x, y and z
 voxel_mm = target_fwhm_mm / 3  # see section 7
+
+# scanner: change these to simulate other scanners (see section 7 for which
+# targets are reachable); the axial FOV stays at about 11.5 cm
+res_fwhm_mm = 4.0  # FWHM of the resolution model (data and reconstruction)
+crystal_pitch_mm = 16 / 3  # transaxial sampling: LOR endpoint spacing
+ring_spacing_mm = 5.0  # axial sampling
+tof_ps = 200.0  # TOF FWHM (0: non-TOF)
+num_rings = math.ceil(115.0 / ring_spacing_mm) + 1
+max_ring_difference = num_rings // 2 - 1
+
 map_fraction = 0.6  # the MAP stage alone aims at 0.6 x the target
 alpha_z = 0.75  # axial pairs at distance 2 (section 3)
 window_fwhm_mm = 60.0  # window of the local Fourier analysis
@@ -84,18 +95,33 @@ pilot_fwhm_mm = 8.0  # smoothing of the pilot image
 osem_epochs = 10  # pilot: OSEM with 14 subsets
 num_view_groups = 12  # groups of contiguous views (15 degrees each)
 counts_low = 3e6  # count level of the noisy data (section 6)
-num_evals = iterations_for_device(dev, cpu=5, gpu=100, what="L-BFGS-B evaluations")
+# closer to the scanner resolution, the MAP stage must recover more of the
+# high frequencies, which converge last (section 7)
+num_evals = iterations_for_device(
+    dev,
+    cpu=5,
+    gpu=100 if target_fwhm_mm >= 1.5 * res_fwhm_mm else 300,
+    what="L-BFGS-B evaluations",
+)
+if target_fwhm_mm < 1.25 * res_fwhm_mm:
+    print(
+        f"WARNING: a target of {target_fwhm_mm} mm is less than 1.25 x the "
+        f"resolution model ({res_fwhm_mm} mm): expect very slow convergence "
+        "and strong noise (section 7)"
+    )
 
 # %%
 # 1. Scanner, phantom, data and probes
 # ------------------------------------
 #
-# A 3D TOF scanner (600 mm diameter, 24 rings of 5 mm: an axial FOV of
-# 11.5 cm, ring differences up to 11, 200 ps TOF) and an elliptical torso
+# A 3D TOF scanner (by default: 600 mm diameter, crystals of 16/3 mm,
+# 24 rings of 5 mm: an axial FOV of 11.5 cm, ring differences up to 11,
+# 200 ps TOF, 4 mm FWHM resolution model; all set in section 0) and an
+# elliptical torso
 # (340 x 190 mm, tapering along z) with arms, spine, a hot heart, lungs that
 # end in the lower part of the FOV with a liver below them, and a small hot
-# lesion at the edge of a lung.  The voxels are isotropic, 2 mm (a third of the
-# target, see section 7).  The data are noise free (3e7 expected counts),
+# lesion at the edge of a lung.  The voxels are isotropic, a third of the
+# target (2 mm, see section 7).  The data are noise free (3e7 expected counts),
 # with scatter and randoms.
 #
 # The **probes** are single voxels with 1 x the local activity of the pilot
@@ -106,7 +132,17 @@ num_evals = iterations_for_device(dev, cpu=5, gpu=100, what="L-BFGS-B evaluation
 # base), in the lesion, next to the spine, in an arm, at the body edge, in
 # the liver, and in a plane 2 rings inside the last ring of the scanner.
 
-ph = ResolutionPhantom(xp, dev, voxel_mm=voxel_mm, tof_ps=200.0, res_fwhm_mm=4.0)
+ph = ResolutionPhantom(
+    xp,
+    dev,
+    voxel_mm=voxel_mm,
+    tof_ps=tof_ps,
+    res_fwhm_mm=res_fwhm_mm,
+    crystal_pitch_mm=crystal_pitch_mm,
+    num_rings=num_rings,
+    ring_spacing_mm=ring_spacing_mm,
+    max_ring_difference=max_ring_difference,
+)
 A, ybar, s, fov = ph.A, ph.ybar, ph.s, ph.fov
 img_shape, voxel_size = ph.img_shape, ph.voxel_size
 PROBE_VOX = ph.probe_voxels(ph.probes, LSF_BOX)
@@ -452,6 +488,34 @@ plt.show()
 #   1/2.4 of the target, the axial MAP resolution cannot be made equal to the
 #   in-plane one (the warning in section 4); the voxel size and the axial
 #   sampling of the scanner (ring spacing) both matter.
+# - **Which targets are reachable.**  The target is set relative to the
+#   resolution of the scanner, i.e. its resolution model (here
+#   :math:`R` = 4 mm FWHM) and its sampling (crystal pitch, ring spacing).
+#   With a Gaussian target :math:`G` and resolution model, the
+#   reconstruction has to restore every frequency by
+#   :math:`G(k) / R(k)`, which grows quickly as the target approaches
+#   :math:`R`; so do the noise and the number of iterations needed (for
+#   both MAP and MLEM).  A rough rule of thumb:
+#
+#   - target :math:`\geq 1.5 \, R` (6 mm here): stable, 100 L-BFGS-B
+#     evaluations suffice;
+#   - :math:`1.25 \, R` to :math:`1.5 \, R` (5 mm here): works, but needs
+#     more evaluations (300 for 5 mm) and gives visibly more noise; with too
+#     few evaluations the measured resolution stays wider than predicted;
+#   - :math:`1.1 \, R` to :math:`1.25 \, R`: only with many more
+#     iterations, and much noisier;
+#   - :math:`\leq R`: this is deconvolution, the noise and the iterations
+#     grow without bound: not reachable in practice.
+#
+#   The target should also not be (much) finer than the sampling of the data
+#   (crystal pitch and ring spacing; 5 mm targets work with 5.3 mm crystals
+#   and 5 mm rings), and the closer the target is to :math:`R`, the more a
+#   mismatch between the modelled and the true scanner resolution matters.
+#   Change ``res_fwhm_mm``, ``crystal_pitch_mm``, ``ring_spacing_mm`` and
+#   ``tof_ps`` in section 0 to try other scanners; a smaller crystal pitch
+#   or ring spacing gives more data and longer run times.
+#   If the measured resolution is wider than predicted, the reconstruction
+#   has not converged: increase ``num_evals``.
 # - **Slow convergence where the sensitivity is very low**, e.g. in the
 #   last planes of a long scanner; here the axial-end probe is 2 rings
 #   inside the last ring.

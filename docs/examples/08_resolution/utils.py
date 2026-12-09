@@ -40,10 +40,11 @@ def np_(x) -> np.ndarray:
 class ResolutionPhantom:
     """Scanner, torso phantom, forward model and noise-free data.
 
-    - scanner: 600 mm diameter, 336 LOR endpoints per ring, ``num_rings``
-      rings of ``ring_spacing_mm`` (default 24 x 5 mm: 11.5 cm between the
-      first and last ring centre), ring differences up to
-      ``max_ring_difference``, TOF with ``tof_ps`` FWHM (0: non-TOF);
+    - scanner: 600 mm diameter, 28 modules with LOR endpoints (crystals)
+      every ``crystal_pitch_mm`` (default 16/3 mm: 12 per module, 336 per
+      ring), ``num_rings`` rings of ``ring_spacing_mm`` (default 24 x 5 mm:
+      11.5 cm between the first and last ring centre), ring differences up
+      to ``max_ring_difference``, TOF with ``tof_ps`` FWHM (0: non-TOF);
     - image: isotropic voxels of ``voxel_mm``, covering the body
       transaxially and the scanner axially;
     - phantom: elliptical torso (340 x 190 mm at the centre, tapering by 8 %
@@ -67,6 +68,7 @@ class ResolutionPhantom:
         voxel_mm=2.0,
         tof_ps=200.0,
         res_fwhm_mm=4.0,
+        crystal_pitch_mm=16 / 3,
         counts=3e7,
         num_rings=24,
         ring_spacing_mm=5.0,
@@ -76,6 +78,10 @@ class ResolutionPhantom:
         self.xp, self.dev = xp, dev
         r_obj = 231.0  # radius (mm) of the body incl. the arms, plus 5 %
         z_ring = ring_spacing_mm * (num_rings - 1) / 2
+        if z_ring < 57.0:
+            raise ValueError("the axial FOV must be at least 114 mm (probes, liver)")
+        # crystals per module: a module is 64 mm wide (12 x 16/3 mm)
+        n_side = max(1, round(64.0 / crystal_pitch_mm))
         self.voxel_size = (voxel_mm,) * 3
         self.img_shape = (
             2 * math.ceil(228 / voxel_mm),
@@ -87,13 +93,14 @@ class ResolutionPhantom:
             dev,
             radius=300.0,
             num_sides=28,
-            num_lor_endpoints_per_side=12,
-            lor_spacing=16 / 3,
+            num_lor_endpoints_per_side=n_side,
+            lor_spacing=64.0 / n_side,
             ring_positions=xp.linspace(-z_ring, z_ring, num_rings, device=dev),
             symmetry_axis=2,
         )
         # radial bins: only those through the body
-        n_end, r_bin = 28 * 12, math.pi * 300.0 / (28 * 12)
+        n_end = 28 * n_side
+        r_bin = math.pi * 300.0 / n_end
         lor_desc = parallelproj.pet_lors.RegularPolygonPETLORDescriptor(
             scanner,
             parallelproj.pet_lors.Michelogram(
