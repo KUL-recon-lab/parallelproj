@@ -121,8 +121,10 @@ New features
   forward model; early-stopped post-smoothed OSEM and PETRIC's MAP problem
   (Poisson + relative difference prior with STIR's parameters converted to
   parallelproj units), solved with a few epochs of SVRG with the diagonal EM
-  preconditioner plus the majorizer curvature of the prior, started from the
-  OSEM image.  Gallery section ``08_petric``, after ``07_resolution``.
+  preconditioner plus the majorizer curvature of the prior (without it, SVRG
+  diverges on the mMR data) and the decaying step size of the winning PETRIC
+  2 submission, started from the OSEM image: below PETRIC's thresholds after
+  7 epochs on the default data set.  Gallery section ``08_petric``, after ``07_resolution``.
   Default data set: the Siemens mMR NEMA IQ phantom of PETRIC 1 (non-TOF,
   :math:`3.2 \cdot 10^7` prompts, no visible errors of the detector
   normalisation).  The data example also shows the residuals between the

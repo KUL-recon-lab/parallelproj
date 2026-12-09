@@ -103,26 +103,29 @@ dataset_dir = Path(os.environ.get("PARALLELPROJ_PETRIC_DATASETDIR", "data/Siemen
 # update :math:`t`.
 #
 # With the preconditioner of section 5, the step size 1 is the "natural"
-# (and safe) choice: for the data term alone, a step of size 1 from the
-# anchor is an EM update, and the curvature of the prior majorizes the
-# prior.  Larger steps that slowly decrease often converge faster, e.g.
-# :math:`\alpha_t = 3.5 / (1 + 0.01\, t)` (as in the winning PETRIC 2
-# submission), but there is no guarantee.
+# choice: for the data term alone, a step of size 1 from the anchor is an
+# EM update, and the curvature of the prior majorizes the prior.  Larger
+# steps that slowly decrease converge faster in practice, but there is no
+# guarantee.  We use :math:`\alpha_t = 3.5 / (1 + 0.01\, t)`, the
+# schedule of the winning PETRIC 2 submission.
 #
-# On the Mediso AnyScan NEMA IQ data of PETRIC 1, step size 1 is enough:
-# after 5 SVRG epochs all metrics of section 7 are below the thresholds of
-# the challenge (RMSE whole object 0.002, RMSE background 0.002, AEM
-# 0.003), in about 10 s on a GPU (plus 3 s for OSEM).
+# On the default data set (Siemens mMR NEMA IQ of PETRIC 1, GPU), all
+# metrics of section 7 are below the thresholds of the challenge after 7
+# SVRG epochs (RMSE whole object 0.002, RMSE background 0.002, AEM 0.005;
+# about 1 s per epoch), and they keep decreasing (0.0013, 0.0009, 0.0008
+# after 12 epochs).  With step size 1, the AEM is still 0.014 after 12
+# epochs.  Without the curvature of the prior in the preconditioner, SVRG
+# diverges on this data set with both step sizes.
 
 num_osem_epochs = 3
 post_filter_fwhm_mm = 5.0
 
-num_svrg_epochs = 6
+num_svrg_epochs = 8
 
 
 def step_size(t: int) -> float:
     """SVRG step size of update t"""
-    return 1.0  # faster, but not guaranteed: 3.5 / (1 + 0.01 * t)
+    return 3.5 / (1 + 0.01 * t)  # more conservative, but slower: 1.0
 
 
 # %%
@@ -237,7 +240,7 @@ print(f"beta {beta:.4g} (penalisation factor {data.penalisation_factor:.4g}), ep
 # (:func:`.diagonal_em_preconditioner`): the EM preconditioner plus the
 # separable majorizer curvature :math:`c` of the prior, updated at every
 # anchor.  Without the curvature, the steps are far too large where the
-# prior dominates (low sensitivity, low activity).  The prior costs no
+# prior dominates (low sensitivity, low activity), and SVRG diverges.  The prior costs no
 # projections and enters with its exact gradient (its terms of the
 # variance reduction cancel).  The objective is recorded at the anchors
 # (the data term comes for free with the gradients).
@@ -333,9 +336,8 @@ fig.show()
 # start image.  The dashed lines are the thresholds of the challenge: an
 # algorithm "converged" when all metrics stay below them.  Data sets
 # without VOIs show the RMSE in the object instead.  Below: the objective
-# at the anchors (it must decrease).  On the Mediso NEMA IQ data of
-# PETRIC 1 the metrics fall by about a factor 2 per epoch, and all three
-# are below the thresholds from epoch 5 on.
+# at the anchors (it must decrease).  On the mMR NEMA IQ data of PETRIC 1
+# all three metrics are below the thresholds from epoch 7 on.
 
 if data.reference is not None:
     thresholds = {"RMSE_whole_object": 0.01, "RMSE_background": 0.01, "AEM_VOI": 0.005}
