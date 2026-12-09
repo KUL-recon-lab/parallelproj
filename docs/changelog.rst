@@ -426,7 +426,8 @@ Documentation
   for which targets are reachable relative to the scanner resolution.  The
   scanner, phantom, OSEM, the L-BFGS-B MAP solver, the probes and the
   figures are in ``08_resolution/utils.py``.  Not executed on Read the Docs
-  (about five minutes on a GPU, hours on a CPU).
+  (on a GPU about 5 minutes for the brain scanner, 25 for the body scanner;
+  hours on a CPU).
 
 - **Shorter documentation build.** (`#169
   <https://github.com/KUL-recon-lab/parallelproj/issues/169>`_) The six slowest

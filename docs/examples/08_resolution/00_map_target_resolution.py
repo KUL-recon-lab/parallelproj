@@ -32,8 +32,10 @@ a hot heart and a liver.
 - the pros and cons compared to post-smoothed MLEM.
 
 **Runtime.** Five (nearly) converged MAP reconstructions of 200 ps TOF data
-(L-BFGS-B, 100 evaluations each) and a few minutes of calibration: about five
-minutes on a GPU, but hours on a CPU.  It is not executed in the online
+(L-BFGS-B, 100 evaluations each) and a few minutes of calibration: on a GPU
+about 5 minutes for the brain scanner and about 25 minutes for the body
+scanner (about 430 million TOF data bins), but hours on a CPU.  It is not
+executed in the online
 documentation: run it yourself.  It needs the helpers in ``utils.py``
 (scanner, phantom, OSEM, the MAP solver, probes and figures) from the same
 directory.
