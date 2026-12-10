@@ -253,7 +253,7 @@ fig.show()
 # while the other two models are mismatched.  TOF: 200 ps FWHM
 # (30 mm FWHM along the LOR).  The phantom is a warm ellipse (630 mm x 300 mm)
 # (attenuation of water) with point sources (one voxel, 31 times the
-# background) at 0 to 300 mm from the centre along x (the radial direction
+# background) at 50 to 300 mm from the centre along x (the radial direction
 # of the views with LORs along y), a hot (2:1) and a cold disk.
 
 tof_params = parallelproj.tof.TOFParameters(
@@ -270,7 +270,7 @@ body = (xf / 315) ** 2 + (yf / 150) ** 2 <= 1
 phantom = np.where(body, 1.0, 0.0)
 phantom[(xf + 110) ** 2 + (yf - 60) ** 2 <= 12**2] = 2.0  # hot disk (2:1)
 phantom[(xf + 110) ** 2 + (yf + 60) ** 2 <= 15**2] = 0.25  # cold disk
-point_x = np.array([0.5, 60.5, 120.5, 180.5, 240.5, 300.5])  # voxel centres
+point_x = np.array([50.5, 100.5, 150.5, 200.5, 250.5, 300.5])  # voxel centres
 point_y = 0.5
 point_activity = 30.0  # one voxel at 31 x the background
 
@@ -426,8 +426,8 @@ recons = {model: osem(model) for model in MODELS}
 # ---------
 #
 # Top: the reconstructions.  Bottom: the reconstructions (and the ground
-# truth) with the same Gaussian post-filter (:math:`\sigma` = 1.6 mm, the
-# width of the image Gaussian of model 2), so that all images have the
+# truth) with the same Gaussian post-filter (:math:`\sigma` = 1.3 mm, 0.8 times
+# the width of the image Gaussian of model 2), so that all images have the
 # same additional blurring and can be compared directly.  The post-filter
 # suppresses the highest frequencies, which the data barely determine,
 # and reduces the ringing at edges and points, but not the concentric
@@ -451,7 +451,7 @@ def smooth(img, sigma):
     return to_numpy_array(g(xp.asarray(img[:, :, None], dtype=xp.float32, device=dev)))[:, :, 0]
 
 
-sigma_post = sigma_gauss  # the same post-filter for all images
+sigma_post = 0.8 * sigma_gauss  # the same post-filter for all images
 smoothed = {"ground truth": smooth(x_true, sigma_post)}
 smoothed.update({model: smooth(img, sigma_post) for model, img in recons.items()})
 
