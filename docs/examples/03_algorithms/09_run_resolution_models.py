@@ -26,10 +26,9 @@ a resolution model and reconstructs them with three forward models:
    :math:`R_{\\mathrm{sino}}`.
 
 (:math:`M`: attenuation, :math:`P`: projector.)  Point sources at
-different distances from the centre in a warm background show the
-resolution (radial and tangential) and the position bias of every model;
-hot and cold disks show the recovery and the edge artefacts of resolution
-modelling.
+different distances from the centre in a warm background show how the
+resolution of every model changes across the FOV; a hot (2:1) and a cold
+disk show the recovery and the edge artefacts of resolution modelling.
 
 **You will learn**
 
@@ -249,9 +248,9 @@ fig.show()
 # resolution model can do, without the effects of noise and discretisation,
 # while the other two models are mismatched.  TOF: 200 ps FWHM
 # (30 mm FWHM along the LOR).  The phantom is a wide warm ellipse
-# (attenuation of water) with point sources at 0 to 250 mm from the centre
-# along x (the radial direction of the views with LORs along y), a hot
-# and a cold disk.
+# (attenuation of water) with point sources (one voxel, 31 times the
+# background) at 0 to 250 mm from the centre along x (the radial direction
+# of the views with LORs along y), a hot (2:1) and a cold disk.
 
 tof_params = parallelproj.tof.TOFParameters(
     num_tofbins=55, tofbin_width=12.0, sigma_tof=30.0 / 2.3548
@@ -265,11 +264,11 @@ x_mm = np.arange(n_vox) - (n_vox - 1) / 2  # voxel centres (mm)
 xf, yf = x_mm[:, None], x_mm[None, :]
 body = (xf / 275) ** 2 + (yf / 150) ** 2 <= 1
 phantom = np.where(body, 1.0, 0.0)
-phantom[(xf + 110) ** 2 + (yf - 60) ** 2 <= 12**2] = 4.0  # hot disk
+phantom[(xf + 110) ** 2 + (yf - 60) ** 2 <= 12**2] = 2.0  # hot disk (2:1)
 phantom[(xf + 110) ** 2 + (yf + 60) ** 2 <= 15**2] = 0.25  # cold disk
 point_x = np.array([0.5, 60.5, 120.5, 180.5, 250.5])  # voxel centres
 point_y = 0.5
-point_activity = 100.0  # activity of a point / activity of 1 mm^2 background
+point_activity = 30.0  # one voxel at 31 x the background
 
 
 def voxel_index(pos_mm):
@@ -503,96 +502,6 @@ def show_points(images, title):
 
 show_points(recons, "reconstructions")
 show_points({m: smoothed[m] for m in MODELS}, f"post-filtered (sigma = {sigma_post:.1f} mm)")
-
-# %%
-# 8. Resolution and position of the point sources
-# -----------------------------------------------
-#
-# FWHM of the radial (x) and tangential (y) profiles through every point
-# (background subtracted, linear interpolation at half maximum), the
-# radial width as the standard deviation (second moment of the profile
-# within +-10 mm, which also captures wide tails that the FWHM misses), and
-# the shift of the radial centroid from the true position.
-
-
-def fwhm(profile, dx=1.0):
-    p = profile - np.median(np.r_[profile[:3], profile[-3:]])
-    m = int(np.argmax(p))
-    half = 0.5 * p[m]
-    left = m - np.argmax(p[m::-1] < half)
-    right = m + np.argmax(p[m:] < half)
-    x_l = left + (half - p[left]) / (p[left + 1] - p[left])
-    x_r = right - 1 + (p[right - 1] - half) / (p[right - 1] - p[right])
-    return dx * (x_r - x_l)
-
-
-stats = {}
-for model, img in recons.items():
-    rows = []
-    for px in point_x:
-        i, jy = voxel_index(px), voxel_index(point_y)
-        patch = img[i - 10 : i + 11, jy - 10 : jy + 11]
-        ci, cj = np.unravel_index(np.argmax(patch), patch.shape)
-        rad, tan = patch[:, cj], patch[ci, :]
-        # centroid and std of the radial profile (background subtracted)
-        w = np.clip(rad - np.median(np.r_[rad[:3], rad[-3:]]), 0, None)
-        xr = x_mm[i - 10 : i + 11]
-        centroid = np.sum(w * xr) / np.sum(w)
-        std = np.sqrt(np.sum(w * (xr - centroid) ** 2) / np.sum(w))
-        rows.append((fwhm(rad), std, fwhm(tan), centroid - px))
-    stats[model] = np.array(rows)
-    print(f"{model:16s} " + "  ".join(
-        f"x={px:3.0f}: rad FWHM {a:3.1f} std {b:3.1f}, tan FWHM {c:3.1f}, shift {d:+4.1f}"
-        for px, (a, b, c, d) in zip(point_x, rows)))
-
-titles = ["radial FWHM (mm)", "radial std (mm)", "tangential FWHM (mm)", "radial shift (mm)"]
-fig, ax = plt.subplots(1, 4, figsize=(16, 3.8), layout="constrained")
-for c, (model, st) in enumerate(stats.items()):
-    for a, k, title in zip(ax, range(4), titles):
-        a.plot(point_x, st[:, k], "o-", color=EXAMPLE_COLORS[c], label=model)
-        a.set_title(title, fontsize="medium")
-        a.set_xlabel("distance from the centre (mm)")
-        a.grid(True, alpha=0.3)
-ax[0].legend()
-fig.show()
-
-# %%
-# With the small Gaussian, the radial width grows with the distance from
-# the centre (parallax).  Off-centre the point is not a blurred Gaussian
-# but a peak on wide, streaky tails (the mismatched model puts part of the
-# parallax blurring into artefacts), so its FWHM underestimates the
-# blurring; the standard deviation shows it.  The wider image Gaussian
-# gives smooth points, wider off-centre.  With the image + sinogram model
-# the width stays nearly constant.  The tangential FWHM is
-# hardly affected by parallax.  The shifts are small (below 1 mm) because
-# the LOR endpoints lie at the mean interaction depth.
-
-# %%
-# 9. Hot and cold disks: recovery and edge artefacts
-# --------------------------------------------------
-#
-# Profiles through the hot (y = +60 mm) and the cold disk (y = -60 mm),
-# of the reconstructions (solid) and the post-filtered reconstructions
-# (dashed).
-# Resolution modelling gives steeper edges, but it also tends to produce an
-# **overshoot at the edges** (Gibbs-like ringing): the forward model blurs,
-# so the data carry little information about the highest frequencies of a
-# sharp edge, and they are recovered with the wrong amplitude.  This edge
-# artefact grows with the width of the modelled resolution and with the
-# number of iterations.  The post-filter (dashed) reduces it.
-
-fig, ax = plt.subplots(1, 2, figsize=(12, 3.8), layout="constrained", sharey=True)
-for a, yd, title in zip(ax, [60.0, -60.0], ["hot disk", "cold disk"]):
-    jy = voxel_index(yd)
-    sl = slice(voxel_index(-150), voxel_index(-70))
-    a.step(x_mm[sl], x_true[sl, jy], where="mid", color="k", lw=2, label="ground truth")
-    for c, (model, img) in enumerate(recons.items()):
-        a.plot(x_mm[sl], img[sl, jy], "-", color=EXAMPLE_COLORS[c], label=model)
-        a.plot(x_mm[sl], smoothed[model][sl, jy], "--", color=EXAMPLE_COLORS[c], lw=1, label=f"{model}, post-filtered")
-    a.set_title(f"{title}, profile along x at y = {yd:.0f} mm", fontsize="medium")
-    a.set_xlabel("x (mm)")
-ax[1].legend(fontsize="small", loc="lower left", bbox_to_anchor=(1.01, 0.0))
-fig.show()
 
 # %%
 # Summary
