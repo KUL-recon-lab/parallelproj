@@ -3349,6 +3349,7 @@ class SinogramResolutionOperator(LinearOperator):
         # ---- axial kernels per plane group -------------------------------
         self._axial_kernels = None
         self._plane_groups = None
+        self._axial_dense = None
         if axial_kernels is not None:
             if plane_groups is None:
                 plane_groups = self.plane_groups_from_segments(lor_descriptor)
@@ -3416,56 +3417,65 @@ class SinogramResolutionOperator(LinearOperator):
             raise ValueError("the planes of a segment are not contiguous")
         return [slice(int(a), int(b)) for a, b in zip(starts, stops)]
 
-    def _matmul_last(self, x: Array, k: Array, transpose: bool) -> Array:
-        """``y[..., i] = sum_j k[i, j] x[..., j]`` along the last axis
-        (``transpose``: with the transposed kernel, for the adjoint)"""
-        xp = self._xp
+    @staticmethod
+    def _contract(xp, x: Array, k: Array, axis: int, transpose: bool) -> Array:
+        """``y[..., i, ...] = sum_j k[i, j] x[..., j, ...]`` along ``axis``
+        (``transpose``: with the transposed kernel, for the adjoint).
+
+        Reshapes ``x`` to ``(before, n, after)`` and uses one (batched)
+        matmul: no transposes of the data, and the result is C-ordered (the
+        projectors need C order)."""
         if k.dtype != x.dtype:
             k = xp.astype(k, x.dtype)
-        return xp.matmul(x, k if transpose else xp.matrix_transpose(k))
+        shape = tuple(x.shape)
+        n = shape[axis]
+        a = int(np.prod(shape[:axis], dtype=np.int64))
+        b = int(np.prod(shape[axis + 1 :], dtype=np.int64))
+        if b == 1:
+            # contracted axis is last: (a, n) @ k^T
+            y = xp.matmul(
+                xp.reshape(x, (a, n)), k if transpose else xp.matrix_transpose(k)
+            )
+        else:
+            y = xp.matmul(
+                xp.matrix_transpose(k) if transpose else k, xp.reshape(x, (a, n, b))
+            )
+        return xp.reshape(y, shape)
 
     def _radial(self, x: Array, transpose: bool) -> Array:
         xp = self._xp
-        nd = x.ndim
-        # view axis first, radial axis last
-        rest = [a for a in range(nd) if a not in (self._view_axis, self._rad_axis)]
-        order = [self._view_axis] + rest + [self._rad_axis]
-        xt = xp.permute_dims(x, tuple(order))
+        ax = self._rad_axis
+        if len(self._radial_blocks) == 1:
+            # one kernel for all views
+            return self._contract(xp, x, self._radial_blocks[0][1], ax, transpose)
+
+        # view classes: blocks of views with the same kernel (gather along the
+        # view axis -> contract -> concat -> inverse gather)
+        vax = self._view_axis
         if self._radial_perm is not None:
-            xt = xp.take(xt, self._radial_perm, axis=0)
+            x = xp.take(x, self._radial_perm, axis=vax)
         parts = []
         start = 0
         for n, k in self._radial_blocks:
-            parts.append(self._matmul_last(xt[start : start + n, ...], k, transpose))
+            idx = (slice(None),) * vax + (slice(start, start + n), ...)
+            parts.append(self._contract(xp, x[idx], k, ax, transpose))
             start += n
-        yt = parts[0] if len(parts) == 1 else xp.concat(parts, axis=0)
+        y = xp.concat(parts, axis=vax)
         if self._radial_inv_perm is not None:
-            yt = xp.take(yt, self._radial_inv_perm, axis=0)
-        inv = np.argsort(order)
-        return self._c_order(xp.permute_dims(yt, tuple(int(i) for i in inv)))
+            y = xp.take(y, self._radial_inv_perm, axis=vax)
+        return y
 
     def _axial(self, x: Array, transpose: bool) -> Array:
         xp = self._xp
-        nd = x.ndim
         ax = self._plane_axis
-        # plane axis last
-        order = [a for a in range(nd) if a != ax] + [ax]
-        inv = tuple(int(i) for i in np.argsort(order))
-        xt = xp.permute_dims(x, tuple(order))
+        if self._axial_dense is not None:
+            # block-diagonal matrix of all groups: one contraction
+            return self._contract(xp, x, self._axial_dense, ax, transpose)
         parts = []
         for g, k in zip(self._plane_groups, self._axial_kernels):
-            xg = xt[..., g]
-            if k is None:
-                parts.append(xg)
-                continue
-            parts.append(self._matmul_last(xg, k, transpose))
-        yt = parts[0] if len(parts) == 1 else xp.concat(parts, axis=-1)
-        return self._c_order(xp.permute_dims(yt, inv))
-
-    def _c_order(self, x: Array) -> Array:
-        """C-ordered copy of a permuted array (the projectors need C order);
-        flattening a non C-ordered array copies it in C order"""
-        return self._xp.reshape(self._xp.reshape(x, (-1,)), x.shape)
+            xg = x[(slice(None),) * ax + (g, ...)]
+            parts.append(xg if k is None else self._contract(xp, xg, k, ax, transpose))
+        return xp.concat(parts, axis=ax)
 
     # ------------------------------------------------------------------
     # LinearOperator interface
