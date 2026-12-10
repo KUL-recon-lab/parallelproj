@@ -16,8 +16,10 @@ FOV, and the response is asymmetric (shifted).
 This example simulates TOF data of a scanner with 80 cm diameter with such
 a resolution model and reconstructs them with three forward models:
 
-1. **no resolution model**: :math:`A = M P`,
-2. a shift-invariant **image-based Gaussian**: :math:`A = M P G`,
+1. a **small image-based Gaussian** (only the shift-invariant image part of
+   the simulation model): :math:`A = M P G_{\\mathrm{small}}`,
+2. a wider shift-invariant **image-based Gaussian**, matched to the total
+   resolution in the centre of the FOV: :math:`A = M P G`,
 3. the **image + sinogram** model used to simulate the data:
    :math:`A = M R_{\\mathrm{sino}} P R_{\\mathrm{img}}` with the
    shift-variant :class:`.SinogramResolutionOperator`
@@ -203,11 +205,48 @@ ax[1].legend()
 fig.show()
 
 # %%
+# The kernel matrix ``k[out, in]`` itself: the full matrix (311 x 311
+# radial bins) is a narrow band around the diagonal.  The zooms on
+# 41 x 41 bins show the narrow kernel in the centre and the wider,
+# asymmetric kernel near the edge of the FOV.  Applying it to a sinogram
+# blurs every view along the radial axis (right: a narrow radial profile at
+# s = 250 mm, e.g. of a point source, before and after the kernel).
+
+fig, ax = plt.subplots(1, 4, figsize=(15, 3.6), layout="constrained")
+ax[0].imshow(k_sino, cmap="Greys", vmax=0.3 * k_sino.max())
+ax[0].set_title("full kernel matrix", fontsize="medium")
+for a, r in zip(ax[1:3], [0, 250]):
+    j = int(np.argmin(np.abs(s_rad - r)))
+    sl = slice(j - 20, j + 21)
+    a.imshow(
+        k_sino[sl, sl],
+        cmap="Greys",
+        extent=[j - 20.5, j + 20.5, j + 20.5, j - 20.5],
+    )
+    a.set_title(f"zoom at s = {s_rad[j]:.0f} mm", fontsize="medium")
+for a in ax[:3]:
+    a.set_xlabel("input radial bin")
+    a.set_ylabel("output radial bin")
+j = int(np.argmin(np.abs(s_rad - 250)))
+sl = slice(j - 12, j + 13)
+profile = np.exp(-0.5 * ((s_rad - s_rad[j]) / 1.0) ** 2)
+profile /= profile.sum()
+ax[3].plot(s_rad[sl], profile[sl], ".-", color=EXAMPLE_COLORS[0], label="profile")
+ax[3].plot(s_rad[sl], (k_sino @ profile)[sl], ".-", color=EXAMPLE_COLORS[1], label="kernel @ profile")
+ax[3].set_xlabel("s (mm)")
+ax[3].set_title("a radial profile at s = 250 mm", fontsize="medium")
+ax[3].legend()
+fig.show()
+
+# %%
 # 3. Image grids, TOF and phantom
 # -------------------------------
 #
-# The data are simulated on a 1 mm grid and reconstructed on a 2 mm grid
-# (different projectors, to avoid an "inverse crime").  TOF: 200 ps FWHM
+# Data and reconstructions use the same grid of 1 mm voxels, and the data
+# are noise-free (below).  The image + sinogram model is then *exactly* the
+# model of the simulation (an "inverse crime"): it shows the best a correct
+# resolution model can do, without the effects of noise and discretisation,
+# while the other two models are mismatched.  TOF: 200 ps FWHM
 # (30 mm FWHM along the LOR).  The phantom is a wide warm ellipse
 # (attenuation of water) with point sources at 0 to 250 mm from the centre
 # along x (the radial direction of the views with LORs along y), a hot
@@ -216,32 +255,32 @@ fig.show()
 tof_params = parallelproj.tof.TOFParameters(
     num_tofbins=55, tofbin_width=12.0, sigma_tof=30.0 / 2.3548
 )
-n_fine, n_rec = 580, 290
-proj_fine = parallelproj.projectors.RegularPolygonPETProjector(
-    lor_desc, img_shape=(n_fine, n_fine, 1), voxel_size=(1.0, 1.0, 1.0)
-)
+n_vox = 580  # 1 mm voxels
 proj = parallelproj.projectors.RegularPolygonPETProjector(
-    lor_desc, img_shape=(n_rec, n_rec, 1), voxel_size=(2.0, 2.0, 2.0)
+    lor_desc, img_shape=(n_vox, n_vox, 1), voxel_size=(1.0, 1.0, 1.0)
 )
 
-xf = (np.arange(n_fine) - (n_fine - 1) / 2)[:, None]  # voxel centres (mm)
-yf = (np.arange(n_fine) - (n_fine - 1) / 2)[None, :]
+x_mm = np.arange(n_vox) - (n_vox - 1) / 2  # voxel centres (mm)
+xf, yf = x_mm[:, None], x_mm[None, :]
 body = (xf / 275) ** 2 + (yf / 150) ** 2 <= 1
 phantom = np.where(body, 1.0, 0.0)
 phantom[(xf + 110) ** 2 + (yf - 60) ** 2 <= 12**2] = 4.0  # hot disk
 phantom[(xf + 110) ** 2 + (yf + 60) ** 2 <= 15**2] = 0.25  # cold disk
-point_x = np.array([0.5, 60.5, 120.5, 180.5, 250.5])  # fine voxel centres
+point_x = np.array([0.5, 60.5, 120.5, 180.5, 250.5])  # voxel centres
 point_y = 0.5
 point_activity = 100.0  # activity of a point / activity of 1 mm^2 background
-for px in point_x:
-    phantom[int(round(px + (n_fine - 1) / 2)), int(round(point_y + (n_fine - 1) / 2))] += point_activity
-x_true_fine = xp.asarray(phantom[:, :, None], dtype=xp.float32, device=dev)
-# ground truth on the reconstruction grid (mean of 2 x 2 fine voxels)
-x_true = phantom.reshape(n_rec, 2, n_rec, 2).mean((1, 3))
 
-# attenuation (water) on both grids; the attenuation sinogram has no TOF axis
-att_sino = xp.exp(-proj_fine(xp.asarray(0.0096 * body[:, :, None], dtype=xp.float32, device=dev)))
-proj_fine.tof_parameters = tof_params
+
+def voxel_index(pos_mm):
+    return int(round(pos_mm + (n_vox - 1) / 2))
+
+
+for px in point_x:
+    phantom[voxel_index(px), voxel_index(point_y)] += point_activity
+x_true = phantom
+
+# attenuation (water); the attenuation sinogram has no TOF axis
+att_sino = xp.exp(-proj(xp.asarray(0.0096 * body[:, :, None], dtype=xp.float32, device=dev)))
 proj.tof_parameters = tof_params
 num_tof = tof_params.num_tofbins
 
@@ -250,8 +289,19 @@ num_tof = tof_params.num_tofbins
 # ---------------------------------------------
 #
 # ``forward_model`` builds :math:`A` for the views of a subset.  The
-# sinogram model gets the same ``views`` as the subset projector.  The
-# shift-invariant Gaussian of model 2 has the width of the total response
+# sinogram model gets the same ``views`` as the subset projector.
+#
+# Model 1 uses only the image Gaussian of the simulation model
+# (:math:`\sigma` = 1 mm).  We do not reconstruct without any resolution
+# model: with the Joseph projector, voxels (1 mm) much smaller than the
+# spacing of the LORs in a view (about 2 mm) are missed by some LORs, so
+# the sensitivity of a subset of views varies strongly from voxel to voxel
+# (and can be zero), and the reconstruction shows sampling artefacts.  A
+# Gaussian with :math:`\sigma` of about one voxel or more couples
+# neighbouring voxels and removes these artefacts; a Gaussian with
+# 1 mm FWHM is not enough.
+#
+# The shift-invariant Gaussian of model 2 has the width of the total response
 # in the centre of the FOV: :math:`\sigma^2 = \sigma_{\mathrm{img}}^2 +
 # \sigma_{\mathrm{sino}}^2(s = 0)` (about 1.4 mm).
 
@@ -261,7 +311,7 @@ sigma_gauss = float(np.sqrt(sigma_img**2 + var_sino_centre))
 print(f"sigma of the shift-invariant Gaussian (model 2): {sigma_gauss:.2f} mm")
 
 MODELS = {
-    "no resolution model": dict(img_sigma=None, sino=False),
+    "small Gaussian": dict(img_sigma=sigma_img, sino=False),
     "image Gaussian": dict(img_sigma=sigma_gauss, sino=False),
     "image + sinogram": dict(img_sigma=sigma_img, sino=True),
 }
@@ -302,20 +352,19 @@ def forward_model(p, img_sigma, sino, views=None, sl_non_tof=None):
 # 5. Simulated data
 # -----------------
 #
-# The data are simulated with the image + sinogram model on the fine grid,
-# scaled to about 40 million true counts (a high-count 2D slice, so that the
-# resolution effects are not hidden by noise), plus a constant contamination
-# (scatter and randoms) of 30 % of the mean of the trues, and Poisson noise.
+# The data are simulated with the image + sinogram model, plus a constant
+# contamination (scatter and randoms) of 30 % of the mean of the trues.
+# We reconstruct the **noise-free** data (the expectation): the differences
+# between the models are then caused by the resolution models alone, not by
+# noise.  With real (noisy) data, resolution modelling also changes the
+# noise (smoother at the same number of iterations, but correlated over
+# larger distances).
 
-a_true = forward_model(proj_fine, sigma_img, True)
-trues = a_true(x_true_fine)
-scale = 4e7 / float(xp.sum(trues))
-trues = trues * scale
-x_true *= scale  # same units as the reconstructions
+a_true = forward_model(proj, sigma_img, True)
+trues = a_true(xp.asarray(x_true[:, :, None], dtype=xp.float32, device=dev))
 contamination = xp.full(trues.shape, 0.3 * float(xp.mean(trues)), dtype=xp.float32, device=dev)
-rng = np.random.default_rng(1)
-y = xp.asarray(rng.poisson(to_numpy_array(trues + contamination)), dtype=xp.float32, device=dev)
-print(f"total counts {float(xp.sum(y)):.3g}, TOF sinogram {tuple(y.shape)}")
+y = trues + contamination
+print(f"TOF sinogram {tuple(y.shape)}")
 del trues
 
 # %%
@@ -324,9 +373,8 @@ del trues
 #
 # OSEM (see :ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py`)
 # with the same subsets, iterations and start image for all models.
-# Resolution modelling slows down the convergence (high spatial frequencies
-# are recovered slowly), so it needs more iterations than a reconstruction
-# without resolution model.
+# Wider resolution models slow down the convergence (high spatial
+# frequencies are recovered slowly), so they need more iterations.
 
 num_subsets = 34
 num_epochs = iterations_for_device(dev, cpu=10, gpu=40, what="epochs")
@@ -342,10 +390,9 @@ def osem(model):
     ]
     proj.clear_cached_lor_endpoints()
     ones = xp.ones(proj.in_shape, dtype=xp.float32, device=dev)
-    sens = [
-        xp.where(fov_mask, op.adjoint(xp.ones(op.out_shape, dtype=xp.float32, device=dev)), ones)
-        for op in linops
-    ]
+    sens = [op.adjoint(xp.ones(op.out_shape, dtype=xp.float32, device=dev)) for op in linops]
+    # voxels outside the FOV (no LOR) are not updated
+    sens = [xp.where(sk > 0, sk, ones) for sk in sens]
     x = xp.where(fov_mask, ones, xp.zeros_like(ones))
     for it in range(num_epochs):
         print(f"{model}: epoch {it + 1:3d} / {num_epochs}", end="\r")
@@ -365,7 +412,7 @@ recons = {model: osem(model) for model in MODELS}
 # Same colour scale for all images (saturated in the point sources).
 
 vmax = 2.5 * float(np.median(x_true[x_true > 0]))
-ext = [-n_rec, n_rec, -n_rec, n_rec]  # mm
+ext = [-n_vox / 2, n_vox / 2, -n_vox / 2, n_vox / 2]  # mm
 fig, ax = plt.subplots(1, 4, figsize=(15, 3.2), layout="constrained")
 for a, (title, img) in zip(ax, [("ground truth", x_true), *recons.items()]):
     a.imshow(img.T, cmap="Greys", vmin=0, vmax=vmax, origin="lower", extent=ext)
@@ -376,13 +423,9 @@ for a, (title, img) in zip(ax, [("ground truth", x_true), *recons.items()]):
 fig.show()
 
 # %%
-# With resolution modelling, the noise in the background is smoother (after
-# the same number of iterations): the forward model blurs, so the high
-# spatial frequencies of the noise are recovered more slowly.
-#
-# Zoom on the point sources (each with its own colour scale): without
-# resolution model, the points are wide and, off-centre, elongated in the
-# radial direction (x).  The image Gaussian sharpens all points by the same
+# Zoom on the point sources (each with its own colour scale): with the
+# small Gaussian, the points are wide and, off-centre, elongated in the
+# radial direction (x).  The wider image Gaussian sharpens all points by the same
 # amount: matched to the centre, it cannot remove the radial elongation
 # off-centre.  The image + sinogram model recovers small, round points
 # everywhere.
@@ -390,9 +433,8 @@ fig.show()
 fig, ax = plt.subplots(len(MODELS), len(point_x), figsize=(13, 7.5), layout="constrained")
 for r, (model, img) in enumerate(recons.items()):
     for c, px in enumerate(point_x):
-        i = int(np.floor(px / 2 + n_rec / 2))
-        jy = int(np.floor(point_y / 2 + n_rec / 2))
-        patch = img[i - 8 : i + 9, jy - 8 : jy + 9]
+        i, jy = voxel_index(px), voxel_index(point_y)
+        patch = img[i - 10 : i + 11, jy - 10 : jy + 11]
         ax[r, c].imshow(patch.T, cmap="Greys", origin="lower")
         ax[r, c].set_xticks([])
         ax[r, c].set_yticks([])
@@ -407,11 +449,13 @@ fig.show()
 # -----------------------------------------------
 #
 # FWHM of the radial (x) and tangential (y) profiles through every point
-# (background subtracted, linear interpolation at half maximum, on the 2 mm
-# grid), and the shift of the radial centroid from the true position.
+# (background subtracted, linear interpolation at half maximum), the
+# radial width as the standard deviation (second moment of the profile
+# within +-10 mm, which also captures wide tails that the FWHM misses), and
+# the shift of the radial centroid from the true position.
 
 
-def fwhm(profile, dx=2.0):
+def fwhm(profile, dx=1.0):
     p = profile - np.median(np.r_[profile[:3], profile[-3:]])
     m = int(np.argmax(p))
     half = 0.5 * p[m]
@@ -426,23 +470,25 @@ stats = {}
 for model, img in recons.items():
     rows = []
     for px in point_x:
-        i = int(np.floor(px / 2 + n_rec / 2))
-        jy = int(np.floor(point_y / 2 + n_rec / 2))
-        patch = img[i - 8 : i + 9, jy - 8 : jy + 9]
+        i, jy = voxel_index(px), voxel_index(point_y)
+        patch = img[i - 10 : i + 11, jy - 10 : jy + 11]
         ci, cj = np.unravel_index(np.argmax(patch), patch.shape)
         rad, tan = patch[:, cj], patch[ci, :]
-        # centroid of +-3 voxels around the maximum (background subtracted)
-        win = slice(max(ci - 3, 0), ci + 4)
-        w = np.clip(rad[win] - np.median(rad), 0, None)
-        x_mm = (np.arange(i - 8, i + 9)[win] - n_rec / 2 + 0.5) * 2.0
-        shift = np.sum(w * x_mm) / np.sum(w) - px
-        rows.append((fwhm(rad), fwhm(tan), shift))
+        # centroid and std of the radial profile (background subtracted)
+        w = np.clip(rad - np.median(np.r_[rad[:3], rad[-3:]]), 0, None)
+        xr = x_mm[i - 10 : i + 11]
+        centroid = np.sum(w * xr) / np.sum(w)
+        std = np.sqrt(np.sum(w * (xr - centroid) ** 2) / np.sum(w))
+        rows.append((fwhm(rad), std, fwhm(tan), centroid - px))
     stats[model] = np.array(rows)
-    print(f"{model:22s}  " + "  ".join(f"x={px:3.0f}: FWHM rad {a:4.1f} tan {b:4.1f} shift {c:+4.1f}" for px, (a, b, c) in zip(point_x, rows)))
+    print(f"{model:16s} " + "  ".join(
+        f"x={px:3.0f}: rad FWHM {a:3.1f} std {b:3.1f}, tan FWHM {c:3.1f}, shift {d:+4.1f}"
+        for px, (a, b, c, d) in zip(point_x, rows)))
 
-fig, ax = plt.subplots(1, 3, figsize=(14, 3.8), layout="constrained")
+titles = ["radial FWHM (mm)", "radial std (mm)", "tangential FWHM (mm)", "radial shift (mm)"]
+fig, ax = plt.subplots(1, 4, figsize=(16, 3.8), layout="constrained")
 for c, (model, st) in enumerate(stats.items()):
-    for a, k, title in zip(ax, range(3), ["radial FWHM (mm)", "tangential FWHM (mm)", "radial shift (mm)"]):
+    for a, k, title in zip(ax, range(4), titles):
         a.plot(point_x, st[:, k], "o-", color=EXAMPLE_COLORS[c], label=model)
         a.set_title(title, fontsize="medium")
         a.set_xlabel("distance from the centre (mm)")
@@ -451,19 +497,21 @@ ax[0].legend()
 fig.show()
 
 # %%
-# The radial FWHM grows with the distance from the centre without
-# resolution model (parallax), less with the image Gaussian, and stays
-# nearly constant with the image + sinogram model.  The tangential FWHM is
-# hardly affected by parallax.  The shifts are small (below the voxel size
-# and the noise) because the LOR endpoints lie at the mean interaction
-# depth.
+# With the small Gaussian, the radial width grows with the distance from
+# the centre (parallax).  Off-centre the point is not a blurred Gaussian
+# but a peak on wide, streaky tails (the mismatched model puts part of the
+# parallax blurring into artefacts), so its FWHM underestimates the
+# blurring; the standard deviation shows it.  The wider image Gaussian
+# gives smooth points, wider off-centre.  With the image + sinogram model
+# the width stays nearly constant.  The tangential FWHM is
+# hardly affected by parallax.  The shifts are small (below 1 mm) because
+# the LOR endpoints lie at the mean interaction depth.
 
 # %%
 # 9. Hot and cold disks: recovery and edge artefacts
 # --------------------------------------------------
 #
-# Profiles through the hot (y = +60 mm) and the cold disk (y = -60 mm),
-# averaged over 5 rows (10 mm) to reduce the noise.
+# Profiles through the hot (y = +60 mm) and the cold disk (y = -60 mm).
 # Resolution modelling gives steeper edges, but it also tends to produce an
 # **overshoot at the edges** (Gibbs-like ringing): the forward model blurs,
 # so the data carry little information about the highest frequencies of a
@@ -472,16 +520,14 @@ fig.show()
 # number of iterations; for these large disks and few iterations it is
 # small.
 
-x_mm = (np.arange(n_rec) - n_rec / 2 + 0.5) * 2.0
 fig, ax = plt.subplots(1, 2, figsize=(12, 3.8), layout="constrained", sharey=True)
 for a, yd, title in zip(ax, [60.0, -60.0], ["hot disk", "cold disk"]):
-    jy = int(np.floor(yd / 2 + n_rec / 2))
-    rows = slice(jy - 2, jy + 3)
-    sl = slice(int(np.floor(-150 / 2 + n_rec / 2)), int(np.floor(-70 / 2 + n_rec / 2)))
-    a.step(x_mm[sl], x_true[sl, rows].mean(1), where="mid", color="k", lw=2, label="ground truth")
+    jy = voxel_index(yd)
+    sl = slice(voxel_index(-150), voxel_index(-70))
+    a.step(x_mm[sl], x_true[sl, jy], where="mid", color="k", lw=2, label="ground truth")
     for c, (model, img) in enumerate(recons.items()):
-        a.plot(x_mm[sl], img[sl, rows].mean(1), ".-", color=EXAMPLE_COLORS[c], label=model)
-    a.set_title(f"{title}, profile along x at y = {yd:.0f} +- 4 mm", fontsize="medium")
+        a.plot(x_mm[sl], img[sl, jy], "-", color=EXAMPLE_COLORS[c], label=model)
+    a.set_title(f"{title}, profile along x at y = {yd:.0f} mm", fontsize="medium")
     a.set_xlabel("x (mm)")
 ax[0].legend()
 fig.show()
@@ -490,10 +536,13 @@ fig.show()
 # Summary
 # -------
 #
-# - Without resolution model, the point sources are wide; off-centre they
-#   are elongated radially (parallax).  With LOR endpoints on the crystal
+# - With only the small image Gaussian, the point sources are wide;
+#   off-centre they are elongated radially (parallax).  With LOR endpoints on the crystal
 #   face they would also be shifted towards the centre; putting the LOR
 #   endpoints at the mean interaction depth removes most of the shift.
+# - The image + sinogram model is the exact model of these (noise-free)
+#   data; with real data it is only an approximation of the scanner, and
+#   noise limits the resolution that can be recovered.
 # - A shift-invariant image Gaussian sharpens the reconstruction
 #   everywhere by the same amount.  Matched to the centre, it cannot
 #   correct the radial parallax blurring off-centre.
@@ -501,6 +550,9 @@ fig.show()
 #   recovers the resolution in the whole FOV -- if it matches the scanner.
 #   Like all resolution models, it slows down the convergence and produces
 #   edge overshoot, which grows with the number of iterations.
+# - With the Joseph projector, voxels much smaller than the LOR spacing
+#   need an image-based Gaussian (about one voxel or wider) for a stable
+#   reconstruction.
 #
 # .. seealso::
 #

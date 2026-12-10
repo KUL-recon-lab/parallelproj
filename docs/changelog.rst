@@ -70,9 +70,9 @@ New features
   subsets, and both sinogram LOR descriptors, and has an exact adjoint.
   New example
   :ref:`sphx_glr_auto_examples_03_algorithms_09_run_resolution_models.py`:
-  reconstruction of 200 ps TOF data of an 80 cm scanner without resolution
-  model, with an image-based Gaussian, and with image + sinogram resolution
-  models (point sources at increasing distance from the centre).
+  reconstruction of noise-free 200 ps TOF data of an 80 cm scanner with a
+  small and a wider image-based Gaussian, and with image + sinogram
+  resolution models (point sources at increasing distance from the centre).
 - **Resolution of MAP reconstruction:** new module
   :mod:`parallelproj.resolution` (part of `#208
   <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_).
