@@ -428,7 +428,7 @@ recons = {model: osem(model) for model in MODELS}
 # suppresses the highest frequencies, which the data barely determine,
 # and reduces the ringing at edges and points, but not the concentric
 # rings (their period of a few mm is wider than the filter).  All images
-# here and in the zooms below use the same colour scale, from 0 to 6.
+# use the same colour scale, from 0 to 3 (saturated in the points).
 #
 # With noise-free data and many iterations, the reconstructions with the
 # two (mismatched) Gaussian models show **ringing**: concentric rings
@@ -451,7 +451,8 @@ sigma_post = sigma_gauss  # the same post-filter for all images
 smoothed = {"ground truth": smooth(x_true, sigma_post)}
 smoothed.update({model: smooth(img, sigma_post) for model, img in recons.items()})
 
-vmax = 6.0  # one colour scale, (0, 6), for all images and zooms
+vmax = 3.0  # colour scale (0, 3) for the full images
+vmax_zoom = 6.0  # colour scale (0, 6) for the zooms
 ext = [-n_vox / 2, n_vox / 2, -n_vox / 2, n_vox / 2]  # mm
 fig, ax = plt.subplots(2, 4, figsize=(15, 4.8), layout="constrained")
 for c, (title, img) in enumerate([("ground truth", x_true), *recons.items()]):
@@ -468,7 +469,7 @@ fig.show()
 # %%
 # Zoom on the point sources, without (first figure) and with the
 # post-filter (second figure), 15 mm x 15 mm around every point, with
-# the same colour scale (0 to 6).  With the small Gaussian, the points are wide and, off-centre, elongated in the radial
+# the same colour scale for all panels (0 to 6).  With the small Gaussian, the points are wide and, off-centre, elongated in the radial
 # direction (x).  The wider image Gaussian sharpens all points by the same
 # amount: matched to the centre, it cannot remove the radial elongation
 # off-centre.  The image + sinogram model recovers small, round points
@@ -485,7 +486,7 @@ def show_points(images, title):
     for c, px in enumerate(point_x):
         for r, (model, img) in enumerate(images.items()):
             im = ax[r, c].imshow(
-                point_patch(img, px).T, cmap="Greys", origin="lower", vmin=0, vmax=vmax
+                point_patch(img, px).T, cmap="Greys", origin="lower", vmin=0, vmax=vmax_zoom
             )
             ax[r, c].set_xticks([])
             ax[r, c].set_yticks([])
