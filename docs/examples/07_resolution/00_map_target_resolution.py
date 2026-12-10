@@ -387,10 +387,11 @@ def direction_factors(a, b):
     """non-negative factors (S_ax + a cos 2 psi, S_diag + b sin 2 psi, times
     2) of the axis and the diagonal pairs, for |a| + |b| <= 0.95"""
     t = xp.abs(a) + xp.abs(b)
-    scale = xp.where(t > 0.95, 0.95 / xp.where(t > 0, t, 1.0), 1.0)
+    one = xp.ones_like(t)
+    scale = xp.where(t > 0.95, 0.95 / xp.where(t > 0, t, one), one)
     a, b = a * scale, b * scale
     # share of the axis pairs: 1/2 (as for isotropic weights) if possible
-    s_ax = xp.minimum(xp.maximum(xp.abs(a), 0.5), 1 - xp.abs(b))
+    s_ax = xp.minimum(xp.clip(xp.abs(a), 0.5, None), 1 - xp.abs(b))
     return a, b, s_ax, 1 - s_ax
 
 
