@@ -80,7 +80,7 @@ xp, dev = suggest_array_backend_and_device()
 
 # colormap of all images and kernel plots, e.g. "Greys", "magma", "inferno"
 # or "viridis"
-CMAP = "Greys"
+CMAP = "magma"
 
 # %%
 # 1. Scanner and LOR endpoints
@@ -121,7 +121,7 @@ scanner = parallelproj.pet_scanners.RegularPolygonPETScannerGeometry(
 lor_desc = parallelproj.pet_lors.RegularPolygonPETLORDescriptor(
     scanner,
     parallelproj.pet_lors.Michelogram(1, 0),
-    radial_trim=150,
+    radial_trim=125,  # 361 radial bins, FOV diameter 651 mm
     sinogram_order=parallelproj.pet_lors.SinogramSpatialAxisOrder.RVP,
 )
 
@@ -251,7 +251,7 @@ fig.show()
 # model of the simulation (an "inverse crime"): it shows the best a correct
 # resolution model can do, without the effects of noise and discretisation,
 # while the other two models are mismatched.  TOF: 200 ps FWHM
-# (30 mm FWHM along the LOR).  The phantom is a wide warm ellipse
+# (30 mm FWHM along the LOR).  The phantom is a warm ellipse (600 mm x 300 mm)
 # (attenuation of water) with point sources (one voxel, 31 times the
 # background) at 0 to 250 mm from the centre along x (the radial direction
 # of the views with LORs along y), a hot (2:1) and a cold disk.
@@ -259,14 +259,14 @@ fig.show()
 tof_params = parallelproj.tof.TOFParameters(
     num_tofbins=55, tofbin_width=12.0, sigma_tof=30.0 / 2.3548
 )
-n_vox = 580  # 1 mm voxels
+n_vox = 660  # 1 mm voxels
 proj = parallelproj.projectors.RegularPolygonPETProjector(
     lor_desc, img_shape=(n_vox, n_vox, 1), voxel_size=(1.0, 1.0, 1.0)
 )
 
 x_mm = np.arange(n_vox) - (n_vox - 1) / 2  # voxel centres (mm)
 xf, yf = x_mm[:, None], x_mm[None, :]
-body = (xf / 275) ** 2 + (yf / 150) ** 2 <= 1
+body = (xf / 300) ** 2 + (yf / 150) ** 2 <= 1
 phantom = np.where(body, 1.0, 0.0)
 phantom[(xf + 110) ** 2 + (yf - 60) ** 2 <= 12**2] = 2.0  # hot disk (2:1)
 phantom[(xf + 110) ** 2 + (yf + 60) ** 2 <= 15**2] = 0.25  # cold disk
@@ -456,7 +456,6 @@ smoothed = {"ground truth": smooth(x_true, sigma_post)}
 smoothed.update({model: smooth(img, sigma_post) for model, img in recons.items()})
 
 vmax = 3.0  # colour scale (0, 3) for the full images
-vmax_zoom = 6.0  # colour scale (0, 6) for the zooms
 ext = [-n_vox / 2, n_vox / 2, -n_vox / 2, n_vox / 2]  # mm
 fig, ax = plt.subplots(2, 4, figsize=(15, 4.8), layout="constrained")
 for c, (title, img) in enumerate([("ground truth", x_true), *recons.items()]):
@@ -464,8 +463,8 @@ for c, (title, img) in enumerate([("ground truth", x_true), *recons.items()]):
         a = ax[r, c]
         im_obj = a.imshow(im.T, cmap=CMAP, vmin=0, vmax=vmax, origin="lower", extent=ext)
         a.set_title(label + title, fontsize="medium")
-        a.set_xlim(-285, 285)
-        a.set_ylim(-150, 150)
+        a.set_xlim(-330, 330)
+        a.set_ylim(-160, 160)
         a.set_axis_off()
 fig.colorbar(im_obj, ax=ax, location="right", shrink=0.8)
 fig.show()
@@ -473,7 +472,9 @@ fig.show()
 # %%
 # Zoom on the point sources, without (first figure) and with the
 # post-filter (second figure), 15 mm x 15 mm around every point, with
-# the same colour scale for all panels (0 to 6).  With the small Gaussian, the points are wide and, off-centre, elongated in the radial
+# the same colour scale for all panels of a figure (0 to 6 without and
+# 0 to 3 with the post-filter).  With the small Gaussian, the points are
+# wide and, off-centre, elongated in the radial
 # direction (x).  The wider image Gaussian sharpens all points by the same
 # amount: matched to the centre, it cannot remove the radial elongation
 # off-centre.  The image + sinogram model recovers small, round points
@@ -485,7 +486,7 @@ def point_patch(img, px):
     return img[i_x - 7 : i_x + 8, i_y - 7 : i_y + 8]
 
 
-def show_points(images, title):
+def show_points(images, title, vmax_zoom):
     fig, ax = plt.subplots(len(images), len(point_x), figsize=(13, 8.5), layout="constrained")
     for c, px in enumerate(point_x):
         for r, (model, img) in enumerate(images.items()):
@@ -503,8 +504,8 @@ def show_points(images, title):
     fig.show()
 
 
-show_points(recons, "reconstructions")
-show_points({m: smoothed[m] for m in MODELS}, f"post-filtered (sigma = {sigma_post:.1f} mm)")
+show_points(recons, "reconstructions", vmax_zoom=6.0)
+show_points({m: smoothed[m] for m in MODELS}, f"post-filtered (sigma = {sigma_post:.1f} mm)", vmax_zoom=3.0)
 
 # %%
 # Summary
