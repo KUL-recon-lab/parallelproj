@@ -7,7 +7,8 @@ stops starting new runs after BUDGET_H hours, and writes per run:
   gpu_test_results/<name>/fig<i>.png   (all figures)
 and a summary gpu_test_results/summary.txt.
 
-usage:  python gpu_tests_map_target.py [budget_hours]   (default 2.9)
+usage:  python gpu_tests_map_target.py [budget_hours] [run_set]
+        run_set: "day" (default) or "night"; results in gpu_test_results_<run_set>
 """
 
 import os
@@ -19,11 +20,12 @@ import time
 ROOT = os.path.dirname(os.path.abspath(__file__))
 EX_DIR = os.path.join(ROOT, "docs", "examples", "07_resolution")
 EXAMPLE = os.path.join(EX_DIR, "00_map_target_resolution.py")
-OUT = os.path.join(ROOT, "gpu_test_results")
 BUDGET_H = float(sys.argv[1]) if len(sys.argv) > 1 else 2.9
+RUN_SET = sys.argv[2] if len(sys.argv) > 2 else "day"
+OUT = os.path.join(ROOT, f"gpu_test_results_{RUN_SET}")
 
 # in order of priority; values replace the assignments in section 0
-RUNS = [
+DAY_RUNS = [
     # 1. the new default: body scanner, shift-variant model, 6 mm target
     ("body_sinores_6mm", {}),
     # 2. reference: same scanner, shift-invariant image model only (2 mm)
@@ -37,6 +39,26 @@ RUNS = [
     # 6. body, clinical-like crystals, 8 mm target
     ("body_clinical_8mm", {"crystal_depth_mm": "20.0", "res_fwhm_mm": "(3.5, 3.5, 4.0)", "target_fwhm_mm": "8.0"}),
 ]
+
+# overnight (with the new direction factors, |a| + |b| <= 0.95)
+NIGHT_RUNS = [
+    # 1. default body run with the new direction factors (compare: day run 1)
+    ("body_sinores_6mm_newdir", {}),
+    # 2. brain with the new direction factors (compare: day run 3)
+    ("brain_sinores_6mm_newdir", {"scanner": '"brain"'}),
+    # 3. clinical-like crystals (20 mm deep, about 4 mm at the centre, 6 mm at the edge)
+    ("body_clinical_8mm", {"crystal_depth_mm": "20.0", "res_fwhm_mm": "(3.5, 3.5, 4.0)", "target_fwhm_mm": "8.0"}),
+    ("body_clinical_6mm", {"crystal_depth_mm": "20.0", "res_fwhm_mm": "(3.5, 3.5, 4.0)"}),
+    # 4. how close to the worst system resolution (4 mm) can we go?
+    ("body_sinores_5mm_300evals", {"target_fwhm_mm": "5.0", "num_evals": "300"}),
+    # 5. reference without parallax, new direction factors (compare: day run 2)
+    ("body_imgonly_6mm_newdir", {"crystal_depth_mm": "0.0", "sino_fwhm_mm": "0.0"}),
+    # 6. weaker TOF: more anisotropic information (is the y widening TOF-dependent?)
+    ("body_sinores_6mm_tof400", {"tof_ps": "400.0"}),
+    # 7. brain, clinical-like crystals (20 mm deep)
+    ("brain_clinical_6mm", {"scanner": '"brain"', "crystal_depth_mm": "20.0", "res_fwhm_mm": "(3.5, 3.5, 4.0)"}),
+]
+RUNS = NIGHT_RUNS if RUN_SET == "night" else DAY_RUNS
 
 WRAPPER = r"""
 import os, sys, runpy, time

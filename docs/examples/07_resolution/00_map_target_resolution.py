@@ -329,9 +329,16 @@ fig.show()
 #   We use the four in-plane neighbour directions 0, 90, 45 and 135 degrees,
 #   fit :math:`f_j(\varphi) \approx a_0 (1 + a \cos 2 \varphi + b \sin 2
 #   \varphi)` and give the pairs the **direction factors**
-#   :math:`g_{j,l} = 1 + 2 (a \cos 2 \psi_l + b \sin 2 \psi_l)`, which give
+#   :math:`g_{j,l} = 2 (S_\mathrm{ax} + a \cos 2 \psi_l)` (x and y pairs) and
+#   :math:`g_{j,l} = 2 (S_\mathrm{diag} + b \sin 2 \psi_l)` (diagonal pairs),
+#   with :math:`S_\mathrm{ax} + S_\mathrm{diag} = 1`, which give
 #   :math:`c_j(\varphi) \propto 1 + a \cos 2 \varphi + b \sin 2 \varphi`
-#   :footcite:p:`Stayman2000,Nuyts2003`.
+#   :footcite:p:`Stayman2000,Nuyts2003`.  :math:`S_\mathrm{ax} = 1/2` (i.e.
+#   :math:`g = 1 + 2 a \cos 2 \psi_l` and :math:`1 + 2 b \sin 2 \psi_l`) where
+#   :math:`|a|, |b| \leq 1/2`; for stronger anisotropy, the share of the
+#   axis or of the diagonal pairs grows such that all factors stay
+#   non-negative, which is possible for :math:`|a| + |b| \leq 1` (here
+#   limited to 0.95).
 # - **Axial direction.**  All LORs of the scanner are nearly perpendicular to
 #   z, so they all measure the axial frequencies: the Fisher spectrum along
 #   :math:`k_z` is much larger and flatter than in-plane.  The axial pairs get
@@ -376,14 +383,29 @@ NB = NeighbourDifference(
 psi = [np.arctan2(o[1] * voxel_size[1], o[0] * voxel_size[0]) for o in NB.offsets]
 
 
+def direction_factors(a, b):
+    """non-negative factors (S_ax + a cos 2 psi, S_diag + b sin 2 psi, times
+    2) of the axis and the diagonal pairs, for |a| + |b| <= 0.95"""
+    t = xp.abs(a) + xp.abs(b)
+    scale = xp.where(t > 0.95, 0.95 / xp.where(t > 0, t, 1.0), 1.0)
+    a, b = a * scale, b * scale
+    # share of the axis pairs: 1/2 (as for isotropic weights) if possible
+    s_ax = xp.minimum(xp.maximum(xp.abs(a), 0.5), 1 - xp.abs(b))
+    return a, b, s_ax, 1 - s_ax
+
+
 def pair_weights(a, b, g_xy, g_z):
     """per-pair weights (shape of D x): direction factors in-plane (times
     g_xy), g_z and -alpha g_z axially"""
+    a, b, s_ax, s_diag = direction_factors(a, b)
     w = []
     for o, p in zip(NB.offsets, psi):
         if o[2] == 0:
-            g = 1 + 2 * (a * float(np.cos(2 * p)) + b * float(np.sin(2 * p)))
-            w.append(g_xy * xp.clip(g, 0.05, None))
+            if o[0] == 0 or o[1] == 0:  # x and y pairs
+                g = 2 * (s_ax + a * float(np.cos(2 * p)))
+            else:  # diagonal pairs
+                g = 2 * (s_diag + b * float(np.sin(2 * p)))
+            w.append(g_xy * xp.clip(g, 0.02, None))
         else:
             g_ax = g_z if o[2] == 1 else -alpha_z * g_z
             w.append(xp.full(img_shape, g_ax, dtype=xp.float32, device=dev))
@@ -697,8 +719,9 @@ fig.show()
 # - **Only a local, linearised model.**  The prediction assumes that the
 #   system is locally shift invariant and that the angular information
 #   follows :math:`a \cos 2 \varphi + b \sin 2 \varphi`; four in-plane
-#   directions cannot follow very strong anisotropy (the factors are
-#   clipped).  It also assumes that the resolution model of the
+#   directions cannot follow very strong anisotropy
+#   (:math:`|a| + |b| > 0.95`), and off-centre in the torso the measured
+#   resolution is still up to about 0.8 mm wider in y than in x.  It also assumes that the resolution model of the
 #   reconstruction is correct: a mismatch between the true and the modelled
 #   scanner resolution directly changes the result, as for MLEM.
 # - **Quadratic prior.**  The design needs a quadratic prior and a Gaussian
