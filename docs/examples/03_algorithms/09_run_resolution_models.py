@@ -427,8 +427,8 @@ recons = {model: osem(model) for model in MODELS}
 # same additional blurring and can be compared directly.  The post-filter
 # suppresses the highest frequencies, which the data barely determine,
 # and reduces the ringing at edges and points, but not the concentric
-# rings (their period of a few mm is wider than the filter).  Same colour
-# scale for all images (saturated in the point sources).
+# rings (their period of a few mm is wider than the filter).  All images
+# here and in the zooms below use the same colour scale, from 0 to 6.
 #
 # With noise-free data and many iterations, the reconstructions with the
 # two (mismatched) Gaussian models show **ringing**: concentric rings
@@ -451,25 +451,24 @@ sigma_post = sigma_gauss  # the same post-filter for all images
 smoothed = {"ground truth": smooth(x_true, sigma_post)}
 smoothed.update({model: smooth(img, sigma_post) for model, img in recons.items()})
 
-vmax = 2.5 * float(np.median(x_true[x_true > 0]))
+vmax = 6.0  # one colour scale, (0, 6), for all images and zooms
 ext = [-n_vox / 2, n_vox / 2, -n_vox / 2, n_vox / 2]  # mm
 fig, ax = plt.subplots(2, 4, figsize=(15, 4.8), layout="constrained")
 for c, (title, img) in enumerate([("ground truth", x_true), *recons.items()]):
     for r, (im, label) in enumerate([(img, ""), (smoothed[title], "post-filtered: ")]):
         a = ax[r, c]
-        a.imshow(im.T, cmap="Greys", vmin=0, vmax=vmax, origin="lower", extent=ext)
+        im_obj = a.imshow(im.T, cmap="Greys", vmin=0, vmax=vmax, origin="lower", extent=ext)
         a.set_title(label + title, fontsize="medium")
         a.set_xlim(-285, 285)
         a.set_ylim(-150, 150)
         a.set_axis_off()
+fig.colorbar(im_obj, ax=ax, location="right", shrink=0.8)
 fig.show()
 
 # %%
 # Zoom on the point sources, without (first figure) and with the
-# post-filter (second figure), 15 mm x 15 mm around every point.  All
-# panels of a figure have the same colour scale, from 0 to the highest
-# value in the figure.  With the small
-# Gaussian, the points are wide and, off-centre, elongated in the radial
+# post-filter (second figure), 15 mm x 15 mm around every point, with
+# the same colour scale (0 to 6).  With the small Gaussian, the points are wide and, off-centre, elongated in the radial
 # direction (x).  The wider image Gaussian sharpens all points by the same
 # amount: matched to the centre, it cannot remove the radial elongation
 # off-centre.  The image + sinogram model recovers small, round points
@@ -482,12 +481,11 @@ def point_patch(img, px):
 
 
 def show_points(images, title):
-    vmax_points = max(float(point_patch(img, px).max()) for img in images.values() for px in point_x)
     fig, ax = plt.subplots(len(images), len(point_x), figsize=(13, 8.5), layout="constrained")
     for c, px in enumerate(point_x):
         for r, (model, img) in enumerate(images.items()):
             im = ax[r, c].imshow(
-                point_patch(img, px).T, cmap="Greys", origin="lower", vmin=0, vmax=vmax_points
+                point_patch(img, px).T, cmap="Greys", origin="lower", vmin=0, vmax=vmax
             )
             ax[r, c].set_xticks([])
             ax[r, c].set_yticks([])
