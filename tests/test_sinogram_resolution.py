@@ -59,6 +59,12 @@ def _segment_kernels(rng, desc):
     return groups, kernels
 
 
+def _segment_radial_kernels(rng, desc, groups):
+    kernels = [_random_matrix(rng, desc.num_rad) for _ in groups]
+    kernels[0] = None  # a group without radial blurring
+    return kernels
+
+
 def _x(xp, dev, shape, seed=0):
     return xp.asarray(np.random.default_rng(seed).random(shape), device=dev, dtype=xp.float64)
 
@@ -79,6 +85,7 @@ def test_adjointness(xp: ModuleType, dev: str, order, num_tof_bins) -> None:
     desc = _descriptor(xp, dev, order)
     groups, ax_k = _segment_kernels(rng, desc)
     rad_k = xp.asarray(_random_matrix(rng, desc.num_rad), device=dev)
+    rad_ks = _segment_radial_kernels(rng, desc, groups)
 
     ops = [
         ppl.SinogramResolutionOperator(desc, radial_kernel=rad_k, num_tof_bins=num_tof_bins),
@@ -89,6 +96,11 @@ def test_adjointness(xp: ModuleType, dev: str, order, num_tof_bins) -> None:
             axial_kernels=ax_k,
             plane_groups=groups,
             num_tof_bins=num_tof_bins,
+        ),
+        # radial kernels per plane group
+        ppl.SinogramResolutionOperator(desc, radial_kernels=rad_ks, num_tof_bins=num_tof_bins),
+        ppl.SinogramResolutionOperator(
+            desc, radial_kernels=rad_ks, axial_kernels=ax_k, num_tof_bins=num_tof_bins
         ),
         # view subset
         ppl.SinogramResolutionOperator(
@@ -204,6 +216,37 @@ def test_reference_and_subsets(xp: ModuleType, dev: str, order) -> None:
         assert np.allclose(_np(sub(x_sub)), np.take(y, views, axis=vax))
 
 
+@pytest.mark.parametrize("order", ORDERS)
+def test_radial_kernels_per_plane_group(xp: ModuleType, dev: str, order) -> None:
+    """radial kernel of the plane group, then axial kernel per group (einsum
+    reference); one kernel per group equal to a global kernel gives the same
+    result as the global kernel"""
+    rng = np.random.default_rng(5)
+    desc = _descriptor(xp, dev, order)
+    groups, ax_k = _segment_kernels(rng, desc)
+    rad_ks = _segment_radial_kernels(rng, desc, groups)
+    op = ppl.SinogramResolutionOperator(desc, radial_kernels=rad_ks, axial_kernels=ax_k)
+    x = _x(xp, dev, op.in_shape)
+    axes = (desc.view_axis_num, desc.radial_axis_num, desc.plane_axis_num)
+    xn = np.moveaxis(_np(x), axes, (0, 1, 2))
+    parts = []
+    for g, kr, ka in zip(groups, rad_ks, ax_k):
+        yg = xn[:, :, g]
+        if kr is not None:
+            yg = np.einsum("ij,vjp->vip", kr, yg)
+        if ka is not None:
+            yg = np.einsum("ij,vrj->vri", ka, yg)
+        parts.append(yg)
+    ref = np.moveaxis(np.concatenate(parts, axis=2), (0, 1, 2), axes)
+    assert np.allclose(_np(op(x)), ref)
+
+    k = _random_matrix(rng, desc.num_rad)
+    a = ppl.SinogramResolutionOperator(desc, radial_kernels=[k] * len(groups))
+    b = ppl.SinogramResolutionOperator(desc, radial_kernel=xp.asarray(k, device=dev))
+    assert np.allclose(_np(a(x)), _np(b(x)))
+    assert np.allclose(_np(a.adjoint(x)), _np(b.adjoint(x)))
+
+
 def test_segments_are_not_mixed_and_counts(xp: ModuleType, dev: str) -> None:
     """an impulse stays in the planes of its segment; column-normalised kernels
     preserve counts away from the edges"""
@@ -261,6 +304,13 @@ def test_identity_and_validation(xp: ModuleType, dev: str) -> None:
         )
     with pytest.raises(ValueError, match="cover"):
         ppl.SinogramResolutionOperator(desc, axial_kernels=eyes[:-1], plane_groups=groups[:-1])
+    rad_eyes = [np.eye(n)] * len(groups)
+    with pytest.raises(ValueError, match="not both"):
+        ppl.SinogramResolutionOperator(desc, radial_kernel=np.eye(n), radial_kernels=rad_eyes)
+    with pytest.raises(ValueError, match="one radial kernel"):
+        ppl.SinogramResolutionOperator(desc, radial_kernels=rad_eyes[:-1])
+    with pytest.raises(ValueError, match="radial kernel of planes .* must have shape"):
+        ppl.SinogramResolutionOperator(desc, radial_kernels=[np.eye(n + 1)] * len(groups))
 
     # identity kernels: operator is the identity
     op = ppl.SinogramResolutionOperator(
@@ -276,6 +326,14 @@ def test_identity_and_validation(xp: ModuleType, dev: str) -> None:
     assert op.views.shape == (desc.num_views,)
     assert op.xp is not None
     assert op.dev == desc.dev
+    assert op.radial_kernels is None
+
+    op = ppl.SinogramResolutionOperator(desc, radial_kernels=[None] + rad_eyes[1:])
+    assert np.allclose(_np(op(x)), _np(x))
+    assert f"radial kernels in {len(groups) - 1}/{len(groups)} plane groups" in str(op)
+    assert op.radial_kernel is None and op.axial_kernels is None
+    assert op.radial_kernels[0] is None and len(op.radial_kernels) == len(groups)
+    assert len(op.plane_groups) == len(groups)
 
 
 def test_plane_groups_from_non_contiguous_segments(xp: ModuleType, dev: str) -> None:

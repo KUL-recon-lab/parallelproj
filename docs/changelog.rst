@@ -62,9 +62,10 @@ New features
   :class:`.SinogramResolutionOperator` (`#220
   <https://github.com/KUL-recon-lab/parallelproj/issues/220>`_), the
   :math:`R_{\mathrm{sino}}` in :math:`A = M R_{\mathrm{sino}} P R_{\mathrm{img}}`.
-  It applies a dense radial kernel matrix (the same for all views) and
-  axial kernel matrices per plane group (segment; planes of different
-  segments are never mixed), works for non-TOF and TOF sinograms (the same
+  It applies a dense radial kernel matrix (the same for all views; one for
+  all planes or one per plane group, e.g. for the polar-angle dependence in
+  long axial FOV scanners) and axial kernel matrices per plane group
+  (segment; planes of different segments are never mixed), works for non-TOF and TOF sinograms (the same
   spatial kernel for every TOF bin), for all sinogram axis orders, view
   subsets, and both sinogram LOR descriptors, and has an exact adjoint.
 - **Resolution of MAP reconstruction:** new module
