@@ -3349,7 +3349,6 @@ class SinogramResolutionOperator(LinearOperator):
         # ---- axial kernels per plane group -------------------------------
         self._axial_kernels = None
         self._plane_groups = None
-        self._axial_dense = None
         if axial_kernels is not None:
             if plane_groups is None:
                 plane_groups = self.plane_groups_from_segments(lor_descriptor)
@@ -3468,9 +3467,6 @@ class SinogramResolutionOperator(LinearOperator):
     def _axial(self, x: Array, transpose: bool) -> Array:
         xp = self._xp
         ax = self._plane_axis
-        if self._axial_dense is not None:
-            # block-diagonal matrix of all groups: one contraction
-            return self._contract(xp, x, self._axial_dense, ax, transpose)
         parts = []
         for g, k in zip(self._plane_groups, self._axial_kernels):
             xg = x[(slice(None),) * ax + (g, ...)]
