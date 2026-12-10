@@ -78,28 +78,22 @@ def test_adjointness(xp: ModuleType, dev: str, order, num_tof_bins) -> None:
     rng = np.random.default_rng(1)
     desc = _descriptor(xp, dev, order)
     groups, ax_k = _segment_kernels(rng, desc)
-    num_classes = 3
-    rad_k = np.stack([_random_matrix(rng, desc.num_rad) for _ in range(num_classes)])
-    classes = np.arange(desc.num_views) % num_classes
+    rad_k = xp.asarray(_random_matrix(rng, desc.num_rad), device=dev)
 
     ops = [
-        ppl.SinogramResolutionOperator(
-            desc, radial_kernels=xp.asarray(rad_k[0], device=dev), num_tof_bins=num_tof_bins
-        ),
+        ppl.SinogramResolutionOperator(desc, radial_kernel=rad_k, num_tof_bins=num_tof_bins),
         ppl.SinogramResolutionOperator(desc, axial_kernels=ax_k, num_tof_bins=num_tof_bins),
         ppl.SinogramResolutionOperator(
             desc,
-            radial_kernels=xp.asarray(rad_k, device=dev),
-            view_classes=xp.asarray(classes, device=dev),
+            radial_kernel=rad_k,
             axial_kernels=ax_k,
             plane_groups=groups,
             num_tof_bins=num_tof_bins,
         ),
-        # view subset (views not sorted by class)
+        # view subset
         ppl.SinogramResolutionOperator(
             desc,
-            radial_kernels=xp.asarray(rad_k, device=dev),
-            view_classes=xp.asarray(classes, device=dev),
+            radial_kernel=rad_k,
             axial_kernels=ax_k,
             views=xp.asarray(np.arange(1, desc.num_views, 4), device=dev),
             num_tof_bins=num_tof_bins,
@@ -126,7 +120,7 @@ def test_adjointness_tabulated_descriptor(xp: ModuleType, dev: str) -> None:
 
     op = ppl.SinogramResolutionOperator(
         desc,
-        radial_kernels=xp.asarray(_random_matrix(rng, desc.num_rad), device=dev),
+        radial_kernel=xp.asarray(_random_matrix(rng, desc.num_rad), device=dev),
         axial_kernels=[_random_matrix(rng, g.stop - g.start) for g in groups],
         plane_groups=groups,
     )
@@ -143,7 +137,7 @@ def test_adjointness_composed_with_projector(xp: ModuleType, dev: str) -> None:
     proj.tof_parameters = tof.TOFParameters(num_tofbins=7, tofbin_width=8.0, sigma_tof=10.0)
     res = ppl.SinogramResolutionOperator(
         desc,
-        radial_kernels=xp.asarray(_gaussian_matrix(desc.num_rad, 1.5), device=dev),
+        radial_kernel=xp.asarray(_gaussian_matrix(desc.num_rad, 1.5), device=dev),
         axial_kernels=_segment_kernels(rng, desc)[1],
         num_tof_bins=7,
     )
@@ -169,34 +163,30 @@ def test_radial_gaussian_matches_scipy(xp: ModuleType, dev: str, order) -> None:
     w /= w.sum()
     k = np.where(np.abs(d) <= radius, w[np.clip(d + radius, 0, 2 * radius)], 0.0)
 
-    op = ppl.SinogramResolutionOperator(desc, radial_kernels=xp.asarray(k, device=dev))
+    op = ppl.SinogramResolutionOperator(desc, radial_kernel=xp.asarray(k, device=dev))
     x = _x(xp, dev, op.in_shape)
     ref = gaussian_filter1d(_np(x), sigma, axis=desc.radial_axis_num, mode="constant")
     assert np.allclose(_np(op(x)), ref, atol=1e-12)
 
 
-def test_view_classes_and_subsets(xp: ModuleType, dev: str) -> None:
-    """every view gets the kernel of its class; a view subset gives the same
-    result as the full operator restricted to the subset"""
+@pytest.mark.parametrize("order", ORDERS)
+def test_reference_and_subsets(xp: ModuleType, dev: str, order) -> None:
+    """radial kernel in every view, then axial kernel per group (einsum
+    reference); a view subset gives the same result as the full operator
+    restricted to the subset"""
     rng = np.random.default_rng(4)
-    desc = _descriptor(xp, dev, ppl.SinogramSpatialAxisOrder.PVR)
-    num_classes = 4
-    rad_k = np.stack([_random_matrix(rng, desc.num_rad) for _ in range(num_classes)])
-    classes = rng.integers(0, num_classes, desc.num_views)
+    desc = _descriptor(xp, dev, order)
+    rad_k = _random_matrix(rng, desc.num_rad)
     groups, ax_k = _segment_kernels(rng, desc)
-    kw = dict(
-        radial_kernels=xp.asarray(rad_k, device=dev),
-        view_classes=xp.asarray(classes, device=dev),
-        axial_kernels=ax_k,
-    )
+    kw = dict(radial_kernel=xp.asarray(rad_k, device=dev), axial_kernels=ax_k)
     full = ppl.SinogramResolutionOperator(desc, **kw)
     x = _x(xp, dev, full.in_shape)
     y = _np(full(x))
     vax = desc.view_axis_num
 
-    # reference: radial matmul per view with the kernel of its class, then axial per group
+    # reference: radial matmul in every view, then axial per group
     xn = np.moveaxis(_np(x), (vax, desc.radial_axis_num, desc.plane_axis_num), (0, 1, 2))
-    ref = np.einsum("vij,vjp->vip", rad_k[classes], xn)
+    ref = np.einsum("ij,vjp->vip", rad_k, xn)
     ref = np.concatenate(
         [
             ref[:, :, g] if k is None else np.einsum("ij,vrj->vri", k, ref[:, :, g])
@@ -224,7 +214,7 @@ def test_segments_are_not_mixed_and_counts(xp: ModuleType, dev: str) -> None:
         assert np.unique(seg[g]).size == 1
     op = ppl.SinogramResolutionOperator(
         desc,
-        radial_kernels=xp.asarray(_gaussian_matrix(desc.num_rad, 1.0 + 0.05 * np.arange(desc.num_rad), shift=-0.5), device=dev),
+        radial_kernel=xp.asarray(_gaussian_matrix(desc.num_rad, 1.0 + 0.05 * np.arange(desc.num_rad), shift=-0.5), device=dev),
         axial_kernels=[_gaussian_matrix(g.stop - g.start, 0.8) for g in groups],
     )
     for g in groups:
@@ -250,22 +240,10 @@ def test_identity_and_validation(xp: ModuleType, dev: str) -> None:
         ppl.SinogramResolutionOperator("not a descriptor")
     with pytest.raises(ValueError, match="num_tof_bins"):
         ppl.SinogramResolutionOperator(desc, num_tof_bins=0)
-    with pytest.raises(ValueError, match="radial_kernels must have shape"):
-        ppl.SinogramResolutionOperator(desc, radial_kernels=np.eye(n + 1))
-    with pytest.raises(ValueError, match="view_classes is required"):
-        ppl.SinogramResolutionOperator(desc, radial_kernels=np.stack([np.eye(n)] * 2))
-    with pytest.raises(ValueError, match="view_classes must have shape"):
-        ppl.SinogramResolutionOperator(
-            desc, radial_kernels=np.stack([np.eye(n)] * 2), view_classes=np.zeros(3, dtype=int)
-        )
-    with pytest.raises(ValueError, match="view_classes must be in"):
-        ppl.SinogramResolutionOperator(
-            desc,
-            radial_kernels=np.stack([np.eye(n)] * 2),
-            view_classes=np.full(desc.num_views, 2),
-        )
-    with pytest.raises(ValueError, match="without radial_kernels"):
-        ppl.SinogramResolutionOperator(desc, view_classes=np.zeros(desc.num_views, dtype=int))
+    with pytest.raises(ValueError, match="radial_kernel must have shape"):
+        ppl.SinogramResolutionOperator(desc, radial_kernel=np.eye(n + 1))
+    with pytest.raises(ValueError, match="radial_kernel must have shape"):
+        ppl.SinogramResolutionOperator(desc, radial_kernel=np.stack([np.eye(n)] * 2))
     with pytest.raises(ValueError, match="views must be"):
         ppl.SinogramResolutionOperator(desc, views=np.array([desc.num_views]))
 
@@ -286,15 +264,14 @@ def test_identity_and_validation(xp: ModuleType, dev: str) -> None:
 
     # identity kernels: operator is the identity
     op = ppl.SinogramResolutionOperator(
-        desc, radial_kernels=xp.asarray(np.eye(n), device=dev), axial_kernels=eyes
+        desc, radial_kernel=xp.asarray(np.eye(n), device=dev), axial_kernels=eyes
     )
     assert np.allclose(_np(op(x)), _np(x))
     assert "radial kernel" in str(op) and "axial kernels" in str(op)
     assert [(g.start, g.stop) for g in op.plane_groups] == [(g.start, g.stop) for g in groups]
     assert op.num_tof_bins is None
     assert op.lor_descriptor is desc
-    assert op.radial_kernels.shape == (1, n, n)
-    assert op.view_classes.shape == (desc.num_views,)
+    assert op.radial_kernel.shape == (n, n)
     assert len(op.axial_kernels) == len(groups)
     assert op.views.shape == (desc.num_views,)
     assert op.xp is not None

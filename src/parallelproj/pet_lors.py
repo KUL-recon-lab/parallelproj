@@ -3158,17 +3158,16 @@ class SinogramResolutionOperator(LinearOperator):
     .. math::
 
         y_{v, r, p} \;=\; \sum_{r'} \sum_{p'}
-            K^{\mathrm{rad}}_{c(v)}[r, r'] \; K^{\mathrm{ax}}_{g(p)}[p, p'] \;
+            K^{\mathrm{rad}}[r, r'] \; K^{\mathrm{ax}}_{g(p)}[p, p'] \;
             x_{v, r', p'}\,,
 
-    where :math:`c(v)` is the *view class* of view :math:`v` (e.g. the position
-    of the view relative to the detector modules of a polygonal scanner; one
-    class for a rotationally symmetric model) and :math:`g(p)` the *plane group*
-    (segment) of plane :math:`p`; :math:`p'` runs over the planes of the same
-    group only, so planes of different segments are never mixed.  The view axis
-    is not blurred, and TOF sinograms get the same spatial kernels in every TOF
-    bin.  Together with an image-based model :math:`R_{\mathrm{img}}`, the
-    forward model reads :math:`A = M \, R_{\mathrm{sino}} \, P \, R_{\mathrm{img}}`
+    where :math:`g(p)` is the *plane group* (segment) of plane :math:`p`;
+    :math:`p'` runs over the planes of the same group only, so planes of
+    different segments are never mixed.  The same radial kernel is used for
+    all views (rotational symmetry), the view axis is not blurred, and TOF
+    sinograms get the same spatial kernels in every TOF bin.  Together with
+    an image-based model :math:`R_{\mathrm{img}}`, the forward model reads
+    :math:`A = M \, R_{\mathrm{sino}} \, P \, R_{\mathrm{img}}`
     (:math:`M`: multiplicative corrections, :math:`P`: projector).
 
     The kernels are given as dense matrices (``kernel[out, in]``):
@@ -3202,14 +3201,9 @@ class SinogramResolutionOperator(LinearOperator):
     lor_descriptor : RegularPolygonPETLORDescriptor or TabulatedSinogramLORDescriptor
         descriptor of the sinogram (axis order, shape and, for a regular-polygon
         descriptor, the segments of the planes).
-    radial_kernels : Array or None, optional
-        radial kernel matrices, shape ``(num_rad, num_rad)`` (one kernel for all
-        views) or ``(num_classes, num_rad, num_rad)`` (one kernel per view class,
-        see ``view_classes``).  ``None``: no radial blurring.
-    view_classes : Array or None, optional
-        integer view class of every view of the descriptor, shape
-        ``(num_views,)``, values in ``[0, num_classes)``.  Required if
-        ``radial_kernels`` has more than one kernel.
+    radial_kernel : Array or None, optional
+        radial kernel matrix, shape ``(num_rad, num_rad)``, the same for all
+        views.  ``None``: no radial blurring.
     axial_kernels : Sequence[Array | None] or None, optional
         one axial kernel matrix per plane group, shape
         ``(num_planes_in_group, num_planes_in_group)``; ``None`` for a group
@@ -3223,8 +3217,7 @@ class SinogramResolutionOperator(LinearOperator):
     views : Array or None, optional
         the views of the sinogram the operator acts on (e.g. a subset, as
         ``views`` of :class:`.RegularPolygonPETProjector`), by default all
-        views.  The view classes of these views are used, so a subset operator
-        is consistent with the full one.
+        views.
     num_tof_bins : int or None, optional
         number of TOF bins (trailing TOF axis), ``None`` (default) for non-TOF
         sinograms.
@@ -3246,7 +3239,7 @@ class SinogramResolutionOperator(LinearOperator):
     >>> r = np.arange(desc.num_rad)
     >>> k = np.exp(-0.5 * (r[:, None] - r[None, :]) ** 2)
     >>> k /= k.sum(axis=0, keepdims=True)
-    >>> res = ppl.SinogramResolutionOperator(desc, radial_kernels=xp.asarray(k))
+    >>> res = ppl.SinogramResolutionOperator(desc, radial_kernel=xp.asarray(k))
     >>> res.in_shape == res.out_shape == desc.spatial_sinogram_shape
     True
     """
@@ -3254,8 +3247,7 @@ class SinogramResolutionOperator(LinearOperator):
     def __init__(
         self,
         lor_descriptor: "RegularPolygonPETLORDescriptor | TabulatedSinogramLORDescriptor",
-        radial_kernels: Array | None = None,
-        view_classes: Array | None = None,
+        radial_kernel: Array | None = None,
         axial_kernels: Sequence[Array | None] | None = None,
         plane_groups: Sequence[slice] | None = None,
         views: Array | None = None,
@@ -3295,56 +3287,16 @@ class SinogramResolutionOperator(LinearOperator):
                 raise ValueError(f"views must be non-empty and in [0, {num_views})")
         self._views = xp.asarray(views_np, device=dev)
 
-        # ---- radial kernels and view classes ----------------------------
-        self._radial_kernels = None
-        self._radial_blocks: list[tuple[int, Array]] = []
-        self._radial_perm = None
-        self._radial_inv_perm = None
-        if radial_kernels is not None:
-            k = xp.asarray(radial_kernels, device=dev)
-            if k.ndim == 2:
-                k = xp.reshape(k, (1,) + tuple(k.shape))
-            if k.ndim != 3 or tuple(k.shape[1:]) != (num_rad, num_rad):
+        # ---- radial kernel ----------------------------------------------
+        self._radial_kernel = None
+        if radial_kernel is not None:
+            k = xp.asarray(radial_kernel, device=dev)
+            if tuple(k.shape) != (num_rad, num_rad):
                 raise ValueError(
-                    "radial_kernels must have shape (num_rad, num_rad) or "
-                    f"(num_classes, num_rad, num_rad) with num_rad = {num_rad}, "
-                    f"got {tuple(radial_kernels.shape)}"
+                    f"radial_kernel must have shape (num_rad, num_rad) = ({num_rad}, "
+                    f"{num_rad}), got {tuple(k.shape)}"
                 )
-            num_classes = int(k.shape[0])
-            if view_classes is None:
-                if num_classes != 1:
-                    raise ValueError(
-                        "view_classes is required for more than one radial kernel"
-                    )
-                classes_np = np.zeros(num_views, dtype=np.int64)
-            else:
-                classes_np = np.asarray(to_numpy_array(view_classes)).astype(np.int64).ravel()
-                if classes_np.shape != (num_views,):
-                    raise ValueError(f"view_classes must have shape ({num_views},)")
-                if classes_np.min() < 0 or classes_np.max() >= num_classes:
-                    raise ValueError(f"view_classes must be in [0, {num_classes})")
-            self._radial_kernels = k
-            self._view_classes = xp.asarray(classes_np, device=dev)
-
-            # the views of the operator sorted by class: contiguous blocks of
-            # views with the same kernel (gather -> matmul per block -> concat
-            # -> inverse gather; no scatter needed)
-            cls = classes_np[views_np]
-            perm = np.argsort(cls, kind="stable")
-            if np.any(perm != np.arange(perm.size)):
-                self._radial_perm = xp.asarray(perm, device=dev)
-                self._radial_inv_perm = xp.asarray(np.argsort(perm), device=dev)
-            sorted_cls = cls[perm]
-            starts = np.flatnonzero(np.r_[True, sorted_cls[1:] != sorted_cls[:-1]])
-            stops = np.r_[starts[1:], sorted_cls.size]
-            self._radial_blocks = [
-                (int(stop - start), k[int(sorted_cls[start]), ...])
-                for start, stop in zip(starts, stops)
-            ]
-        else:
-            if view_classes is not None:
-                raise ValueError("view_classes given without radial_kernels")
-            self._view_classes = None
+            self._radial_kernel = k
 
         # ---- axial kernels per plane group -------------------------------
         self._axial_kernels = None
@@ -3442,27 +3394,7 @@ class SinogramResolutionOperator(LinearOperator):
         return xp.reshape(y, shape)
 
     def _radial(self, x: Array, transpose: bool) -> Array:
-        xp = self._xp
-        ax = self._rad_axis
-        if len(self._radial_blocks) == 1:
-            # one kernel for all views
-            return self._contract(xp, x, self._radial_blocks[0][1], ax, transpose)
-
-        # view classes: blocks of views with the same kernel (gather along the
-        # view axis -> contract -> concat -> inverse gather)
-        vax = self._view_axis
-        if self._radial_perm is not None:
-            x = xp.take(x, self._radial_perm, axis=vax)
-        parts = []
-        start = 0
-        for n, k in self._radial_blocks:
-            idx = (slice(None),) * vax + (slice(start, start + n), ...)
-            parts.append(self._contract(xp, x[idx], k, ax, transpose))
-            start += n
-        y = xp.concat(parts, axis=vax)
-        if self._radial_inv_perm is not None:
-            y = xp.take(y, self._radial_inv_perm, axis=vax)
-        return y
+        return self._contract(self._xp, x, self._radial_kernel, self._rad_axis, transpose)
 
     def _axial(self, x: Array, transpose: bool) -> Array:
         xp = self._xp
@@ -3488,7 +3420,7 @@ class SinogramResolutionOperator(LinearOperator):
         return self._shape
 
     def _apply(self, x: Array) -> Array:
-        if self._radial_kernels is not None:
+        if self._radial_kernel is not None:
             x = self._radial(x, transpose=False)
         if self._axial_kernels is not None:
             x = self._axial(x, transpose=False)
@@ -3497,7 +3429,7 @@ class SinogramResolutionOperator(LinearOperator):
     def _adjoint(self, y: Array) -> Array:
         if self._axial_kernels is not None:
             y = self._axial(y, transpose=True)
-        if self._radial_kernels is not None:
+        if self._radial_kernel is not None:
             y = self._radial(y, transpose=True)
         return y
 
@@ -3526,14 +3458,9 @@ class SinogramResolutionOperator(LinearOperator):
         return self._views
 
     @property
-    def radial_kernels(self) -> Array | None:
-        """radial kernels, shape ``(num_classes, num_rad, num_rad)``, or ``None``"""
-        return self._radial_kernels
-
-    @property
-    def view_classes(self) -> Array | None:
-        """view class of every view of the descriptor, or ``None``"""
-        return self._view_classes
+    def radial_kernel(self) -> Array | None:
+        """radial kernel, shape ``(num_rad, num_rad)``, or ``None``"""
+        return self._radial_kernel
 
     @property
     def axial_kernels(self) -> list[Array | None] | None:
@@ -3552,8 +3479,8 @@ class SinogramResolutionOperator(LinearOperator):
 
     def __str__(self) -> str:
         parts = []
-        if self._radial_kernels is not None:
-            parts.append(f"{int(self._radial_kernels.shape[0])} radial kernel(s)")
+        if self._radial_kernel is not None:
+            parts.append("radial kernel")
         if self._axial_kernels is not None:
             n = sum(k is not None for k in self._axial_kernels)
             parts.append(f"axial kernels in {n}/{len(self._axial_kernels)} plane groups")

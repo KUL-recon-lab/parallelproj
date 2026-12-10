@@ -62,8 +62,7 @@ New features
   :class:`.SinogramResolutionOperator` (`#220
   <https://github.com/KUL-recon-lab/parallelproj/issues/220>`_), the
   :math:`R_{\mathrm{sino}}` in :math:`A = M R_{\mathrm{sino}} P R_{\mathrm{img}}`.
-  It applies dense radial kernel matrices (one for all views, or one per view
-  class, e.g. for the views of a polygon with different crystal angles) and
+  It applies a dense radial kernel matrix (the same for all views) and
   axial kernel matrices per plane group (segment; planes of different
   segments are never mixed), works for non-TOF and TOF sinograms (the same
   spatial kernel for every TOF bin), for all sinogram axis orders, view
