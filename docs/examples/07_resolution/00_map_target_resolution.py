@@ -18,7 +18,10 @@ MAP reconstruction reaches the same **target resolution** (6 mm FWHM) in x,
 y and z at every position, predicts the resolution from the local Fisher
 information :footcite:p:`Fessler1996,Qi2000`, and checks it by measuring
 the response to small probes in a 3D torso phantom with arms, lungs, spine,
-a hot heart and a liver.
+a hot heart and a liver.  The scanner has a realistic, **shift-variant**
+resolution: an image-based Gaussian and a sinogram-based model of the depth
+of interaction (parallax) blurring, which degrades the radial resolution
+towards the edge of the field of view.
 
 **You will learn**
 
@@ -29,12 +32,12 @@ a hot heart and a liver.
   direction-dependent pair weights :footcite:p:`Stayman2000,Nuyts2003`,
 - how to calibrate :math:`\\beta`, the axial prior weight and the
   post-filter for a target resolution with :mod:`parallelproj.resolution`,
+- which targets are reachable with a shift-variant scanner resolution,
 - the pros and cons compared to post-smoothed MLEM.
 
 **Runtime.** Five (nearly) converged MAP reconstructions of 200 ps TOF data
-(L-BFGS-B, 100 evaluations each) and a few minutes of calibration: on a GPU
-about 5 minutes for the brain scanner and about 25 minutes for the body
-scanner (about 430 million TOF data bins), but hours on a CPU.  It is not
+(L-BFGS-B, 100 evaluations each) and a few minutes of calibration: tens of
+minutes on a GPU, but hours on a CPU.  It is not
 executed in the online
 documentation: run it yourself.  It needs the helpers in ``utils.py``
 (scanner, phantom, OSEM, the MAP solver, probes and figures) from the same
@@ -95,18 +98,24 @@ voxel_mm = target_fwhm_mm / 3  # see section 7
 
 # scanner: change these to simulate other scanners (see section 7 for which
 # targets are reachable).
-# - "body": a torso with arms in a 600 mm diameter scanner of 11.5 cm axial
-#   FOV, LORs up to 10 degrees from the transaxial plane;
-# - "brain": a head in a 300 mm diameter scanner of 30 cm axial FOV without a
-#   ring-difference limit: LORs up to 45 degrees at the axial centre, but
-#   (nearly) transaxial ones only near the axial ends.  The data are about
-#   as large as for "body".
+# - "body": a torso with arms in a scanner of 800 mm detector diameter and
+#   11.5 cm axial FOV, 12 mm deep crystals, LORs up to 10 degrees from the
+#   transaxial plane;
+# - "brain": a head in a scanner of 300 mm detector diameter and 30 cm axial
+#   FOV without a ring-difference limit: LORs up to 45 degrees at the axial
+#   centre, but (nearly) transaxial ones only near the axial ends; 10 mm
+#   deep crystals.
 scanner = "body"
-phantom, radius_mm, axial_fov_mm, acceptance_deg = {
-    "body": ("torso", 300.0, 115.0, 10.0),  # radius >= 255 mm, FOV >= 114 mm
-    "brain": ("head", 150.0, 300.0, 45.0),  # radius >= 110 mm, FOV >= 290 mm
+phantom, radius_mm, axial_fov_mm, acceptance_deg, crystal_depth_mm = {
+    "body": ("torso", 400.0, 115.0, 10.0, 12.0),  # radius >= 255 mm, FOV >= 114 mm
+    "brain": ("head", 150.0, 300.0, 45.0, 10.0),  # radius >= 110 mm, FOV >= 290 mm
 }[scanner]
-res_fwhm_mm = 4.0  # FWHM of the resolution model (data and reconstruction)
+# resolution model of the scanner (data and reconstruction), see section 1:
+# about 2 mm FWHM in x, y and z at the centre, radially up to about 4 mm
+# at the edge of the object
+res_fwhm_mm = (2.0, 2.0, 2.0)  # image-based Gaussian, FWHM in x, y and z
+sino_fwhm_mm = 1.2  # Gaussian part of the radial sinogram kernel (FWHM)
+crystal_mu = 0.087  # LYSO (1/mm); crystal_depth_mm = 0: no parallax
 crystal_pitch_mm = 16 / 3  # transaxial sampling: LOR endpoint spacing
 ring_spacing_mm = 5.0  # axial sampling
 tof_ps = 200.0  # TOF FWHM (0: non-TOF)
@@ -128,32 +137,44 @@ num_view_groups = 12  # groups of contiguous views (15 degrees each)
 counts_low = 1e7  # count level of the noisy data (section 6)
 # closer to the scanner resolution, the MAP stage must recover more of the
 # high frequencies, which converge last (section 7)
+res_centre_mm = 2.0  # approximate system resolution at the centre
 num_evals = iterations_for_device(
     dev,
     cpu=5,
-    gpu=100 if target_fwhm_mm >= 1.5 * res_fwhm_mm else 300,
+    gpu=100 if target_fwhm_mm >= 1.5 * res_centre_mm else 300,
     what="L-BFGS-B evaluations",
 )
-if target_fwhm_mm < 1.25 * res_fwhm_mm:
-    print(
-        f"WARNING: a target of {target_fwhm_mm} mm is less than 1.25 x the "
-        f"resolution model ({res_fwhm_mm} mm): expect very slow convergence "
-        "and strong noise (section 7)"
-    )
 
 # %%
 # 1. Scanner, phantom, data and probes
 # ------------------------------------
 #
-# A 3D TOF scanner (by default: 600 mm diameter, crystals of 16/3 mm,
-# 24 rings of 5 mm: an axial FOV of 11.5 cm, ring differences up to 21, i.e.
-# an axial acceptance of 10 degrees, 200 ps TOF, 4 mm FWHM resolution model;
+# A 3D TOF scanner (by default: 800 mm detector diameter, crystals of
+# 16/3 mm and 12 mm depth, 24 rings of 5 mm: an axial FOV of 11.5 cm, ring
+# differences up to 21, i.e. an axial acceptance of 10 degrees, 200 ps TOF;
 # all set in section 0) and an elliptical torso
 # (340 x 190 mm, tapering along z) with arms, spine, a hot heart, lungs that
 # end in the lower part of the FOV with a liver below them, and a small hot
 # lesion at the edge of a lung.  The voxels are isotropic, a third of the
-# target (2 mm, see section 7).  The data are noise free (3e7 expected counts),
-# with scatter and randoms.
+# target (2 mm, see section 7).  The data are noise free (3e7 expected
+# counts), with scatter and randoms.
+#
+# **Resolution model** (for the data and the reconstruction):
+# :math:`A = M R_\mathrm{sino} P R_\mathrm{img}`, with the attenuation
+# :math:`M`, the projector :math:`P`, an image-based Gaussian
+# :math:`R_\mathrm{img}` (2 mm FWHM) and a
+# :class:`.SinogramResolutionOperator` :math:`R_\mathrm{sino}` that blurs every
+# view along the radial axis.  Its kernel (:func:`.doi_radial_kernel`) models
+# the depth of interaction (parallax) blurring of crystals without DOI
+# measurement, plus a Gaussian of 1.2 mm FWHM.  The LOR endpoints lie at the
+# mean interaction depth (:func:`.mean_interaction_depth`, 5.0 mm).  This
+# gives about 2 mm FWHM in x, y and z at the centre, and a radial resolution
+# that degrades towards the edge of the FOV, to about 4 mm at the edge of
+# the torso.  This is an optimistic scanner (current clinical scanners
+# have about 4 mm at the centre and 20 mm deep crystals), chosen such that
+# the 6 mm target is reachable everywhere (section 7).  The data are simulated with the same model (no model
+# mismatch): the example is about the design for a target resolution with a
+# known system model.
 #
 # With ``scanner = "brain"`` (section 0) it is instead a 300 mm diameter
 # scanner with an axial FOV of 30 cm and no ring-difference limit, and a head
@@ -164,8 +185,7 @@ if target_fwhm_mm < 1.25 * res_fwhm_mm:
 # along z than in the body scanner.  The probes then sit in white and grey
 # matter, next to a ventricle, in the cerebellum and the neck, and 2 rings
 # from both axial ends.  Even there, a single axial weight :math:`g_z`
-# (calibrated at the centre) suffices: on a GPU, all probes measured
-# 6.0-6.1 mm in x, y and z.
+# (calibrated at the centre) suffices.
 #
 # The **probes** are single voxels with 1 x the local activity of the pilot
 # image (section 3), added to the image and projected.  The difference of the
@@ -181,6 +201,9 @@ ph = ResolutionPhantom(
     voxel_mm=voxel_mm,
     tof_ps=tof_ps,
     res_fwhm_mm=res_fwhm_mm,
+    sino_fwhm_mm=sino_fwhm_mm,
+    crystal_depth_mm=crystal_depth_mm,
+    crystal_mu=crystal_mu,
     crystal_pitch_mm=crystal_pitch_mm,
     radius_mm=radius_mm,
     num_rings=num_rings,
@@ -221,6 +244,45 @@ fig = show_images(
     **ph.slices_mm,
     probes=ph.probes,
 )
+fig.show()
+
+# %%
+# **The system resolution** (approximate FWHM from the variances of the
+# image Gaussian and of the radial sinogram kernel) as a function of the
+# distance from the scanner axis, and the distances of the probes.  The
+# tangential and the axial resolution are the same everywhere, the radial
+# one degrades with the distance (parallax).  The MAP reconstruction cannot
+# be sharper than the data: the target has to be clearly wider than the
+# *worst* system resolution in the object (here about 1.5 x; section 7), not
+# only than the resolution at the centre.
+
+X, Y = np.meshgrid(ph.coords[0], ph.coords[1], indexing="ij")
+r_body = float(np.max(np.hypot(X, Y)[np.any(ph.mu_np > 0, axis=2)]))
+r = np.linspace(0, r_body, 100)
+res_sys = ph.system_resolution(r)
+res_worst = max(float(res_sys[0][-1]), float(res_sys[2][-1]))
+print(f"system resolution: {res_sys[1][0]:.1f} mm at the centre, worst {res_worst:.1f} mm (radial, r = {r_body:.0f} mm)")
+if target_fwhm_mm < 1.25 * res_worst:
+    print(
+        f"WARNING: a target of {target_fwhm_mm} mm is less than 1.25 x the "
+        f"worst system resolution in the object ({res_worst:.1f} mm): expect "
+        "slow convergence, strong noise and a resolution that is not uniform "
+        "(section 7)"
+    )
+
+fig, ax = plt.subplots(figsize=(7, 3.8), layout="constrained")
+for v, label in zip(res_sys, ["radial", "tangential", "axial"]):
+    ax.plot(r, v, label=label)
+ax.axhline(target_fwhm_mm, color="k", label="target")
+ax.axhline(target_fwhm_mm / 1.25, color="k", ls="--", label="target / 1.25")
+for name, pos in ph.probes.items():
+    ax.axvline(math.hypot(pos[0], pos[1]), color="0.7", lw=0.8, zorder=0)
+ax.set_xlabel("distance from the scanner axis (mm)")
+ax.set_ylabel("FWHM (mm)")
+ax.set_ylim(0, 1.1 * target_fwhm_mm)
+ax.set_title("system resolution (grey: probes)", fontsize="medium")
+ax.legend(fontsize="small", loc="lower left")
+ax.grid(True, alpha=0.3)
 fig.show()
 
 # %%
@@ -274,6 +336,17 @@ fig.show()
 #   z, so they all measure the axial frequencies: the Fisher spectrum along
 #   :math:`k_z` is much larger and flatter than in-plane.  The axial pairs get
 #   one global weight :math:`g_z`, calibrated at the centre.
+#
+# **Shift-variant system resolution.**  Off-centre, the radial frequencies
+# are measured by LORs far from the scanner axis, which the parallax blurs
+# (section 1): :math:`\hat F_j` falls off faster along the radial direction.
+# The blurring spreads every voxel over more data bins, which also lowers its
+# Fisher diagonal for these views, so :math:`\kappa` and the direction
+# factors see it as less information and smooth less radially.  This
+# compensates the *amount*, not the *shape* of the spectrum: frequencies that
+# the parallax removed cannot be restored.  This works only if the target is
+# clearly wider than the worst system resolution in the object; the probes in
+# the arm and at the body edge test it.
 #
 # **Why a post-filter.**  Even with the same FWHM in all directions, the
 # *shape* of the MAP response is not Gaussian: :math:`T_j` decays like
@@ -638,31 +711,41 @@ fig.show()
 #   in-plane one (the warning in section 4); the voxel size and the axial
 #   sampling of the scanner (ring spacing) both matter.
 # - **Which targets are reachable.**  The target is set relative to the
-#   resolution of the scanner, i.e. its resolution model (here
-#   :math:`R` = 4 mm FWHM) and its sampling (crystal pitch, ring spacing).
-#   With a Gaussian target :math:`G` and resolution model, the
-#   reconstruction has to restore every frequency by
-#   :math:`G(k) / R(k)`, which grows quickly as the target approaches
-#   :math:`R`; so do the noise and the number of iterations needed (for
-#   both MAP and MLEM).  A rough rule of thumb:
+#   resolution of the scanner :math:`R`, i.e. its resolution model and its
+#   sampling (crystal pitch, ring spacing).  With a Gaussian target
+#   :math:`G` and resolution model, the reconstruction has to restore every
+#   frequency by :math:`G(k) / R(k)`, which grows quickly as the target
+#   approaches :math:`R`; so do the noise and the number of iterations
+#   needed (for both MAP and MLEM).  With a shift-variant resolution,
+#   :math:`R` is the **worst** resolution in the object (here the radial
+#   resolution at the edge of the body, about 4 mm; 2 mm at the centre, see
+#   the figure in section 1), not the resolution at the centre.  A rough rule
+#   of thumb (from a shift-invariant 4 mm model):
 #
-#   - target :math:`\geq 1.5 \, R` (6 mm here): stable, 100 L-BFGS-B
-#     evaluations suffice;
-#   - :math:`1.25 \, R` to :math:`1.5 \, R` (5 mm here): works, but needs
-#     more evaluations (300 for 5 mm) and gives visibly more noise; with too
-#     few evaluations the measured resolution stays wider than predicted;
+#   - target :math:`\geq 1.5 \, R`: stable, 100 L-BFGS-B evaluations
+#     suffice;
+#   - :math:`1.25 \, R` to :math:`1.5 \, R`: works, but needs more
+#     evaluations (300 for 5 mm with a 4 mm model) and gives visibly more
+#     noise; with too few evaluations the measured resolution stays wider
+#     than predicted;
 #   - :math:`1.1 \, R` to :math:`1.25 \, R`: only with many more
 #     iterations, and much noisier;
 #   - :math:`\leq R`: this is deconvolution, the noise and the iterations
 #     grow without bound: not reachable in practice.
 #
+#   With the default scanner, 6 mm is about 1.5 x the worst resolution.
+#   With a typical clinical scanner (4 mm at the centre, 20 mm deep crystals:
+#   about 6 mm radially at the edge of the torso), 6 mm would not be
+#   reachable there, and 8 mm would be about 1.3 x the worst resolution.
 #   The target should also not be (much) finer than the sampling of the data
-#   (crystal pitch and ring spacing; 5 mm targets work with 5.3 mm crystals
-#   and 5 mm rings), and the closer the target is to :math:`R`, the more a
-#   mismatch between the modelled and the true scanner resolution matters.
-#   Change ``res_fwhm_mm``, ``crystal_pitch_mm``, ``ring_spacing_mm`` and
-#   ``tof_ps`` in section 0 to try other scanners; a smaller crystal pitch
-#   or ring spacing gives more data and longer run times.
+#   (crystal pitch and ring spacing), and the closer the target is to
+#   :math:`R`, the more a mismatch between the modelled and the true scanner
+#   resolution matters.  Change ``res_fwhm_mm``, ``sino_fwhm_mm``,
+#   ``crystal_depth_mm``, ``crystal_pitch_mm``, ``ring_spacing_mm`` and
+#   ``tof_ps`` in section 0 to try other scanners (``crystal_depth_mm = 0``
+#   and ``sino_fwhm_mm = 0``: a shift-invariant image-based model only); a
+#   smaller crystal pitch or ring spacing gives more data and longer run
+#   times.
 #   If the measured resolution is wider than predicted, the reconstruction
 #   has not converged: increase ``num_evals``.
 # - **Slow convergence where the sensitivity is very low**, e.g. in the

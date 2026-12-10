@@ -75,6 +75,11 @@ from parallelproj._examples_utils import (
     suggest_array_backend_and_device,
 )
 from parallelproj.functions import C2AffineObjective, NegPoissonLogL
+from parallelproj.resolution import (
+    doi_radial_kernel,
+    mean_interaction_depth,
+    sinogram_radial_positions,
+)
 
 xp, dev = suggest_array_backend_and_device()
 
@@ -105,7 +110,7 @@ face_radius = 400.0  # inner radius of the detector ring (mm)
 crystal_depth = 20.0
 mu_lyso = 0.087  # 1/mm
 pitch = 4.0
-d_mean = 1 / mu_lyso - crystal_depth / np.expm1(mu_lyso * crystal_depth)
+d_mean = mean_interaction_depth(crystal_depth, mu_lyso)
 print(f"mean interaction depth: {d_mean:.2f} mm")
 
 scanner = parallelproj.pet_scanners.RegularPolygonPETScannerGeometry(
@@ -128,12 +133,7 @@ lor_desc = parallelproj.pet_lors.RegularPolygonPETLORDescriptor(
 # signed radial position of the bins: perpendicular distance of the LOR from
 # the centre, averaged over the views (in a polygon, the radial positions of
 # a radial bin differ slightly between the views)
-ep = to_numpy_array(scanner.all_lor_endpoints)[:, :2].astype(np.float64)
-p1 = ep[to_numpy_array(lor_desc.start_in_ring_index)]
-p2 = ep[to_numpy_array(lor_desc.end_in_ring_index)]
-d12 = p2 - p1
-s_views = (d12[..., 0] * p1[..., 1] - d12[..., 1] * p1[..., 0]) / np.linalg.norm(d12, axis=-1)
-s_rad = s_views.mean(axis=0)
+s_rad = sinogram_radial_positions(lor_desc).mean(axis=0)
 print(f"{lor_desc.num_views} views, {lor_desc.num_rad} radial bins, FOV radius {np.abs(s_rad).max():.0f} mm")
 
 # %%
@@ -150,7 +150,7 @@ print(f"{lor_desc.num_views} views, {lor_desc.num_rad} radial bins, FOV radius {
 # and bin it: column :math:`j` of the kernel matrix is the distribution of
 # :math:`s'` for :math:`s = s_j`.  The kernel is narrow in the centre, and
 # wide and asymmetric towards the edge of the FOV.  A Gaussian with
-# :math:`\sigma` = 0.9 mm in :math:`s` adds the shift-invariant effects on
+# :math:`\sigma` = 1.2 mm in :math:`s` adds the shift-invariant effects on
 # the LOR position (acollinearity, about 1.8 mm FWHM for 80 cm, and the
 # positioning in block detectors).
 #
@@ -159,33 +159,11 @@ print(f"{lor_desc.num_views} views, {lor_desc.num_rad} radial bins, FOV radius {
 #
 # In reality all these effects depend more or less on the position and the
 # block geometry (see :class:`.SinogramResolutionOperator` and issue #220);
-# this model is a simplified, but typical example.
+# this model is a simplified, but typical example.  The kernel is computed
+# by :func:`.doi_radial_kernel` (and the endpoint depth by
+# :func:`.mean_interaction_depth`).
 
-
-def doi_radial_kernel(s, r_face, r_ep, depth, mu, sigma_s, num_samples=4000, seed=0):
-    """radial kernel matrix k[out, in] for the radial positions s (sampled)"""
-    rng = np.random.default_rng(seed)
-    k = np.zeros((s.size, s.size))
-    order = np.argsort(s)
-    s_sorted = s[order]
-    for j, sj in enumerate(s):
-        h = np.sqrt(r_face**2 - sj**2)  # LOR direction: y, entry points (sj, +-h)
-        l_max = depth * r_face / h  # path length through the crystal
-        p_det = -np.expm1(-mu * l_max)
-        l1, l2 = -np.log1p(-rng.random((2, num_samples)) * p_det) / mu
-        phi1 = np.arctan2(h + l1, sj)  # polar angles of the interaction points
-        phi2 = np.arctan2(-(h + l2), sj)
-        s_new = r_ep * np.cos(0.5 * (phi1 - phi2))  # LOR between the endpoints
-        s_new += sigma_s * rng.standard_normal(num_samples)
-        # linear interpolation onto the radial bins
-        i = np.clip(np.searchsorted(s_sorted, s_new) - 1, 0, s.size - 2)
-        f = np.clip((s_new - s_sorted[i]) / (s_sorted[i + 1] - s_sorted[i]), 0, 1)
-        col = np.bincount(i, 1 - f, s.size) + np.bincount(i + 1, f, s.size)
-        k[order, j] = col / num_samples
-    return k
-
-
-k_sino = doi_radial_kernel(s_rad, face_radius, face_radius + d_mean, crystal_depth, mu_lyso, sigma_s=0.9)
+k_sino = doi_radial_kernel(s_rad, face_radius, face_radius + d_mean, crystal_depth, mu_lyso, sigma=1.2)
 sigma_img = 1.0  # mm
 k_mean = k_sino.T @ s_rad / k_sino.sum(0)  # mean and std of every column
 k_std = np.sqrt(k_sino.T @ s_rad**2 / k_sino.sum(0) - k_mean**2)
@@ -307,7 +285,7 @@ num_tof = tof_params.num_tofbins
 #
 # The shift-invariant Gaussian of model 2 has the width of the total response
 # in the centre of the FOV: :math:`\sigma^2 = \sigma_{\mathrm{img}}^2 +
-# \sigma_{\mathrm{sino}}^2(s = 0)` (about 1.4 mm).
+# \sigma_{\mathrm{sino}}^2(s = 0)` (about 1.6 mm).
 
 j0 = int(np.argmin(np.abs(s_rad)))
 var_sino_centre = np.sum(k_sino[:, j0] * (s_rad - np.sum(k_sino[:, j0] * s_rad)) ** 2)
