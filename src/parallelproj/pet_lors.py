@@ -3186,6 +3186,16 @@ class SinogramResolutionOperator(LinearOperator):
     sinogram model does not remove.  It can then help to combine a narrow,
     shift-invariant image-based Gaussian :math:`R_{\mathrm{img}}` (e.g.
     :class:`.GaussianFilterOperator`) with the shift-variant sinogram model.
+    The image-based Gaussian then adds to the total resolution: a kernel
+    derived for the total sinogram response (e.g. a measured or simulated
+    one) should account for its width (for Gaussians, the variances add).
+
+    The radial kernels act within a view.  Depth-of-interaction blurring in a
+    sinogram without view mashing also moves counts to the neighbouring views:
+    moving one LOR endpoint by one crystal changes the view in about half of
+    the cases (interleaved sinogram).  This model approximates such counts as
+    staying in the original view, whose angle differs by only a few
+    :math:`\pi / n_\mathrm{views}`.
 
     Parameters
     ----------
