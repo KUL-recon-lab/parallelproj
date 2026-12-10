@@ -191,7 +191,7 @@ k_mean = k_sino.T @ s_rad / k_sino.sum(0)  # mean and std of every column
 k_std = np.sqrt(k_sino.T @ s_rad**2 / k_sino.sum(0) - k_mean**2)
 
 fig, ax = plt.subplots(1, 2, figsize=(11, 3.8), layout="constrained")
-for c, r in enumerate([0, 100, 200, 250]):
+for c, r in enumerate([0, 100, 200, 290]):
     j = int(np.argmin(np.abs(s_rad - r)))
     sl = slice(max(j - 15, 0), j + 16)
     ax[0].plot(s_rad[sl] - s_rad[j], k_sino[sl, j], ".-", color=EXAMPLE_COLORS[c], label=f"s = {s_rad[j]:.0f} mm")
@@ -214,12 +214,12 @@ fig.show()
 # 41 x 41 bins show the narrow kernel in the centre and the wider,
 # asymmetric kernel near the edge of the FOV.  Applying it to a sinogram
 # blurs every view along the radial axis (right: a narrow radial profile at
-# s = 250 mm, e.g. of a point source, before and after the kernel).
+# s = 290 mm, e.g. of a point source, before and after the kernel).
 
 fig, ax = plt.subplots(1, 4, figsize=(15, 3.6), layout="constrained")
 ax[0].imshow(k_sino, cmap=CMAP, vmax=0.3 * k_sino.max())
 ax[0].set_title("full kernel matrix", fontsize="medium")
-for a, r in zip(ax[1:3], [0, 250]):
+for a, r in zip(ax[1:3], [0, 290]):
     j = int(np.argmin(np.abs(s_rad - r)))
     sl = slice(j - 20, j + 21)
     a.imshow(
@@ -231,14 +231,14 @@ for a, r in zip(ax[1:3], [0, 250]):
 for a in ax[:3]:
     a.set_xlabel("input radial bin")
     a.set_ylabel("output radial bin")
-j = int(np.argmin(np.abs(s_rad - 250)))
+j = int(np.argmin(np.abs(s_rad - 290)))
 sl = slice(j - 12, j + 13)
 profile = np.exp(-0.5 * ((s_rad - s_rad[j]) / 1.0) ** 2)
 profile /= profile.sum()
 ax[3].plot(s_rad[sl], profile[sl], ".-", color=EXAMPLE_COLORS[0], label="profile")
 ax[3].plot(s_rad[sl], (k_sino @ profile)[sl], ".-", color=EXAMPLE_COLORS[1], label="kernel @ profile")
 ax[3].set_xlabel("s (mm)")
-ax[3].set_title("a radial profile at s = 250 mm", fontsize="medium")
+ax[3].set_title("a radial profile at s = 290 mm", fontsize="medium")
 ax[3].legend()
 fig.show()
 
@@ -253,7 +253,7 @@ fig.show()
 # while the other two models are mismatched.  TOF: 200 ps FWHM
 # (30 mm FWHM along the LOR).  The phantom is a warm ellipse (600 mm x 300 mm)
 # (attenuation of water) with point sources (one voxel, 31 times the
-# background) at 0 to 250 mm from the centre along x (the radial direction
+# background) at 0 to 290 mm from the centre along x (the radial direction
 # of the views with LORs along y), a hot (2:1) and a cold disk.
 
 tof_params = parallelproj.tof.TOFParameters(
@@ -270,7 +270,7 @@ body = (xf / 300) ** 2 + (yf / 150) ** 2 <= 1
 phantom = np.where(body, 1.0, 0.0)
 phantom[(xf + 110) ** 2 + (yf - 60) ** 2 <= 12**2] = 2.0  # hot disk (2:1)
 phantom[(xf + 110) ** 2 + (yf + 60) ** 2 <= 15**2] = 0.25  # cold disk
-point_x = np.array([0.5, 60.5, 120.5, 180.5, 250.5])  # voxel centres
+point_x = np.array([0.5, 60.5, 120.5, 180.5, 250.5, 290.5])  # voxel centres
 point_y = 0.5
 point_activity = 30.0  # one voxel at 31 x the background
 
@@ -487,7 +487,7 @@ def point_patch(img, px):
 
 
 def show_points(images, title, vmax_zoom):
-    fig, ax = plt.subplots(len(images), len(point_x), figsize=(13, 8.5), layout="constrained")
+    fig, ax = plt.subplots(len(images), len(point_x), figsize=(15, 8.5), layout="constrained")
     for c, px in enumerate(point_x):
         for r, (model, img) in enumerate(images.items()):
             im = ax[r, c].imshow(
