@@ -75,6 +75,7 @@ from parallelproj._examples_utils import (
     iterations_for_device,
     suggest_array_backend_and_device,
 )
+from parallelproj.functions import C2AffineObjective, NegPoissonLogL
 
 xp, dev = suggest_array_backend_and_device()
 
@@ -372,7 +373,15 @@ del trues
 # -------
 #
 # OSEM (see :ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py`)
-# with the same subsets, iterations and start image for all models.
+# with the same subsets, iterations and start image for all models.  Every
+# subset update is the EM step written as a preconditioned gradient step
+# of the subset negative Poisson log-likelihood :math:`f_k(x)`
+# (:class:`.NegPoissonLogL` of :math:`A^k x + s^k`, a
+# :class:`.C2AffineObjective`):
+#
+# .. math::
+#     x^+ = x - \frac{x}{(A^k)^T 1} \nabla f_k(x).
+#
 # Wider resolution models slow down the convergence (high spatial
 # frequencies are recovered slowly), so they need more iterations.
 
@@ -390,6 +399,11 @@ def osem(model):
     ]
     proj.clear_cached_lor_endpoints()
     ones = xp.ones(proj.in_shape, dtype=xp.float32, device=dev)
+    # subset data fidelities f_k (the contamination is positive: exact mode)
+    fidelities = [
+        C2AffineObjective(NegPoissonLogL(y[sl], exact=True), linops[k], contamination[sl])
+        for k, sl in enumerate(slices)
+    ]
     sens = [op.adjoint(xp.ones(op.out_shape, dtype=xp.float32, device=dev)) for op in linops]
     # voxels outside the FOV (no LOR) are not updated
     sens = [xp.where(sk > 0, sk, ones) for sk in sens]
@@ -397,8 +411,7 @@ def osem(model):
     for it in range(num_epochs):
         print(f"{model}: epoch {it + 1:3d} / {num_epochs}", end="\r")
         for k in range(num_subsets):
-            ratio = y[slices[k]] / (linops[k](x) + contamination[slices[k]])
-            x = x * linops[k].adjoint(ratio) / sens[k]
+            x = x - (x / sens[k]) * fidelities[k].gradient(x)
     print()
     return to_numpy_array(x)[:, :, 0]
 
@@ -409,17 +422,47 @@ recons = {model: osem(model) for model in MODELS}
 # 7. Images
 # ---------
 #
-# Same colour scale for all images (saturated in the point sources).
+# Top: the reconstructions :math:`\hat{x}`.  Bottom: the reconstructions
+# smoothed with the image-based Gaussian of their resolution model,
+# :math:`G \hat{x}` (and the ground truth smoothed with the image Gaussian
+# of the simulation).  :math:`G \hat{x}` is what the model "sees" (the
+# image before the projector); the smoothing suppresses the highest
+# frequencies, which the data barely determine, and reduces the ringing at
+# edges and points, but not the concentric rings (their period of a few mm
+# is wider than the Gaussians).  Same colour scale for all images (saturated in the point
+# sources).
+#
+# With noise-free data and many iterations, the reconstructions with the
+# two (mismatched) Gaussian models show **ringing**: concentric rings
+# around the centre of the FOV and around the points and edges.  These
+# models cannot explain the radial (parallax) blurring in the data, and the
+# reconstruction tries to fit it with high-frequency structure.  The
+# mismatch is the same function of the radial position in every view, so
+# its back projection is (nearly) rotationally symmetric.  The image +
+# sinogram model explains the data exactly and does not ring.
+
+
+def smooth(img, sigma):
+    g = parallelproj.operators.GaussianFilterOperator(
+        proj.in_shape, sigma=[sigma / float(v) for v in proj.voxel_size[:2]] + [0.0]
+    )
+    return to_numpy_array(g(xp.asarray(img[:, :, None], dtype=xp.float32, device=dev)))[:, :, 0]
+
+
+smoothed = {"ground truth": smooth(x_true, sigma_img)}
+smoothed.update({model: smooth(img, MODELS[model]["img_sigma"]) for model, img in recons.items()})
 
 vmax = 2.5 * float(np.median(x_true[x_true > 0]))
 ext = [-n_vox / 2, n_vox / 2, -n_vox / 2, n_vox / 2]  # mm
-fig, ax = plt.subplots(1, 4, figsize=(15, 3.2), layout="constrained")
-for a, (title, img) in zip(ax, [("ground truth", x_true), *recons.items()]):
-    a.imshow(img.T, cmap="Greys", vmin=0, vmax=vmax, origin="lower", extent=ext)
-    a.set_title(title, fontsize="medium")
-    a.set_xlim(-285, 285)
-    a.set_ylim(-150, 150)
-    a.set_axis_off()
+fig, ax = plt.subplots(2, 4, figsize=(15, 4.8), layout="constrained")
+for c, (title, img) in enumerate([("ground truth", x_true), *recons.items()]):
+    for r, (im, label) in enumerate([(img, ""), (smoothed[title], "smoothed: ")]):
+        a = ax[r, c]
+        a.imshow(im.T, cmap="Greys", vmin=0, vmax=vmax, origin="lower", extent=ext)
+        a.set_title(label + title, fontsize="medium")
+        a.set_xlim(-285, 285)
+        a.set_ylim(-150, 150)
+        a.set_axis_off()
 fig.show()
 
 # %%
@@ -428,10 +471,11 @@ fig.show()
 # radial direction (x).  The wider image Gaussian sharpens all points by the same
 # amount: matched to the centre, it cannot remove the radial elongation
 # off-centre.  The image + sinogram model recovers small, round points
-# everywhere.
+# everywhere.  Rows 2, 4 and 6 show the smoothed reconstructions.
 
-fig, ax = plt.subplots(len(MODELS), len(point_x), figsize=(13, 7.5), layout="constrained")
-for r, (model, img) in enumerate(recons.items()):
+rows_zoom = [r for m in MODELS for r in ((m, recons[m]), (f"{m}\nsmoothed", smoothed[m]))]
+fig, ax = plt.subplots(len(rows_zoom), len(point_x), figsize=(13, 15), layout="constrained")
+for r, (model, img) in enumerate(rows_zoom):
     for c, px in enumerate(point_x):
         i, jy = voxel_index(px), voxel_index(point_y)
         patch = img[i - 10 : i + 11, jy - 10 : jy + 11]
@@ -441,7 +485,7 @@ for r, (model, img) in enumerate(recons.items()):
         if r == 0:
             ax[r, c].set_title(f"point at x = {px:.0f} mm", fontsize="medium")
         if c == 0:
-            ax[r, c].set_ylabel(model)
+            ax[r, c].set_ylabel(model, fontsize="small")
 fig.show()
 
 # %%
@@ -511,14 +555,15 @@ fig.show()
 # 9. Hot and cold disks: recovery and edge artefacts
 # --------------------------------------------------
 #
-# Profiles through the hot (y = +60 mm) and the cold disk (y = -60 mm).
+# Profiles through the hot (y = +60 mm) and the cold disk (y = -60 mm),
+# of the reconstructions (solid) and the smoothed reconstructions (dashed).
 # Resolution modelling gives steeper edges, but it also tends to produce an
 # **overshoot at the edges** (Gibbs-like ringing): the forward model blurs,
 # so the data carry little information about the highest frequencies of a
 # sharp edge, and they are recovered with the wrong amplitude.  This edge
 # artefact grows with the width of the modelled resolution and with the
-# number of iterations; for these large disks and few iterations it is
-# small.
+# number of iterations.  Smoothing with the image Gaussian of the model
+# (dashed) reduces it.
 
 fig, ax = plt.subplots(1, 2, figsize=(12, 3.8), layout="constrained", sharey=True)
 for a, yd, title in zip(ax, [60.0, -60.0], ["hot disk", "cold disk"]):
@@ -527,9 +572,10 @@ for a, yd, title in zip(ax, [60.0, -60.0], ["hot disk", "cold disk"]):
     a.step(x_mm[sl], x_true[sl, jy], where="mid", color="k", lw=2, label="ground truth")
     for c, (model, img) in enumerate(recons.items()):
         a.plot(x_mm[sl], img[sl, jy], "-", color=EXAMPLE_COLORS[c], label=model)
+        a.plot(x_mm[sl], smoothed[model][sl, jy], "--", color=EXAMPLE_COLORS[c], lw=1, label=f"{model}, smoothed")
     a.set_title(f"{title}, profile along x at y = {yd:.0f} mm", fontsize="medium")
     a.set_xlabel("x (mm)")
-ax[0].legend()
+ax[1].legend(fontsize="small", loc="lower left", bbox_to_anchor=(1.01, 0.0))
 fig.show()
 
 # %%
@@ -550,6 +596,10 @@ fig.show()
 #   recovers the resolution in the whole FOV -- if it matches the scanner.
 #   Like all resolution models, it slows down the convergence and produces
 #   edge overshoot, which grows with the number of iterations.
+# - With noise-free data and many iterations, mismatched models ring
+#   (concentric rings, edges, points): they cannot explain the parallax
+#   blurring in the data.  Smoothing with the image Gaussian of the model
+#   reduces the finest ringing.
 # - With the Joseph projector, voxels much smaller than the LOR spacing
 #   need an image-based Gaussian (about one voxel or wider) for a stable
 #   reconstruction.
