@@ -121,7 +121,7 @@ scanner = parallelproj.pet_scanners.RegularPolygonPETScannerGeometry(
 lor_desc = parallelproj.pet_lors.RegularPolygonPETLORDescriptor(
     scanner,
     parallelproj.pet_lors.Michelogram(1, 0),
-    radial_trim=125,  # 361 radial bins, FOV diameter 651 mm
+    radial_trim=120,  # 371 radial bins, FOV diameter 663 mm
     sinogram_order=parallelproj.pet_lors.SinogramSpatialAxisOrder.RVP,
 )
 
@@ -191,7 +191,7 @@ k_mean = k_sino.T @ s_rad / k_sino.sum(0)  # mean and std of every column
 k_std = np.sqrt(k_sino.T @ s_rad**2 / k_sino.sum(0) - k_mean**2)
 
 fig, ax = plt.subplots(1, 2, figsize=(11, 3.8), layout="constrained")
-for c, r in enumerate([0, 100, 200, 290]):
+for c, r in enumerate([0, 100, 200, 300]):
     j = int(np.argmin(np.abs(s_rad - r)))
     sl = slice(max(j - 15, 0), j + 16)
     ax[0].plot(s_rad[sl] - s_rad[j], k_sino[sl, j], ".-", color=EXAMPLE_COLORS[c], label=f"s = {s_rad[j]:.0f} mm")
@@ -214,12 +214,12 @@ fig.show()
 # 41 x 41 bins show the narrow kernel in the centre and the wider,
 # asymmetric kernel near the edge of the FOV.  Applying it to a sinogram
 # blurs every view along the radial axis (right: a narrow radial profile at
-# s = 290 mm, e.g. of a point source, before and after the kernel).
+# s = 300 mm, e.g. of a point source, before and after the kernel).
 
 fig, ax = plt.subplots(1, 4, figsize=(15, 3.6), layout="constrained")
 ax[0].imshow(k_sino, cmap=CMAP, vmax=0.3 * k_sino.max())
 ax[0].set_title("full kernel matrix", fontsize="medium")
-for a, r in zip(ax[1:3], [0, 290]):
+for a, r in zip(ax[1:3], [0, 300]):
     j = int(np.argmin(np.abs(s_rad - r)))
     sl = slice(j - 20, j + 21)
     a.imshow(
@@ -231,14 +231,14 @@ for a, r in zip(ax[1:3], [0, 290]):
 for a in ax[:3]:
     a.set_xlabel("input radial bin")
     a.set_ylabel("output radial bin")
-j = int(np.argmin(np.abs(s_rad - 290)))
+j = int(np.argmin(np.abs(s_rad - 300)))
 sl = slice(j - 12, j + 13)
 profile = np.exp(-0.5 * ((s_rad - s_rad[j]) / 1.0) ** 2)
 profile /= profile.sum()
 ax[3].plot(s_rad[sl], profile[sl], ".-", color=EXAMPLE_COLORS[0], label="profile")
 ax[3].plot(s_rad[sl], (k_sino @ profile)[sl], ".-", color=EXAMPLE_COLORS[1], label="kernel @ profile")
 ax[3].set_xlabel("s (mm)")
-ax[3].set_title("a radial profile at s = 290 mm", fontsize="medium")
+ax[3].set_title("a radial profile at s = 300 mm", fontsize="medium")
 ax[3].legend()
 fig.show()
 
@@ -251,26 +251,26 @@ fig.show()
 # model of the simulation (an "inverse crime"): it shows the best a correct
 # resolution model can do, without the effects of noise and discretisation,
 # while the other two models are mismatched.  TOF: 200 ps FWHM
-# (30 mm FWHM along the LOR).  The phantom is a warm ellipse (600 mm x 300 mm)
+# (30 mm FWHM along the LOR).  The phantom is a warm ellipse (630 mm x 300 mm)
 # (attenuation of water) with point sources (one voxel, 31 times the
-# background) at 0 to 290 mm from the centre along x (the radial direction
+# background) at 0 to 300 mm from the centre along x (the radial direction
 # of the views with LORs along y), a hot (2:1) and a cold disk.
 
 tof_params = parallelproj.tof.TOFParameters(
     num_tofbins=55, tofbin_width=12.0, sigma_tof=30.0 / 2.3548
 )
-n_vox = 660  # 1 mm voxels
+n_vox = 680  # 1 mm voxels
 proj = parallelproj.projectors.RegularPolygonPETProjector(
     lor_desc, img_shape=(n_vox, n_vox, 1), voxel_size=(1.0, 1.0, 1.0)
 )
 
 x_mm = np.arange(n_vox) - (n_vox - 1) / 2  # voxel centres (mm)
 xf, yf = x_mm[:, None], x_mm[None, :]
-body = (xf / 300) ** 2 + (yf / 150) ** 2 <= 1
+body = (xf / 315) ** 2 + (yf / 150) ** 2 <= 1
 phantom = np.where(body, 1.0, 0.0)
 phantom[(xf + 110) ** 2 + (yf - 60) ** 2 <= 12**2] = 2.0  # hot disk (2:1)
 phantom[(xf + 110) ** 2 + (yf + 60) ** 2 <= 15**2] = 0.25  # cold disk
-point_x = np.array([0.5, 60.5, 120.5, 180.5, 250.5, 290.5])  # voxel centres
+point_x = np.array([0.5, 60.5, 120.5, 180.5, 240.5, 300.5])  # voxel centres
 point_y = 0.5
 point_activity = 30.0  # one voxel at 31 x the background
 
@@ -463,7 +463,7 @@ for c, (title, img) in enumerate([("ground truth", x_true), *recons.items()]):
         a = ax[r, c]
         im_obj = a.imshow(im.T, cmap=CMAP, vmin=0, vmax=vmax, origin="lower", extent=ext)
         a.set_title(label + title, fontsize="medium")
-        a.set_xlim(-330, 330)
+        a.set_xlim(-340, 340)
         a.set_ylim(-160, 160)
         a.set_axis_off()
 fig.colorbar(im_obj, ax=ax, location="right", shrink=0.8)
