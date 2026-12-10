@@ -422,15 +422,14 @@ recons = {model: osem(model) for model in MODELS}
 # 7. Images
 # ---------
 #
-# Top: the reconstructions :math:`\hat{x}`.  Bottom: the reconstructions
-# smoothed with the image-based Gaussian of their resolution model,
-# :math:`G \hat{x}` (and the ground truth smoothed with the image Gaussian
-# of the simulation).  :math:`G \hat{x}` is what the model "sees" (the
-# image before the projector); the smoothing suppresses the highest
-# frequencies, which the data barely determine, and reduces the ringing at
-# edges and points, but not the concentric rings (their period of a few mm
-# is wider than the Gaussians).  Same colour scale for all images (saturated in the point
-# sources).
+# Top: the reconstructions.  Bottom: the reconstructions (and the ground
+# truth) with the same Gaussian post-filter (:math:`\sigma` = 1.6 mm, the
+# width of the image Gaussian of model 2), so that all images have the
+# same additional blurring and can be compared directly.  The post-filter
+# suppresses the highest frequencies, which the data barely determine,
+# and reduces the ringing at edges and points, but not the concentric
+# rings (their period of a few mm is wider than the filter).  Same colour
+# scale for all images (saturated in the point sources).
 #
 # With noise-free data and many iterations, the reconstructions with the
 # two (mismatched) Gaussian models show **ringing**: concentric rings
@@ -449,14 +448,15 @@ def smooth(img, sigma):
     return to_numpy_array(g(xp.asarray(img[:, :, None], dtype=xp.float32, device=dev)))[:, :, 0]
 
 
-smoothed = {"ground truth": smooth(x_true, sigma_img)}
-smoothed.update({model: smooth(img, MODELS[model]["img_sigma"]) for model, img in recons.items()})
+sigma_post = sigma_gauss  # the same post-filter for all images
+smoothed = {"ground truth": smooth(x_true, sigma_post)}
+smoothed.update({model: smooth(img, sigma_post) for model, img in recons.items()})
 
 vmax = 2.5 * float(np.median(x_true[x_true > 0]))
 ext = [-n_vox / 2, n_vox / 2, -n_vox / 2, n_vox / 2]  # mm
 fig, ax = plt.subplots(2, 4, figsize=(15, 4.8), layout="constrained")
 for c, (title, img) in enumerate([("ground truth", x_true), *recons.items()]):
-    for r, (im, label) in enumerate([(img, ""), (smoothed[title], "smoothed: ")]):
+    for r, (im, label) in enumerate([(img, ""), (smoothed[title], "post-filtered: ")]):
         a = ax[r, c]
         a.imshow(im.T, cmap="Greys", vmin=0, vmax=vmax, origin="lower", extent=ext)
         a.set_title(label + title, fontsize="medium")
@@ -466,27 +466,43 @@ for c, (title, img) in enumerate([("ground truth", x_true), *recons.items()]):
 fig.show()
 
 # %%
-# Zoom on the point sources (each with its own colour scale): with the
-# small Gaussian, the points are wide and, off-centre, elongated in the
-# radial direction (x).  The wider image Gaussian sharpens all points by the same
+# Zoom on the point sources, without (first figure) and with the
+# post-filter (second figure), 15 mm x 15 mm around every point.  All
+# panels of a figure have the same colour scale, from 0 to the highest
+# value in the figure.  With the small
+# Gaussian, the points are wide and, off-centre, elongated in the radial
+# direction (x).  The wider image Gaussian sharpens all points by the same
 # amount: matched to the centre, it cannot remove the radial elongation
 # off-centre.  The image + sinogram model recovers small, round points
-# everywhere.  Rows 2, 4 and 6 show the smoothed reconstructions.
+# with the highest peak values everywhere.
 
-rows_zoom = [r for m in MODELS for r in ((m, recons[m]), (f"{m}\nsmoothed", smoothed[m]))]
-fig, ax = plt.subplots(len(rows_zoom), len(point_x), figsize=(13, 15), layout="constrained")
-for r, (model, img) in enumerate(rows_zoom):
+
+def point_patch(img, px):
+    i_x, i_y = voxel_index(px), voxel_index(point_y)
+    return img[i_x - 7 : i_x + 8, i_y - 7 : i_y + 8]
+
+
+def show_points(images, title):
+    vmax_points = max(float(point_patch(img, px).max()) for img in images.values() for px in point_x)
+    fig, ax = plt.subplots(len(images), len(point_x), figsize=(13, 8.5), layout="constrained")
     for c, px in enumerate(point_x):
-        i, jy = voxel_index(px), voxel_index(point_y)
-        patch = img[i - 10 : i + 11, jy - 10 : jy + 11]
-        ax[r, c].imshow(patch.T, cmap="Greys", origin="lower")
-        ax[r, c].set_xticks([])
-        ax[r, c].set_yticks([])
-        if r == 0:
-            ax[r, c].set_title(f"point at x = {px:.0f} mm", fontsize="medium")
-        if c == 0:
-            ax[r, c].set_ylabel(model, fontsize="small")
-fig.show()
+        for r, (model, img) in enumerate(images.items()):
+            im = ax[r, c].imshow(
+                point_patch(img, px).T, cmap="Greys", origin="lower", vmin=0, vmax=vmax_points
+            )
+            ax[r, c].set_xticks([])
+            ax[r, c].set_yticks([])
+            if r == 0:
+                ax[r, c].set_title(f"point at x = {px:.0f} mm", fontsize="medium")
+            if c == 0:
+                ax[r, c].set_ylabel(model)
+    fig.colorbar(im, ax=ax, location="right", shrink=0.8)
+    fig.suptitle(title)
+    fig.show()
+
+
+show_points(recons, "reconstructions")
+show_points({m: smoothed[m] for m in MODELS}, f"post-filtered (sigma = {sigma_post:.1f} mm)")
 
 # %%
 # 8. Resolution and position of the point sources
@@ -556,14 +572,14 @@ fig.show()
 # --------------------------------------------------
 #
 # Profiles through the hot (y = +60 mm) and the cold disk (y = -60 mm),
-# of the reconstructions (solid) and the smoothed reconstructions (dashed).
+# of the reconstructions (solid) and the post-filtered reconstructions
+# (dashed).
 # Resolution modelling gives steeper edges, but it also tends to produce an
 # **overshoot at the edges** (Gibbs-like ringing): the forward model blurs,
 # so the data carry little information about the highest frequencies of a
 # sharp edge, and they are recovered with the wrong amplitude.  This edge
 # artefact grows with the width of the modelled resolution and with the
-# number of iterations.  Smoothing with the image Gaussian of the model
-# (dashed) reduces it.
+# number of iterations.  The post-filter (dashed) reduces it.
 
 fig, ax = plt.subplots(1, 2, figsize=(12, 3.8), layout="constrained", sharey=True)
 for a, yd, title in zip(ax, [60.0, -60.0], ["hot disk", "cold disk"]):
@@ -572,7 +588,7 @@ for a, yd, title in zip(ax, [60.0, -60.0], ["hot disk", "cold disk"]):
     a.step(x_mm[sl], x_true[sl, jy], where="mid", color="k", lw=2, label="ground truth")
     for c, (model, img) in enumerate(recons.items()):
         a.plot(x_mm[sl], img[sl, jy], "-", color=EXAMPLE_COLORS[c], label=model)
-        a.plot(x_mm[sl], smoothed[model][sl, jy], "--", color=EXAMPLE_COLORS[c], lw=1, label=f"{model}, smoothed")
+        a.plot(x_mm[sl], smoothed[model][sl, jy], "--", color=EXAMPLE_COLORS[c], lw=1, label=f"{model}, post-filtered")
     a.set_title(f"{title}, profile along x at y = {yd:.0f} mm", fontsize="medium")
     a.set_xlabel("x (mm)")
 ax[1].legend(fontsize="small", loc="lower left", bbox_to_anchor=(1.01, 0.0))
@@ -598,8 +614,8 @@ fig.show()
 #   edge overshoot, which grows with the number of iterations.
 # - With noise-free data and many iterations, mismatched models ring
 #   (concentric rings, edges, points): they cannot explain the parallax
-#   blurring in the data.  Smoothing with the image Gaussian of the model
-#   reduces the finest ringing.
+#   blurring in the data.  A Gaussian post-filter reduces the finest
+#   ringing.
 # - With the Joseph projector, voxels much smaller than the LOR spacing
 #   need an image-based Gaussian (about one voxel or wider) for a stable
 #   reconstruction.
