@@ -3297,6 +3297,9 @@ class SinogramResolutionOperator(LinearOperator):
                     f"{num_rad}), got {tuple(k.shape)}"
                 )
             self._radial_kernel = k
+            # contiguous transpose for the adjoint (a transposed view in a
+            # batched matmul is much slower with torch on GPUs)
+            self._radial_kernel_t = self._c_order(xp, xp.matrix_transpose(k))
 
         # ---- axial kernels per plane group -------------------------------
         self._axial_kernels = None
@@ -3336,6 +3339,10 @@ class SinogramResolutionOperator(LinearOperator):
                     )
                 kernels.append(kg)
             self._axial_kernels = kernels
+            self._axial_kernels_t = [
+                None if kg is None else self._c_order(xp, xp.matrix_transpose(kg))
+                for kg in kernels
+            ]
             self._plane_groups = groups
         elif plane_groups is not None:
             raise ValueError("plane_groups given without axial_kernels")
@@ -3369,13 +3376,26 @@ class SinogramResolutionOperator(LinearOperator):
         return [slice(int(a), int(b)) for a, b in zip(starts, stops)]
 
     @staticmethod
-    def _contract(xp, x: Array, k: Array, axis: int, transpose: bool) -> Array:
-        """``y[..., i, ...] = sum_j k[i, j] x[..., j, ...]`` along ``axis``
-        (``transpose``: with the transposed kernel, for the adjoint).
+    def _c_order(xp, a: Array) -> Array:
+        """C-ordered copy (flattening a non C-ordered array copies it in C order)"""
+        return xp.reshape(xp.reshape(a, (-1,)), tuple(a.shape))
 
-        Reshapes ``x`` to ``(before, n, after)`` and uses one (batched)
-        matmul: no transposes of the data, and the result is C-ordered (the
-        projectors need C order)."""
+    @staticmethod
+    def _contract(xp, x: Array, k: Array, axis: int) -> Array:
+        """``y[..., i, ...] = sum_j k[i, j] x[..., j, ...]`` along ``axis``.
+
+        ``x`` is viewed as ``(a, n, b)`` (``a``, ``b``: the sizes before and
+        after ``axis``) without copying, the result is C-ordered (the
+        projectors need C order):
+
+        * ``b == 1``: one GEMM ``(a, n) @ k^T``
+        * ``a > 1``, ``n >= 64`` and ``b < n`` (e.g. the radial axis before a
+          short TOF axis): moving the short axis forward and one GEMM
+          ``(a * b, n) @ k^T`` is much faster on GPUs than ``a`` small
+          products ``k @ (n, b)`` (5x for TOF with 13 bins), despite the two
+          copies
+        * otherwise: one (batched) matmul ``k @ (a, n, b)``
+        """
         if k.dtype != x.dtype:
             k = xp.astype(k, x.dtype)
         shape = tuple(x.shape)
@@ -3383,26 +3403,31 @@ class SinogramResolutionOperator(LinearOperator):
         a = int(np.prod(shape[:axis], dtype=np.int64))
         b = int(np.prod(shape[axis + 1 :], dtype=np.int64))
         if b == 1:
-            # contracted axis is last: (a, n) @ k^T
-            y = xp.matmul(
-                xp.reshape(x, (a, n)), k if transpose else xp.matrix_transpose(k)
-            )
+            y = xp.matmul(xp.reshape(x, (a, n)), xp.matrix_transpose(k))
+        elif a > 1 and n >= 64 and b < n:
+            xt = xp.permute_dims(xp.reshape(x, (a, n, b)), (0, 2, 1))
+            y = xp.matmul(xp.reshape(xt, (a * b, n)), xp.matrix_transpose(k))
+            y = xp.permute_dims(xp.reshape(y, (a, b, n)), (0, 2, 1))
+            y = xp.reshape(y, (-1,))  # copy in C order
         else:
-            y = xp.matmul(
-                xp.matrix_transpose(k) if transpose else k, xp.reshape(x, (a, n, b))
-            )
+            y = xp.matmul(k, xp.reshape(x, (a, n, b)))
         return xp.reshape(y, shape)
 
     def _radial(self, x: Array, transpose: bool) -> Array:
-        return self._contract(self._xp, x, self._radial_kernel, self._rad_axis, transpose)
+        k = self._radial_kernel_t if transpose else self._radial_kernel
+        return self._contract(self._xp, x, k, self._rad_axis)
 
     def _axial(self, x: Array, transpose: bool) -> Array:
         xp = self._xp
         ax = self._plane_axis
         parts = []
-        for g, k in zip(self._plane_groups, self._axial_kernels):
+        for g, k, kt in zip(
+            self._plane_groups, self._axial_kernels, self._axial_kernels_t
+        ):
             xg = x[(slice(None),) * ax + (g, ...)]
-            parts.append(xg if k is None else self._contract(xp, xg, k, ax, transpose))
+            if k is not None:
+                xg = self._contract(xp, xg, kt if transpose else k, ax)
+            parts.append(xg)
         return xp.concat(parts, axis=ax)
 
     # ------------------------------------------------------------------
