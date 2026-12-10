@@ -78,6 +78,10 @@ from parallelproj.functions import C2AffineObjective, NegPoissonLogL
 
 xp, dev = suggest_array_backend_and_device()
 
+# colormap of all images and kernel plots, e.g. "Greys", "magma", "inferno"
+# or "viridis"
+CMAP = "Greys"
+
 # %%
 # 1. Scanner and LOR endpoints
 # ----------------------------
@@ -213,14 +217,14 @@ fig.show()
 # s = 250 mm, e.g. of a point source, before and after the kernel).
 
 fig, ax = plt.subplots(1, 4, figsize=(15, 3.6), layout="constrained")
-ax[0].imshow(k_sino, cmap="Greys", vmax=0.3 * k_sino.max())
+ax[0].imshow(k_sino, cmap=CMAP, vmax=0.3 * k_sino.max())
 ax[0].set_title("full kernel matrix", fontsize="medium")
 for a, r in zip(ax[1:3], [0, 250]):
     j = int(np.argmin(np.abs(s_rad - r)))
     sl = slice(j - 20, j + 21)
     a.imshow(
         k_sino[sl, sl],
-        cmap="Greys",
+        cmap=CMAP,
         extent=[j - 20.5, j + 20.5, j + 20.5, j - 20.5],
     )
     a.set_title(f"zoom at s = {s_rad[j]:.0f} mm", fontsize="medium")
@@ -458,7 +462,7 @@ fig, ax = plt.subplots(2, 4, figsize=(15, 4.8), layout="constrained")
 for c, (title, img) in enumerate([("ground truth", x_true), *recons.items()]):
     for r, (im, label) in enumerate([(img, ""), (smoothed[title], "post-filtered: ")]):
         a = ax[r, c]
-        im_obj = a.imshow(im.T, cmap="Greys", vmin=0, vmax=vmax, origin="lower", extent=ext)
+        im_obj = a.imshow(im.T, cmap=CMAP, vmin=0, vmax=vmax, origin="lower", extent=ext)
         a.set_title(label + title, fontsize="medium")
         a.set_xlim(-285, 285)
         a.set_ylim(-150, 150)
@@ -486,7 +490,7 @@ def show_points(images, title):
     for c, px in enumerate(point_x):
         for r, (model, img) in enumerate(images.items()):
             im = ax[r, c].imshow(
-                point_patch(img, px).T, cmap="Greys", origin="lower", vmin=0, vmax=vmax_zoom
+                point_patch(img, px).T, cmap=CMAP, origin="lower", vmin=0, vmax=vmax_zoom
             )
             ax[r, c].set_xticks([])
             ax[r, c].set_yticks([])
