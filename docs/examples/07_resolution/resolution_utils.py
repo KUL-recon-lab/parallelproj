@@ -9,7 +9,7 @@
 - figures: :func:`show_images`, :func:`show_resolution_per_axis`,
   :func:`show_responses` and :func:`show_profiles`.
 
-Not an example itself (sphinx-gallery ignores ``utils.py``).
+Not an example itself (sphinx-gallery ignores ``*_utils.py``).
 """
 
 from __future__ import annotations

@@ -117,7 +117,7 @@ sphinx_gallery_conf = {
     "backreferences_dir": "auto_examples/backreferences",
     "doc_module": ("parallelproj",),
     "filename_pattern": _example_filename_pattern,
-    "ignore_pattern": r"(^|[\\/])(utils|example_utils)\.py$",
+    "ignore_pattern": r"(^|[\\/])[a-z_]*utils\.py$",
     # plot_gallery=False disables execution of ALL examples
     "plot_gallery": not _build_no_examples,
     "within_subsection_order": FileNameSortKey,
@@ -127,8 +127,6 @@ sphinx_gallery_conf = {
         "matplotlib",
         "parallelproj._examples_utils._reset_example_style",
         "parallelproj._examples_utils._log_example_timing",
-        # each gallery section has its own utils.py: never reuse another's
-        "parallelproj._examples_utils._forget_local_example_modules",
     ),
     # call the reset hooks before *and* after every example (start / end log)
     "reset_modules_order": "both",
@@ -335,7 +333,7 @@ def _generate_import_map(app, config):
 def _colab_badge_and_setup_cell(app, docname, source):
     """'Open in Colab' badge below the title of every example page, linking to the
     notebook published by .github/workflows/colab_notebooks.yml (branch
-    colab-notebooks); for sections whose examples need extra files (utils.py, data),
+    colab-notebooks); for sections whose examples need extra files (*_utils.py, data),
     the setup cell of the downloadable notebook also fetches them."""
     m = re.fullmatch(r"auto_examples/(\d+_\w+)/(\d{2,3}_\w+)", docname)
     if not m:

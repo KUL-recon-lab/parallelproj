@@ -42,7 +42,7 @@ SRC = REPO / "src"
 sys.path.insert(0, str(DOCS))
 import colab  # noqa: E402
 
-# the gallery examples: files named NN_*.py (not the helper modules utils.py)
+# the gallery examples: files named NN_*.py (not the helper modules *_utils.py)
 EXAMPLE_PATTERN = re.compile(r"^\d{2,3}_.*\.py$")
 
 

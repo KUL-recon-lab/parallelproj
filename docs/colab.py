@@ -4,7 +4,7 @@ scripts/make_colab_notebooks.py).
 - every example notebook starts with a setup cell (``setup_cell``): it installs
   parallelproj with pip -- ``parallelproj[cuda12]`` on an NVIDIA GPU runtime,
   ``parallelproj[cpu]`` otherwise -- in the version the notebook belongs to, and
-  downloads the files the examples of its section need (e.g. ``utils.py``) from
+  downloads the files the examples of its section need (e.g. ``*_utils.py``) from
   the same git ref;
 - CI (.github/workflows/colab_notebooks.yml) converts the examples to notebooks and
   publishes them to the branch ``colab-notebooks``, from where Colab opens them;
@@ -36,7 +36,7 @@ PYPROJECT = Path(__file__).resolve().parent.parent / "pyproject.toml"
 EXAMPLES = Path(__file__).resolve().parent / "examples"
 
 #: files (paths in the repository) that the examples of a section need besides
-#: parallelproj, in addition to ``docs/examples/<section>/utils.py`` if it exists
+#: parallelproj, in addition to the helper modules ``docs/examples/<section>/*_utils.py``
 SECTION_FILES = {
     "08_petric": ["scripts/download_petric_data.py"],
 }
@@ -77,9 +77,7 @@ def section_files(section: str | None) -> list[str]:
     """repository paths of the files the examples of a section need"""
     if section is None:
         return []
-    files = []
-    if (EXAMPLES / section / "utils.py").exists():
-        files.append(f"docs/examples/{section}/utils.py")
+    files = [f"docs/examples/{section}/{p.name}" for p in sorted((EXAMPLES / section).glob("*_utils.py"))]
     return files + SECTION_FILES.get(section, [])
 
 

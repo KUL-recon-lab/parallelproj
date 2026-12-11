@@ -490,14 +490,15 @@ Documentation
   filter matched at the centre, in resolution and noise: with these TOF data
   OSEM is nearly converged, and both give about the same uniformity and
   noise.  The scanner, phantom, OSEM, the preconditioned SVRG MAP solver,
-  the probes and the figures are in ``07_resolution/utils.py``.  Not
+  the probes and the figures are in ``07_resolution/resolution_utils.py``.  Not
   executed on Read the Docs (on a GPU a few minutes; hours on a CPU).
 
-- **Documentation build:** every example imports its own gallery section's
-  ``utils.py`` (a ``reset_modules`` hook forgets the cached helper module), so
-  ``07_resolution`` and ``08_petric`` no longer get each other's helpers when
-  they run in the same sphinx-gallery process (e.g. ``SPHINX_GALLERY_PARALLEL=1
-  pixi run docs-gpu``).
+- **Unique names for the helper modules of the gallery sections**
+  (``07_resolution/resolution_utils.py``, ``08_petric/petric_utils.py``
+  instead of two ``utils.py``): examples of different sections run in one
+  process (e.g. ``SPHINX_GALLERY_PARALLEL=1 pixi run docs-gpu``) no longer
+  import each other's cached helpers.  The Colab setup cell downloads the
+  ``*_utils.py`` of a section.
 
 - **Shorter documentation build.** (`#169
   <https://github.com/KUL-recon-lab/parallelproj/issues/169>`_) The six slowest

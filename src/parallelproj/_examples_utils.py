@@ -365,26 +365,6 @@ def _log_example_timing(gallery_conf: Any, fname: Any, when: str) -> None:
     os.write(2, f"[{time.strftime('%H:%M:%S')}] example {when}: {fname}\n".encode())
 
 
-def _forget_local_example_modules(gallery_conf: Any = None, fname: Any = None, when: Any = None) -> None:
-    """sphinx-gallery ``reset_modules`` hook: forget the local helper modules.
-
-    Gallery sections have their own helper module next to the examples
-    (e.g. ``07_resolution/utils.py`` and ``08_petric/utils.py``).  Python
-    caches an imported module in ``sys.modules`` by name, so without this
-    hook an example run in the same process after an example of another
-    section would get that section's ``utils``.
-    """
-    import sys
-
-    for name in LOCAL_EXAMPLE_MODULES:
-        sys.modules.pop(name, None)
-
-
-#: names of the helper modules next to the examples (see
-#: :func:`_forget_local_example_modules`)
-LOCAL_EXAMPLE_MODULES = ("utils", "example_utils")
-
-
 def _interactive_backend() -> bool:
     """True if the current matplotlib backend is interactive (widgets work)."""
     backend = str(plt.get_backend()).lower()

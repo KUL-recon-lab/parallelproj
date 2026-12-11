@@ -40,7 +40,7 @@ towards the edge of the field of view.
 (preconditioned SVRG, 20 subsets, 20 epochs each), three OSEM
 reconstructions (20 subsets, 10 epochs) and a few minutes of calibration:
 less than ten minutes on a GPU, but hours on a CPU.  It is not executed in
-the online documentation: run it yourself.  It needs the helpers in ``utils.py``
+the online documentation: run it yourself.  It needs the helpers in ``resolution_utils.py``
 (scanner, phantom, OSEM, the MAP solver, probes and figures) from the same
 directory.
 
@@ -62,7 +62,7 @@ import time
 import matplotlib.pyplot as plt
 import numpy as np
 from mpl_toolkits.mplot3d.art3d import Path3DCollection
-from utils import (
+from resolution_utils import (
     LSF_BOX,
     ResolutionPhantom,
     map_svrg,
@@ -600,7 +600,7 @@ for k, v in PROBE_VOX.items():
 # :func:`.measured_resolution`).
 #
 # The MAP problems are solved with **preconditioned SVRG** (``map_svrg`` in
-# ``utils.py``; see
+# ``resolution_utils.py``; see
 # :ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`): 20
 # subsets, 20 epochs from the pilot image, step size 1.  At the start of
 # every second epoch (the anchor), SVRG stores all subset gradients and
