@@ -131,6 +131,7 @@ map_fraction = 0.6  # the MAP stage alone aims at 0.6 x the target
 alpha_z = 0.75  # axial pairs at distance 2 (section 3)
 in_plane_directions = 4  # 4: x, y, diagonals; 8: also the (2, 1) offsets
 anisotropy_gain = 1.0  # direction factors for gain x (a, b) (test)
+kappa_smooth_mm = 0.0  # smooth log(kappa) in the object with this FWHM (test)
 window_fwhm_mm = 60.0  # window of the local Fourier analysis
 pilot_fwhm_mm = 8.0  # smoothing of the pilot image
 osem_epochs = 10  # pilot: OSEM
@@ -509,7 +510,14 @@ def kappa_and_direction_factors(x_s, s_, obj):
     a = sum(2 * float(np.cos(2 * p)) * Fg for p, Fg in zip(phi, F_g)) / F_safe
     b = sum(2 * float(np.sin(2 * p)) * Fg for p, Fg in zip(phi, F_g)) / F_safe
     a, b = xp.where(obj, a, 0.0), xp.where(obj, b, 0.0)  # isotropic outside
-    return kappa_for_uniform_resolution(F, mask=obj), a, b
+    kappa = kappa_for_uniform_resolution(F, mask=obj)
+    if kappa_smooth_mm > 0:  # geometric mean in the object (test)
+        m = xp.astype(obj, kappa.dtype)
+        logk = xp.log(xp.clip(kappa, 1e-30, None))
+        num = ph.smooth(logk * m, kappa_smooth_mm)
+        den = xp.clip(ph.smooth(m, kappa_smooth_mm), 1e-6, None)
+        kappa = xp.where(obj, xp.exp(num / den), kappa)
+    return kappa, a, b
 
 
 x_s0, obj0 = pilot(ybar, s)

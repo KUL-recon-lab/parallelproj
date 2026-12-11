@@ -8,7 +8,7 @@ stops starting new runs after BUDGET_H hours, and writes per run:
 and a summary gpu_test_results/summary.txt.
 
 usage:  python gpu_tests_map_target.py [budget_hours] [run_set]
-        run_set: "day" (default), "night", "dirs" or "gain"; results in gpu_test_results_<run_set>
+        run_set: "day" (default), "night", "dirs", "gain" or "kappa"; results in gpu_test_results_<run_set>
 """
 
 import os
@@ -76,7 +76,13 @@ GAIN_RUNS = [
     for sc in ("body", "brain")
     for g in ("1.0", "1.25", "1.5", "2.0", "3.0")
 ]
-RUNS = {"night": NIGHT_RUNS, "day": DAY_RUNS, "dirs": DIR_RUNS, "gain": GAIN_RUNS}[RUN_SET]
+# smoothed kappa (log domain, in the object); prediction only
+KAPPA_RUNS = [
+    (f"{sc}_ksmooth{k}_pred", {"scanner": f'"{sc}"', "kappa_smooth_mm": k, "_predict_only": True})
+    for sc in ("body", "brain")
+    for k in ("0.0", "8.0", "16.0", "24.0")
+]
+RUNS = {"night": NIGHT_RUNS, "day": DAY_RUNS, "dirs": DIR_RUNS, "gain": GAIN_RUNS, "kappa": KAPPA_RUNS}[RUN_SET]
 
 PREDICT_ONLY_TAIL = """
 print(f"{'resolution (mm)':16s}{'predicted x/y/z':>20s}")
@@ -84,7 +90,7 @@ for k in names:
     print(f"{k:16s}{'/'.join(f'{q:.1f}' for q in pred[k]):>20s}")
 _r = np.array(list(pred.values()))
 print(f"predicted range {_r.min():.1f}-{_r.max():.1f} mm, in-plane {_r[:, :2].min():.1f}-{_r[:, :2].max():.1f} mm")
-_t = (np.abs(np_(a0)) + np.abs(np_(b0)))[np_(obj0)]
+_t = (np.abs(np_(a0)) + np.abs(np_(b0)))[np_(obj0) > 0]
 print(f"|a|+|b| in the object: median {np.median(_t):.2f}, 95 % {np.percentile(_t, 95):.2f}, "
       f"fraction with gain x (|a|+|b|) > 0.95: {np.mean(anisotropy_gain * _t > 0.95):.3f}")
 """
