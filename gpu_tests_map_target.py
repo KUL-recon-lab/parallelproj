@@ -8,7 +8,7 @@ stops starting new runs after BUDGET_H hours, and writes per run:
 and a summary gpu_test_results/summary.txt.
 
 usage:  python gpu_tests_map_target.py [budget_hours] [run_set]
-        run_set: "day" (default) or "night"; results in gpu_test_results_<run_set>
+        run_set: "day" (default), "night" or "dirs"; results in gpu_test_results_<run_set>
 """
 
 import os
@@ -58,7 +58,27 @@ NIGHT_RUNS = [
     # 7. brain, clinical-like crystals (20 mm deep)
     ("brain_clinical_6mm", {"scanner": '"brain"', "crystal_depth_mm": "20.0", "res_fwhm_mm": "(3.5, 3.5, 4.0)"}),
 ]
-RUNS = NIGHT_RUNS if RUN_SET == "night" else DAY_RUNS
+# 4 vs 8 in-plane pair directions, 6 mm target; "_pred": LIR prediction only
+# (stops before the MAP reconstructions, a few minutes per run)
+DIR_RUNS = [
+    ("body_4dir_pred", {"_predict_only": True}),
+    ("body_8dir_pred", {"in_plane_directions": "8", "_predict_only": True}),
+    ("brain_4dir_pred", {"scanner": '"brain"', "_predict_only": True}),
+    ("brain_8dir_pred", {"scanner": '"brain"', "in_plane_directions": "8", "_predict_only": True}),
+    ("brain_8dir", {"scanner": '"brain"', "in_plane_directions": "8"}),
+    ("brain_4dir", {"scanner": '"brain"'}),
+    ("body_8dir", {"in_plane_directions": "8"}),
+    ("body_4dir", {}),
+]
+RUNS = {"night": NIGHT_RUNS, "day": DAY_RUNS, "dirs": DIR_RUNS}[RUN_SET]
+
+PREDICT_ONLY_TAIL = """
+print(f"{'resolution (mm)':16s}{'predicted x/y/z':>20s}")
+for k in names:
+    print(f"{k:16s}{'/'.join(f'{q:.1f}' for q in pred[k]):>20s}")
+_r = np.array(list(pred.values()))
+print(f"predicted range {_r.min():.1f}-{_r.max():.1f} mm, in-plane {_r[:, :2].min():.1f}-{_r[:, :2].max():.1f} mm")
+"""
 
 WRAPPER = r"""
 import os, sys, runpy, time
@@ -80,6 +100,10 @@ finally:
 
 def make_variant(src, overrides):
     for name, value in overrides.items():
+        if name == "_predict_only":
+            i = src.index("# %%\n# 5. Measured resolution")
+            src = src[:i] + PREDICT_ONLY_TAIL
+            continue
         if name == "crystal_depth_mm":
             # after the scanner presets
             src, n = re.subn(

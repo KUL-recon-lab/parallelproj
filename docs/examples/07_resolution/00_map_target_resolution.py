@@ -129,6 +129,7 @@ max_ring_difference = min(
 
 map_fraction = 0.6  # the MAP stage alone aims at 0.6 x the target
 alpha_z = 0.75  # axial pairs at distance 2 (section 3)
+in_plane_directions = 4  # 4: x, y, diagonals; 8: also the (2, 1) offsets
 window_fwhm_mm = 60.0  # window of the local Fourier analysis
 pilot_fwhm_mm = 8.0  # smoothing of the pilot image
 osem_epochs = 10  # pilot: OSEM
@@ -326,19 +327,22 @@ fig.show()
 #   :math:`\hat H_j(k) \approx 4 \pi^2 |k|^2 c_j(\varphi)` with
 #   :math:`c_j(\varphi) = \sum_l w_{j,l} |d_l|^2 \cos^2(\varphi - \psi_l)`.
 #   The response is isotropic if :math:`c_j(\varphi) \propto f_j(\varphi)`.
-#   We use the four in-plane neighbour directions 0, 90, 45 and 135 degrees,
-#   fit :math:`f_j(\varphi) \approx a_0 (1 + a \cos 2 \varphi + b \sin 2
-#   \varphi)` and give the pairs the **direction factors**
-#   :math:`g_{j,l} = 2 (S_\mathrm{ax} + a \cos 2 \psi_l)` (x and y pairs) and
-#   :math:`g_{j,l} = 2 (S_\mathrm{diag} + b \sin 2 \psi_l)` (diagonal pairs),
-#   with :math:`S_\mathrm{ax} + S_\mathrm{diag} = 1`, which give
-#   :math:`c_j(\varphi) \propto 1 + a \cos 2 \varphi + b \sin 2 \varphi`
-#   :footcite:p:`Stayman2000,Nuyts2003`.  :math:`S_\mathrm{ax} = 1/2` (i.e.
-#   :math:`g = 1 + 2 a \cos 2 \psi_l` and :math:`1 + 2 b \sin 2 \psi_l`) where
-#   :math:`|a|, |b| \leq 1/2`; for stronger anisotropy, the share of the
-#   axis or of the diagonal pairs grows such that all factors stay
-#   non-negative, which is possible for :math:`|a| + |b| \leq 1` (here
-#   limited to 0.95).
+#   We use the in-plane neighbour directions 0, 90, 45 and 135 degrees
+#   (``in_plane_directions = 4``; with 8, also the offsets (2, 1), (1, 2),
+#   (2, -1) and (1, -2)), fit :math:`f_j(\varphi) \approx a_0 (1 + a \cos 2
+#   \varphi + b \sin 2 \varphi)` and give the pairs non-negative **direction
+#   factors** :math:`g_{j,l}` with
+#   :math:`\sum_l g_{j,l} (1, \cos 2 \psi_l, \sin 2 \psi_l) \propto (1, a, b)`,
+#   which give :math:`c_j(\varphi) \propto 1 + a \cos 2 \varphi + b \sin 2
+#   \varphi` :footcite:p:`Stayman2000,Nuyts2003`.  We take the factors
+#   closest to 1 (for four directions
+#   :math:`g_{j,l} = 1 + 2 a \cos 2 \psi_l + 2 b \sin 2 \psi_l`) where these
+#   are non-negative.  For stronger anisotropy, the factors move towards
+#   the two pair directions next to the required one, which works as long
+#   as :math:`(a, b)` lies in the polygon spanned by the points
+#   :math:`(\cos 2 \psi_l, \sin 2 \psi_l)` (for four directions:
+#   :math:`|a| + |b| \leq 1`; here limited to 0.95 of it).  Eight directions
+#   allow stronger anisotropy and need fewer extreme factors.
 # - **Axial direction.**  All LORs of the scanner are nearly perpendicular to
 #   z, so they all measure the axial frequencies: the Fisher spectrum along
 #   :math:`k_z` is much larger and flatter than in-plane.  The axial pairs get
@@ -367,49 +371,93 @@ fig.show()
 # 3. The prior
 # ------------
 #
-# The neighbourhood: four in-plane offsets and the axial offsets 1 and 2,
+# The neighbourhood: four (or eight) in-plane offsets and the axial offsets 1 and 2,
 # with inverse squared distance weights.  The axial pairs at distance 2 get
 # the *negative* weight :math:`-\alpha g_z`: together with the pairs at
 # distance 1, the axial prior grows faster than :math:`k_z^2` above the
 # lowest frequencies, which makes the axial MAP response more compact (the
 # prior stays convex for :math:`\alpha < 2`).
 
+IN_PLANE = [(1, 0, 0), (0, 1, 0), (1, 1, 0), (1, -1, 0)]
+if in_plane_directions == 8:
+    IN_PLANE += [(2, 1, 0), (1, 2, 0), (2, -1, 0), (1, -2, 0)]
 NB = NeighbourDifference(
     img_shape,
-    [(1, 0, 0), (0, 1, 0), (1, 1, 0), (1, -1, 0), (0, 0, 1), (0, 0, 2)],
+    IN_PLANE + [(0, 0, 1), (0, 0, 2)],
     voxel_size=voxel_size,
     distance_weighting="inverse_squared",
 )
-psi = [np.arctan2(o[1] * voxel_size[1], o[0] * voxel_size[0]) for o in NB.offsets]
+
+# in-plane pair directions psi_l; with the inverse squared distance weights,
+# c(phi) = sum_l g_l cos^2(phi - psi_l) = sum_l g_l (1 + cos 2(phi - psi_l)) / 2
+psi = np.array(
+    [np.arctan2(o[1] * voxel_size[1], o[0] * voxel_size[0]) for o in IN_PLANE]
+)
+L = len(IN_PLANE)
+E = np.stack([np.ones(L), np.cos(2 * psi), np.sin(2 * psi)])  # (3, L)
+# minimum norm factors g = G0 + a GA + b GB around 1 with E g = L (1, a, b)
+_P = E.T @ np.linalg.inv(E @ E.T)
+G0 = 1 + _P @ (L * np.array([1.0, 0, 0]) - E.sum(1))
+GA, GB = L * _P[:, 1], L * _P[:, 2]
+# the points e_l = (cos 2 psi_l, sin 2 psi_l) sorted by angle: the polygon
+# conv{e_l} contains all (a, b) that non-negative factors can give
+ANG = np.mod(np.arctan2(E[2], E[1]), 2 * np.pi)
+ORDER = np.argsort(ANG)
 
 
-def direction_factors(a, b):
-    """non-negative factors (S_ax + a cos 2 psi, S_diag + b sin 2 psi, times
-    2) of the axis and the diagonal pairs, for |a| + |b| <= 0.95"""
-    t = xp.abs(a) + xp.abs(b)
-    one = xp.ones_like(t)
-    scale = xp.where(t > 0.95, 0.95 / xp.where(t > 0, t, one), one)
-    a, b = a * scale, b * scale
-    # share of the axis pairs: 1/2 (as for isotropic weights) if possible
-    s_ax = xp.minimum(xp.clip(xp.abs(a), 0.5, None), 1 - xp.abs(b))
-    return a, b, s_ax, 1 - s_ax
+def direction_factors(a, b, rho_max=0.95):
+    """non-negative in-plane factors g_l (list, one image per pair direction)
+    with sum_l g_l (1, cos 2 psi_l, sin 2 psi_l) = L (1, a, b)
+
+    The minimum norm solution G0 + a GA + b GB (for 4 directions:
+    1 + 2 a cos 2 psi_l + 2 b sin 2 psi_l) where it is non-negative;
+    otherwise it is mixed with the "sector" solution (1 - rho) G0 +
+    L (alpha_i e_i + alpha_j e_j) of the two neighbouring points e_i, e_j of
+    (a, b) on the polygon conv{e_l}, which is non-negative for rho =
+    alpha_i + alpha_j <= 1.  (a, b) is scaled such that rho <= rho_max.
+    """
+    th = xp.remainder(xp.atan2(b, a), 2 * np.pi)
+    alpha_i, alpha_j = xp.zeros_like(a), xp.zeros_like(a)
+    sectors = []
+    for k in range(L):
+        i, j = int(ORDER[k]), int(ORDER[(k + 1) % L])
+        lo, hi = ANG[i], ANG[j] if k + 1 < L else ANG[j] + 2 * np.pi
+        inside = (th >= lo) & (th < hi)
+        if k + 1 == L:  # the sector that wraps around 0
+            inside = inside | (th < ANG[ORDER[0]])
+        # (a, b) = alpha_i e_i + alpha_j e_j
+        M = np.linalg.inv(E[1:, [i, j]])
+        ai = float(M[0, 0]) * a + float(M[0, 1]) * b
+        aj = float(M[1, 0]) * a + float(M[1, 1]) * b
+        sectors.append((i, j, inside))
+        alpha_i = xp.where(inside, ai, alpha_i)
+        alpha_j = xp.where(inside, aj, alpha_j)
+    rho = alpha_i + alpha_j
+    one = xp.ones_like(rho)
+    scale = xp.where(rho > rho_max, rho_max / xp.where(rho > 0, rho, one), one)
+    a, b, alpha_i, alpha_j, rho = (q * scale for q in (a, b, alpha_i, alpha_j, rho))
+
+    g_mn = [float(G0[l]) + float(GA[l]) * a + float(GB[l]) * b for l in range(L)]
+    g_sec = [float(G0[l]) * (1 - rho) for l in range(L)]
+    for i, j, inside in sectors:
+        g_sec[i] = g_sec[i] + xp.where(inside, L * alpha_i, 0 * a)
+        g_sec[j] = g_sec[j] + xp.where(inside, L * alpha_j, 0 * a)
+    # largest t in [0, 1] with (1 - t) g_sec + t g_mn >= 0
+    t = xp.ones_like(a)
+    for gm, gs in zip(g_mn, g_sec):
+        neg = gm < 0
+        t = xp.where(neg, xp.minimum(t, gs / xp.where(neg, gs - gm, one)), t)
+    return [gs + t * (gm - gs) for gm, gs in zip(g_mn, g_sec)]
 
 
 def pair_weights(a, b, g_xy, g_z):
     """per-pair weights (shape of D x): direction factors in-plane (times
     g_xy), g_z and -alpha g_z axially"""
-    a, b, s_ax, s_diag = direction_factors(a, b)
-    w = []
-    for o, p in zip(NB.offsets, psi):
-        if o[2] == 0:
-            if o[0] == 0 or o[1] == 0:  # x and y pairs
-                g = 2 * (s_ax + a * float(np.cos(2 * p)))
-            else:  # diagonal pairs
-                g = 2 * (s_diag + b * float(np.sin(2 * p)))
-            w.append(g_xy * xp.clip(g, 0.02, None))
-        else:
-            g_ax = g_z if o[2] == 1 else -alpha_z * g_z
-            w.append(xp.full(img_shape, g_ax, dtype=xp.float32, device=dev))
+    g = direction_factors(a, b)
+    w = [g_xy * xp.clip(gl, 0.02, None) for gl in g]
+    for o in NB.offsets[L:]:
+        g_ax = g_z if o[2] == 1 else -alpha_z * g_z
+        w.append(xp.full(img_shape, g_ax, dtype=xp.float32, device=dev))
     return xp.stack(w)
 
 
