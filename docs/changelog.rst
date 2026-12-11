@@ -493,6 +493,12 @@ Documentation
   the probes and the figures are in ``07_resolution/utils.py``.  Not
   executed on Read the Docs (on a GPU a few minutes; hours on a CPU).
 
+- **Documentation build:** every example imports its own gallery section's
+  ``utils.py`` (a ``reset_modules`` hook forgets the cached helper module), so
+  ``07_resolution`` and ``08_petric`` no longer get each other's helpers when
+  they run in the same sphinx-gallery process (e.g. ``SPHINX_GALLERY_PARALLEL=1
+  pixi run docs-gpu``).
+
 - **Shorter documentation build.** (`#169
   <https://github.com/KUL-recon-lab/parallelproj/issues/169>`_) The six slowest
   iterative examples run fewer iterations on the CPU (as on Read the Docs) and

@@ -127,6 +127,8 @@ sphinx_gallery_conf = {
         "matplotlib",
         "parallelproj._examples_utils._reset_example_style",
         "parallelproj._examples_utils._log_example_timing",
+        # each gallery section has its own utils.py: never reuse another's
+        "parallelproj._examples_utils._forget_local_example_modules",
     ),
     # call the reset hooks before *and* after every example (start / end log)
     "reset_modules_order": "both",

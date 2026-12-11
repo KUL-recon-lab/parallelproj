@@ -112,6 +112,16 @@ def test_set_style() -> None:
         assert mpl.rcParams["legend.frameon"] is False
 
 
+def test_forget_local_example_modules(monkeypatch) -> None:
+    import sys
+    import types
+
+    monkeypatch.setitem(sys.modules, "utils", types.ModuleType("utils"))
+    ex._forget_local_example_modules(None, "example.py", "before")
+    assert "utils" not in sys.modules
+    ex._forget_local_example_modules(None, None, "after")  # nothing to forget
+
+
 def test_radon_objects_construct() -> None:
     disk = ex.RadonDisk(np, "cpu", 1.0)
     seq = ex.RadonObjectSequence([disk])
