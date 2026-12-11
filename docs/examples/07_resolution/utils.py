@@ -556,7 +556,11 @@ def show_resolution_per_axis(measured, pred, target_fwhm_mm):
         ax.axhline(target_fwhm_mm, color="0.5", lw=1, ls="--")
         ax.set_xticks(pos, names, rotation=45, ha="right")
         ax.set_title(f"resolution along {lab}")
-    axs[0].set_ylim(target_fwhm_mm - 1.5, target_fwhm_mm + 1.5)
+    vals = [v for m in (pred, *measured.values()) for r in m.values() for v in r]
+    axs[0].set_ylim(
+        min(target_fwhm_mm - 1.5, min(vals) - 0.3),
+        max(target_fwhm_mm + 1.5, max(vals) + 0.3),
+    )
     axs[0].set_ylabel("resolution (mm)")
     axs[0].legend(fontsize="small")
     return fig

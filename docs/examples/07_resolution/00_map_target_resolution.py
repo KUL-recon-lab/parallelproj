@@ -33,10 +33,12 @@ towards the edge of the field of view.
 - how to calibrate :math:`\\beta`, the axial prior weight and the
   post-filter for a target resolution with :mod:`parallelproj.resolution`,
 - which targets are reachable with a shift-variant scanner resolution,
-- the pros and cons compared to post-smoothed MLEM.
+- how it compares to the clinical approach, OSEM with a Gaussian
+  post-filter, in resolution and noise.
 
 **Runtime.** Five (nearly) converged MAP reconstructions of 200 ps TOF data
-(L-BFGS-B, 100 evaluations each) and a few minutes of calibration: tens of
+(L-BFGS-B, 100 evaluations each), three OSEM reconstructions (20 subsets,
+10 epochs) and a few minutes of calibration: tens of
 minutes on a GPU, but hours on a CPU.  It is not
 executed in the online
 documentation: run it yourself.  It needs the helpers in ``utils.py``
@@ -94,9 +96,9 @@ xp, dev = suggest_array_backend_and_device()
 T0 = time.time()
 
 target_fwhm_mm = 6.0  # target resolution in x, y and z
-voxel_mm = target_fwhm_mm / 3  # see section 7
+voxel_mm = target_fwhm_mm / 3  # see section 8
 
-# scanner: change these to simulate other scanners (see section 7 for which
+# scanner: change these to simulate other scanners (see section 8 for which
 # targets are reachable).
 # - "body": a torso with arms in a scanner of 800 mm detector diameter and
 #   11.5 cm axial FOV, 12 mm deep crystals, LORs up to 10 degrees from the
@@ -134,15 +136,20 @@ pilot_fwhm_mm = 8.0  # smoothing of the pilot image
 osem_epochs = 10  # pilot: OSEM
 num_subsets = 14
 num_view_groups = 12  # groups of contiguous views (15 degrees each)
-counts_low = 1e7  # count level of the noisy data (section 6)
+counts_low = 1e7  # count level of the noisy data (section 7)
 # closer to the scanner resolution, the MAP stage must recover more of the
-# high frequencies, which converge last (section 7)
+# high frequencies, which converge last (section 8)
 res_centre_mm = 2.0  # approximate system resolution at the centre
 num_evals = iterations_for_device(
     dev,
     cpu=5,
     gpu=100 if target_fwhm_mm >= 1.5 * res_centre_mm else 300,
     what="L-BFGS-B evaluations",
+)
+# the clinical approach for comparison (section 6): OSEM + Gaussian filter
+clinical_subsets = 20
+clinical_epochs = iterations_for_device(
+    dev, cpu=3, gpu=10, what="OSEM epochs (clinical approach)"
 )
 
 # %%
@@ -156,7 +163,7 @@ num_evals = iterations_for_device(
 # (340 x 190 mm, tapering along z) with arms, spine, a hot heart, lungs that
 # end in the lower part of the FOV with a liver below them, and a small hot
 # lesion at the edge of a lung.  The voxels are isotropic, a third of the
-# target (2 mm, see section 7).  The data are noise free (3e7 expected
+# target (2 mm, see section 8).  The data are noise free (3e7 expected
 # counts), with scatter and randoms.
 #
 # **Resolution model** (for the data and the reconstruction):
@@ -172,7 +179,7 @@ num_evals = iterations_for_device(
 # that degrades towards the edge of the FOV, to about 4 mm at the edge of
 # the torso.  This is an optimistic scanner (current clinical scanners
 # have about 4 mm at the centre and 20 mm deep crystals), chosen such that
-# the 6 mm target is reachable everywhere (section 7).  The data are simulated with the same model (no model
+# the 6 mm target is reachable everywhere (section 8).  The data are simulated with the same model (no model
 # mismatch): the example is about the design for a target resolution with a
 # known system model.
 #
@@ -253,7 +260,7 @@ fig.show()
 # tangential and the axial resolution are the same everywhere, the radial
 # one degrades with the distance (parallax).  The MAP reconstruction cannot
 # be sharper than the data: the target has to be clearly wider than the
-# *worst* system resolution in the object (here about 1.5 x; section 7), not
+# *worst* system resolution in the object (here about 1.5 x; section 8), not
 # only than the resolution at the centre.
 
 X, Y = np.meshgrid(ph.coords[0], ph.coords[1], indexing="ij")
@@ -267,7 +274,7 @@ if target_fwhm_mm < 1.25 * res_worst:
         f"WARNING: a target of {target_fwhm_mm} mm is less than 1.25 x the "
         f"worst system resolution in the object ({res_worst:.1f} mm): expect "
         "slow convergence, strong noise and a resolution that is not uniform "
-        "(section 7)"
+        "(section 8)"
     )
 
 fig, ax = plt.subplots(figsize=(7, 3.8), layout="constrained")
@@ -538,7 +545,7 @@ fig.show()
 #    (:func:`.beta_for_target_resolution`),
 # 2. :math:`g_z`: the same MAP resolution in z as in x and y
 #    (:func:`.axial_weight_for_isotropic_resolution`; it warns if that is not
-#    possible, e.g. with too coarse voxels, see section 7),
+#    possible, e.g. with too coarse voxels, see section 8),
 # 3. the FWHM of the Gaussian post-filter: target resolution in x and y
 #    after post-filtering (:func:`.post_filter_for_target_resolution`).  :func:`.gaussian_filter_transfer` is the transfer
 #    function of the filter that :class:`.GaussianFilterOperator` applies
@@ -615,7 +622,7 @@ fig.show()
 # %%
 # **The responses** around every probe, transaxial (x-y) and coronal (x-z)
 # slice: nearly round in both, i.e. nearly isotropic in 3D (slightly
-# elongated along y in the lung, see section 7).
+# elongated along y in the lung, see section 8).
 
 fig = show_responses(response, PROBE_VOX, voxel_size)
 fig.show()
@@ -635,7 +642,85 @@ fig = show_profiles(
 fig.show()
 
 # %%
-# 6. Noisy data
+# 6. The clinical approach: OSEM and a Gaussian post-filter
+# ---------------------------------------------------------
+#
+# In clinical practice, the images are usually reconstructed with OSEM
+# (here 20 subsets and 10 epochs, from a uniform image, with the same
+# system model) and smoothed with a single Gaussian filter.  We measure its
+# resolution with the same probes: OSEM of the noise-free data with and
+# without the probes, the filter applied to the difference.  For a fair
+# comparison, the FWHM of the filter is chosen such that the resolution at
+# the **centre probe** (mean over x, y and z) equals the target, as for MAP;
+# the other probes then show how uniform each approach is.  OSEM stopped
+# after a few epochs is not converged: the high frequencies converge last,
+# and slower where the information is low, so its resolution depends on
+# the position, the local activity and the number of epochs.
+
+A_clin, slices_clin = ph.subset_models(clinical_subsets)
+t = time.time()
+x0_osem = osem(A_clin, slices_clin, ybar, s, fov, clinical_epochs)
+x1_osem = osem(A_clin, slices_clin, ybar + A(probes), s, fov, clinical_epochs)
+diff_osem = x1_osem - x0_osem
+print(f"2 OSEM reconstructions: {time.time() - t:.0f} s")
+
+
+def osem_response(fwhm_mm):
+    return np_(ph.smooth(diff_osem, fwhm_mm)) if fwhm_mm > 0 else np_(diff_osem)
+
+
+# filter FWHM by bisection: mean resolution at the centre probe = target
+lo, hi = 0.0, target_fwhm_mm
+for _ in range(12):
+    mid = 0.5 * (lo + hi)
+    res_c = measured_resolution(osem_response(mid), centre, voxel_size, **hm)
+    lo, hi = (mid, hi) if np.mean(res_c) < target_fwhm_mm else (lo, mid)
+osem_fwhm = 0.5 * (lo + hi)
+response_osem = osem_response(osem_fwhm)
+meas_osem = {
+    k: measured_resolution(response_osem, v, voxel_size, **hm)
+    for k, v in PROBE_VOX.items()
+}
+print(f"OSEM post-filter FWHM {osem_fwhm:.2f} mm (MAP: {post_fwhm:.2f} mm)")
+
+print(f"{'resolution (mm)':16s}{'MAP x/y/z':>18s}{'OSEM x/y/z':>18s}")
+for k in names:
+    print(
+        f"{k:16s}{'/'.join(f'{q:.1f}' for q in meas[k]):>18s}"
+        f"{'/'.join(f'{q:.1f}' for q in meas_osem[k]):>18s}"
+    )
+for lab, m in (("MAP", meas), ("OSEM", meas_osem)):
+    r_ = np.array([m[k] for k in names])
+    print(
+        f"{lab}: in-plane {r_[:, :2].min():.1f}-{r_[:, :2].max():.1f} mm, "
+        f"axial {r_[:, 2].min():.1f}-{r_[:, 2].max():.1f} mm"
+    )
+
+fig = show_resolution_per_axis(
+    {"MAP + post-filter": meas, "OSEM + Gaussian filter": meas_osem},
+    pred,
+    target_fwhm_mm,
+)
+fig.show()
+
+# %%
+# **The responses of OSEM + filter** and their profiles (compare with
+# section 5).
+
+fig = show_responses(response_osem, PROBE_VOX, voxel_size)
+fig.show()
+
+fig = show_profiles(
+    response_osem,
+    PROBE_VOX,
+    ph.profile_probes,
+    voxel_size,
+    target_fwhm_mm,
+)
+fig.show()
+
+# %%
+# 7. Noisy data
 # -------------
 #
 # In practice the pilot image, :math:`\kappa` and the direction factors come
@@ -663,16 +748,59 @@ x_final = np_(ph.smooth(x_map, post_fwhm)) / (
     fac * ph.scale
 )  # units of the true activity
 
+x_osem_final = np_(
+    ph.smooth(osem(A_clin, slices_clin, y, fac * s, fov, clinical_epochs), osem_fwhm)
+) / (fac * ph.scale)
+
 fig = show_images(
     {
         "true activity": ph.x_true_np,
         f"MAP + post-filter, {counts_low:.0e} counts": x_final,
+        f"OSEM + Gaussian filter, {counts_low:.0e} counts": x_osem_final,
     },
     ph.coords,
     **ph.slices_mm,
     vmax=float(ph.x_true_np.max()),  # same grey scale as the true activity
 )
 fig.show()
+
+# %%
+# **Noise at the same resolution at the centre.**  In uniform regions
+# around the probes (true activity equal to that at the probe, within 12 mm
+# of it and at least about one target FWHM from any edge), the mean
+# relative to the true activity and the coefficient of variation (COV,
+# standard deviation / mean) of the voxels of the image above, for both
+# approaches.  Probes without such a region (e.g. the small lesion) are
+# skipped.  One noise realisation: the COV includes some low-frequency noise
+# and is only a rough noise measure.
+
+x_true_s = np_(
+    ph.smooth(xp.asarray(ph.x_true_np, dtype=xp.float32, device=dev), 2 * target_fwhm_mm)
+)
+grid = np.indices(ph.x_true_np.shape)
+
+
+def uniform_region(v, radius_mm=12.0):
+    t = ph.x_true_np[v]
+    d2 = sum(((grid[i] - v[i]) * voxel_size[i]) ** 2 for i in range(3))
+    return (
+        (d2 <= radius_mm**2)
+        & (ph.x_true_np == t)
+        & (np.abs(x_true_s - t) <= 0.02 * t)
+    )
+
+
+print(f"{'region':16s}{'voxels':>8s}{'MAP mean/COV':>16s}{'OSEM mean/COV':>16s}")
+for k in names:
+    roi = uniform_region(PROBE_VOX[k])
+    if roi.sum() < 20 or ph.x_true_np[PROBE_VOX[k]] <= 0:
+        continue
+    t = ph.x_true_np[PROBE_VOX[k]]
+    row = f"{k:16s}{int(roi.sum()):8d}"
+    for img in (x_final, x_osem_final):
+        m_, sd_ = img[roi].mean(), img[roi].std()
+        row += f"{m_ / t:9.2f}/{100 * sd_ / m_:4.1f}%"
+    print(row)
 
 # %%
 # **Resolution with** :math:`\kappa` **from the noisy data.**  Sections 4
@@ -735,12 +863,11 @@ fig.show()
 # the noisy data.
 
 # %%
-# 7. Discussion: compared to post-smoothed MLEM
+# 8. Discussion: compared to post-smoothed OSEM
 # ---------------------------------------------
 #
-# The classic way to an isotropic, Gaussian-like resolution is MLEM (or
-# OSEM) followed by a Gaussian post-filter.  How does the design above
-# compare, as far as the resolution is concerned?
+# The clinical way to a smooth image is OSEM (or MLEM) followed by a
+# Gaussian post-filter (section 6).  How does the design above compare?
 #
 # **Pros**
 #
@@ -749,17 +876,18 @@ fig.show()
 #   lung, in an arm and near the axial end of the scanner, and the
 #   prediction holds within 0.1-0.2 mm.  On a GPU (100 evaluations), the
 #   measured in-plane FWHM at the probes is 5.5-6.7 mm and the axial one
-#   5.7-6.0 mm in the torso, and 5.9-6.6 mm and 5.5-5.8 mm in the head.  Post-smoothed MLEM is
-#   uniform only *at convergence*: stopped early (as OSEM usually is), its
-#   resolution depends on the position, the local activity and contrast,
-#   and the number of iterations and subsets.
+#   5.7-6.0 mm in the torso, and 5.9-6.6 mm and 5.5-5.8 mm in the head.
+#   Post-smoothed MLEM is uniform only *at convergence*: stopped early (as
+#   OSEM usually is), its resolution depends on the position, the local
+#   activity and contrast, and the number of iterations and subsets
+#   (section 6).
 # - **Independent of the iterations.**  The MAP objective has a unique
 #   minimum; once (nearly) converged, the resolution no longer depends on
 #   the algorithm, its iterations or subsets.  Here 100 L-BFGS-B
 #   evaluations suffice, while MLEM needs many more iterations to converge
 #   the high frequencies that the post-filter then removes.
 # - **Independent of the count level** (for the same :math:`\beta`, see
-#   section 6), which makes it attractive for comparing scans or scanners at
+#   section 7), which makes it attractive for comparing scans or scanners at
 #   a fixed resolution.  :math:`\kappa` and the direction factors can come
 #   from the noisy data themselves: from 1e6 to 1e8 counts the resolution is
 #   the same as with :math:`\kappa` from noise-free data.
