@@ -652,10 +652,21 @@ fig.show()
 # without the probes, the filter applied to the difference.  For a fair
 # comparison, the FWHM of the filter is chosen such that the resolution at
 # the **centre probe** (mean over x, y and z) equals the target, as for MAP;
-# the other probes then show how uniform each approach is.  OSEM stopped
-# after a few epochs is not converged: the high frequencies converge last,
-# and slower where the information is low, so its resolution depends on
-# the position, the local activity and the number of epochs.
+# the other probes then show how uniform each approach is.  How uniform
+# OSEM + filter is depends on how far OSEM has converged: the high
+# frequencies converge last, and slower where the information is low, so
+# an OSEM stopped early has a resolution that depends on the position, the
+# local activity and the number of iterations and subsets.  The filter
+# itself is the same everywhere.
+#
+# The probe measurement and the search for the filter FWHM below are only
+# possible in a simulation.  In practice, the filter of an OSEM protocol is
+# a vendor default or is chosen with phantom scans, e.g. such that the
+# recovery coefficients of the hot spheres of the NEMA/IEC body phantom fall
+# within the limits of a harmonisation programme (EARL)
+# :footcite:p:`Boellaard2015`, for each scanner and protocol: valid for the
+# count level, activity distribution and number of iterations of the
+# phantom scan.
 
 A_clin, slices_clin = ph.subset_models(clinical_subsets)
 t = time.time()
@@ -704,6 +715,15 @@ fig = show_resolution_per_axis(
 fig.show()
 
 # %%
+# **Result.**  On a GPU (10 epochs, 200 ps TOF), the filter needs a FWHM of
+# 5.9 mm (MAP: 4.8 mm): the OSEM response itself is only about 1 mm wide,
+# i.e. OSEM is nearly converged after 200 subset updates of these TOF data.
+# The filter, the same everywhere, then sets the resolution: OSEM + filter
+# gives 5.9-6.5 mm in-plane (6.9 mm along y at the lung base) and
+# 6.0-6.1 mm axially, i.e. it is at least as uniform as the MAP design
+# (5.5-6.7 mm and 5.7-6.0 mm).  With fewer updates (``clinical_epochs``) or
+# without TOF (``tof_ps = 0``) OSEM is further from convergence: try it.
+#
 # **The responses of OSEM + filter** and their profiles (compare with
 # section 5).
 
@@ -803,6 +823,17 @@ for k in names:
     print(row)
 
 # %%
+# On a GPU, the COV is 8-35 % for MAP and 7-30 % for OSEM + filter, and the
+# means are within a few percent of the true activity for both (except in
+# the small region at the lung base and, for OSEM, in the lung, up to
+# 1.1-1.2): at the same resolution at the centre, the noise of the two is
+# about the same.  For a quadratic prior, this is expected: MAP and
+# post-smoothed, converged ML with matched resolution have similar noise
+# :footcite:p:`Nuyts2003`.  In both, the noise grows towards the axial ends
+# of the scanner, where the sensitivity is low: a uniform resolution does
+# not give a uniform noise.
+
+# %%
 # **Resolution with** :math:`\kappa` **from the noisy data.**  Sections 4
 # and 5 used :math:`\kappa` and the direction factors of the noise-free
 # pilot image.  How much does the noise of the pilot image change the
@@ -867,25 +898,28 @@ fig.show()
 # ---------------------------------------------
 #
 # The clinical way to a smooth image is OSEM (or MLEM) followed by a
-# Gaussian post-filter (section 6).  How does the design above compare?
+# Gaussian post-filter (section 6).  With the TOF data here and 10 epochs,
+# OSEM is nearly converged, and OSEM + filter is at least as uniform as the
+# MAP design, with about the same noise (sections 6 and 7).  The design
+# does not give a better image here; what it gives is control over the
+# resolution.
 #
 # **Pros**
 #
-# - **Uniform and predictable.**  The resolution is set in advance and is
-#   (nearly) the same at every position and in every direction, also in a
-#   lung, in an arm and near the axial end of the scanner, and the
-#   prediction holds within 0.1-0.2 mm.  On a GPU (100 evaluations), the
-#   measured in-plane FWHM at the probes is 5.5-6.7 mm and the axial one
-#   5.7-6.0 mm in the torso, and 5.9-6.6 mm and 5.5-5.8 mm in the head.
-#   Post-smoothed MLEM is uniform only *at convergence*: stopped early (as
-#   OSEM usually is), its resolution depends on the position, the local
-#   activity and contrast, and the number of iterations and subsets
-#   (section 6).
+# - **Predictable.**  The resolution is set in advance and predicted at
+#   every position from the system model and the data, before
+#   reconstructing; the prediction holds within 0.1-0.2 mm.  On a GPU (100
+#   evaluations), the measured in-plane FWHM at the probes is 5.5-6.7 mm and
+#   the axial one 5.7-6.0 mm in the torso, and 5.9-6.6 mm and 5.5-5.8 mm in
+#   the head.  The filter of an OSEM protocol, in contrast, is chosen with
+#   phantom scans (section 6), and the resolution it gives is only known
+#   for the conditions of the phantom scan.
 # - **Independent of the iterations.**  The MAP objective has a unique
 #   minimum; once (nearly) converged, the resolution no longer depends on
-#   the algorithm, its iterations or subsets.  Here 100 L-BFGS-B
-#   evaluations suffice, while MLEM needs many more iterations to converge
-#   the high frequencies that the post-filter then removes.
+#   the algorithm, its iterations or subsets.  The resolution of OSEM +
+#   filter depends on them until OSEM has converged: nearly reached here
+#   (TOF, 200 subset updates), but not with fewer updates or less
+#   informative data.
 # - **Independent of the count level** (for the same :math:`\beta`, see
 #   section 7), which makes it attractive for comparing scans or scanners at
 #   a fixed resolution.  :math:`\kappa` and the direction factors can come
@@ -894,6 +928,13 @@ fig.show()
 #
 # **Cons**
 #
+# - **Not better than converged OSEM + filter.**  For a quadratic prior,
+#   MAP and post-smoothed, converged ML with matched resolution have about
+#   the same noise :footcite:p:`Nuyts2003`, and OSEM + filter is uniform
+#   once converged.  Here OSEM + filter is even slightly more uniform: the
+#   MAP design is limited by the anisotropy of the information (below), and
+#   its axial resolution is about 0.3 mm finer than the target (the axial
+#   response of the MAP stage has a different shape than the in-plane one).
 # - **A calibration is needed**: a pilot image, the Fisher information of
 #   12 groups of views, and the local Fourier analysis at the centre (and,
 #   to check, at other positions).  It also adds design choices (the window,
