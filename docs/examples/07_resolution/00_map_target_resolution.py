@@ -454,10 +454,17 @@ def pair_weights(a, b, g_xy, g_z):
     """per-pair weights (shape of D x): direction factors in-plane (times
     g_xy), g_z and -alpha g_z axially"""
     g = direction_factors(a, b)
-    w = [g_xy * xp.clip(gl, 0.02, None) for gl in g]
-    for o in NB.offsets[L:]:
-        g_ax = g_z if o[2] == 1 else -alpha_z * g_z
-        w.append(xp.full(img_shape, g_ax, dtype=xp.float32, device=dev))
+    # NB sorts its offsets (by distance): look up each pair's direction
+    index = {o: l for l, o in enumerate(IN_PLANE)}
+    index.update({tuple(-v for v in o): l for l, o in enumerate(IN_PLANE)})
+    w = []
+    for o in NB.offsets:
+        o = tuple(int(v) for v in o)
+        if o in index:
+            w.append(g_xy * xp.clip(g[index[o]], 0.02, None))
+        else:
+            g_ax = g_z if abs(o[2]) == 1 else -alpha_z * g_z
+            w.append(xp.full(img_shape, g_ax, dtype=xp.float32, device=dev))
     return xp.stack(w)
 
 
