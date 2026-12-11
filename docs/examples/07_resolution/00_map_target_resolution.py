@@ -129,9 +129,6 @@ max_ring_difference = min(
 
 map_fraction = 0.6  # the MAP stage alone aims at 0.6 x the target
 alpha_z = 0.75  # axial pairs at distance 2 (section 3)
-in_plane_directions = 4  # 4: x, y, diagonals; 8: also the (2, 1) offsets
-anisotropy_gain = 1.0  # direction factors for gain x (a, b) (test)
-kappa_smooth_mm = 0.0  # smooth log(kappa) in the object with this FWHM (test)
 window_fwhm_mm = 60.0  # window of the local Fourier analysis
 pilot_fwhm_mm = 8.0  # smoothing of the pilot image
 osem_epochs = 10  # pilot: OSEM
@@ -329,9 +326,8 @@ fig.show()
 #   :math:`\hat H_j(k) \approx 4 \pi^2 |k|^2 c_j(\varphi)` with
 #   :math:`c_j(\varphi) = \sum_l w_{j,l} |d_l|^2 \cos^2(\varphi - \psi_l)`.
 #   The response is isotropic if :math:`c_j(\varphi) \propto f_j(\varphi)`.
-#   We use the in-plane neighbour directions 0, 90, 45 and 135 degrees
-#   (``in_plane_directions = 4``; with 8, also the offsets (2, 1), (1, 2),
-#   (2, -1) and (1, -2)), fit :math:`f_j(\varphi) \approx a_0 (1 + a \cos 2
+#   We use the four in-plane neighbour directions 0, 90, 45 and 135
+#   degrees, fit :math:`f_j(\varphi) \approx a_0 (1 + a \cos 2
 #   \varphi + b \sin 2 \varphi)` and give the pairs non-negative **direction
 #   factors** :math:`g_{j,l}` with
 #   :math:`\sum_l g_{j,l} (1, \cos 2 \psi_l, \sin 2 \psi_l) \propto (1, a, b)`,
@@ -343,8 +339,7 @@ fig.show()
 #   the two pair directions next to the required one, which works as long
 #   as :math:`(a, b)` lies in the polygon spanned by the points
 #   :math:`(\cos 2 \psi_l, \sin 2 \psi_l)` (for four directions:
-#   :math:`|a| + |b| \leq 1`; here limited to 0.95 of it).  Eight directions
-#   allow stronger anisotropy and need fewer extreme factors.
+#   :math:`|a| + |b| \leq 1`; here limited to 0.95 of it).
 # - **Axial direction.**  All LORs of the scanner are nearly perpendicular to
 #   z, so they all measure the axial frequencies: the Fisher spectrum along
 #   :math:`k_z` is much larger and flatter than in-plane.  The axial pairs get
@@ -373,7 +368,7 @@ fig.show()
 # 3. The prior
 # ------------
 #
-# The neighbourhood: four (or eight) in-plane offsets and the axial offsets 1 and 2,
+# The neighbourhood: four in-plane offsets and the axial offsets 1 and 2,
 # with inverse squared distance weights.  The axial pairs at distance 2 get
 # the *negative* weight :math:`-\alpha g_z`: together with the pairs at
 # distance 1, the axial prior grows faster than :math:`k_z^2` above the
@@ -381,8 +376,6 @@ fig.show()
 # prior stays convex for :math:`\alpha < 2`).
 
 IN_PLANE = [(1, 0, 0), (0, 1, 0), (1, 1, 0), (1, -1, 0)]
-if in_plane_directions == 8:
-    IN_PLANE += [(2, 1, 0), (1, 2, 0), (2, -1, 0), (1, -2, 0)]
 NB = NeighbourDifference(
     img_shape,
     IN_PLANE + [(0, 0, 1), (0, 0, 2)],
@@ -418,7 +411,6 @@ def direction_factors(a, b, rho_max=0.95):
     (a, b) on the polygon conv{e_l}, which is non-negative for rho =
     alpha_i + alpha_j <= 1.  (a, b) is scaled such that rho <= rho_max.
     """
-    a, b = anisotropy_gain * a, anisotropy_gain * b
     th = xp.remainder(xp.atan2(b, a), 2 * np.pi)
     alpha_i, alpha_j = xp.zeros_like(a), xp.zeros_like(a)
     sectors = []
@@ -510,14 +502,7 @@ def kappa_and_direction_factors(x_s, s_, obj):
     a = sum(2 * float(np.cos(2 * p)) * Fg for p, Fg in zip(phi, F_g)) / F_safe
     b = sum(2 * float(np.sin(2 * p)) * Fg for p, Fg in zip(phi, F_g)) / F_safe
     a, b = xp.where(obj, a, 0.0), xp.where(obj, b, 0.0)  # isotropic outside
-    kappa = kappa_for_uniform_resolution(F, mask=obj)
-    if kappa_smooth_mm > 0:  # geometric mean in the object (test)
-        m = xp.astype(obj, kappa.dtype)
-        logk = xp.log(xp.clip(kappa, 1e-30, None))
-        num = ph.smooth(logk * m, kappa_smooth_mm)
-        den = xp.clip(ph.smooth(m, kappa_smooth_mm), 1e-6, None)
-        kappa = xp.where(obj, xp.exp(num / den), kappa)
-    return kappa, a, b
+    return kappa_for_uniform_resolution(F, mask=obj), a, b
 
 
 x_s0, obj0 = pilot(ybar, s)
@@ -629,7 +614,8 @@ fig.show()
 
 # %%
 # **The responses** around every probe, transaxial (x-y) and coronal (x-z)
-# slice: round in both, i.e. isotropic in 3D.
+# slice: nearly round in both, i.e. nearly isotropic in 3D (slightly
+# elongated along y in the lung, see section 7).
 
 fig = show_responses(response, PROBE_VOX, voxel_size)
 fig.show()
@@ -761,7 +747,9 @@ fig.show()
 # - **Uniform and predictable.**  The resolution is set in advance and is
 #   (nearly) the same at every position and in every direction, also in a
 #   lung, in an arm and near the axial end of the scanner, and the
-#   prediction holds within a few tenths of a mm.  Post-smoothed MLEM is
+#   prediction holds within 0.1-0.2 mm.  On a GPU (100 evaluations), the
+#   measured in-plane FWHM at the probes is 5.5-6.7 mm and the axial one
+#   5.7-6.0 mm in the torso, and 5.9-6.6 mm and 5.5-5.8 mm in the head.  Post-smoothed MLEM is
 #   uniform only *at convergence*: stopped early (as OSEM usually is), its
 #   resolution depends on the position, the local activity and contrast,
 #   and the number of iterations and subsets.
@@ -783,13 +771,21 @@ fig.show()
 #   to check, at other positions).  It also adds design choices (the window,
 #   the MAP fraction, the axial pairs).
 # - **Only a local, linearised model.**  The prediction assumes that the
-#   system is locally shift invariant and that the angular information
-#   follows :math:`a \cos 2 \varphi + b \sin 2 \varphi`; four in-plane
-#   directions cannot follow very strong anisotropy
-#   (:math:`|a| + |b| > 0.95`), and off-centre in the torso the measured
-#   resolution is still up to about 0.8 mm wider in y than in x.  It also assumes that the resolution model of the
-#   reconstruction is correct: a mismatch between the true and the modelled
-#   scanner resolution directly changes the result, as for MLEM.
+#   system is locally shift invariant, and it assumes that the resolution
+#   model of the reconstruction is correct: a mismatch between the true and
+#   the modelled scanner resolution directly changes the result, as for
+#   MLEM.
+# - **Strong anisotropy of the information.**  A quadratic prior with
+#   non-negative pair weights can only follow angular information of the
+#   form :math:`1 + a \cos 2 \varphi + b \sin 2 \varphi` with
+#   :math:`|a| + |b| \leq 1` (section 2).  In the torso, :math:`|a| + |b|`
+#   (fitted to the 12 view groups) exceeds 0.95 in about 20 % of the
+#   voxels, in the head in about 4 %: there the prior smooths too much in
+#   the direction with the least information, and the resolution is up to
+#   about 1.1 mm wider in y than in x in the lungs (0.7 mm in the frontal
+#   cortex of the head).  More pair directions (adding the offsets (2, 1)
+#   and (1, 2)), amplifying :math:`a` and :math:`b`, or smoothing
+#   :math:`\kappa` did not reduce this in our tests.
 # - **Quadratic prior.**  The design needs a quadratic prior and a Gaussian
 #   post-filter, i.e. a (locally) linear reconstruction: it gives a
 #   controlled resolution, not the edge preservation of priors like the
@@ -823,9 +819,13 @@ fig.show()
 #     grow without bound: not reachable in practice.
 #
 #   With the default scanner, 6 mm is about 1.5 x the worst resolution.
-#   With a typical clinical scanner (4 mm at the centre, 20 mm deep crystals:
-#   about 6 mm radially at the edge of the torso), 6 mm would not be
-#   reachable there, and 8 mm would be about 1.3 x the worst resolution.
+#   With a typical clinical scanner (3.5 mm at the centre, 20 mm deep
+#   crystals: about 6 mm radially at the edge of the torso), a 6 mm target
+#   is about 1.0 x the worst resolution: in our tests the MAP stage then
+#   needs an almost vanishing :math:`\beta` (about 100 x smaller), i.e.
+#   it is close to unregularised (with the noise of nearly converged MLEM),
+#   and the resolution follows the system resolution (up to 6.4 mm in the
+#   arm); 8 mm would be about 1.3 x the worst resolution.
 #   The target should also not be (much) finer than the sampling of the data
 #   (crystal pitch and ring spacing), and the closer the target is to
 #   :math:`R`, the more a mismatch between the modelled and the true scanner
