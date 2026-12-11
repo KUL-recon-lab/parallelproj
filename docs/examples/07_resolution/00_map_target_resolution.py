@@ -39,10 +39,8 @@ towards the edge of the field of view.
 **Runtime.** Five (nearly) converged MAP reconstructions of 200 ps TOF data
 (preconditioned SVRG, 20 subsets, 20 epochs each), three OSEM
 reconstructions (20 subsets, 10 epochs) and a few minutes of calibration:
-about ten
-minutes on a GPU, but hours on a CPU.  It is not
-executed in the online
-documentation: run it yourself.  It needs the helpers in ``utils.py``
+less than ten minutes on a GPU, but hours on a CPU.  It is not executed in
+the online documentation: run it yourself.  It needs the helpers in ``utils.py``
 (scanner, phantom, OSEM, the MAP solver, probes and figures) from the same
 directory.
 
