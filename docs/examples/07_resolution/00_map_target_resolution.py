@@ -130,6 +130,7 @@ max_ring_difference = min(
 map_fraction = 0.6  # the MAP stage alone aims at 0.6 x the target
 alpha_z = 0.75  # axial pairs at distance 2 (section 3)
 in_plane_directions = 4  # 4: x, y, diagonals; 8: also the (2, 1) offsets
+anisotropy_gain = 1.0  # direction factors for gain x (a, b) (test)
 window_fwhm_mm = 60.0  # window of the local Fourier analysis
 pilot_fwhm_mm = 8.0  # smoothing of the pilot image
 osem_epochs = 10  # pilot: OSEM
@@ -416,6 +417,7 @@ def direction_factors(a, b, rho_max=0.95):
     (a, b) on the polygon conv{e_l}, which is non-negative for rho =
     alpha_i + alpha_j <= 1.  (a, b) is scaled such that rho <= rho_max.
     """
+    a, b = anisotropy_gain * a, anisotropy_gain * b
     th = xp.remainder(xp.atan2(b, a), 2 * np.pi)
     alpha_i, alpha_j = xp.zeros_like(a), xp.zeros_like(a)
     sectors = []

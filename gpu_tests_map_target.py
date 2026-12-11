@@ -8,7 +8,7 @@ stops starting new runs after BUDGET_H hours, and writes per run:
 and a summary gpu_test_results/summary.txt.
 
 usage:  python gpu_tests_map_target.py [budget_hours] [run_set]
-        run_set: "day" (default), "night" or "dirs"; results in gpu_test_results_<run_set>
+        run_set: "day" (default), "night", "dirs" or "gain"; results in gpu_test_results_<run_set>
 """
 
 import os
@@ -70,7 +70,13 @@ DIR_RUNS = [
     ("body_8dir", {"in_plane_directions": "8"}),
     ("body_4dir", {}),
 ]
-RUNS = {"night": NIGHT_RUNS, "day": DAY_RUNS, "dirs": DIR_RUNS}[RUN_SET]
+# anisotropy gain: direction factors for gain x (a, b); prediction only
+GAIN_RUNS = [
+    (f"{sc}_gain{g}_pred", {"scanner": f'"{sc}"', "anisotropy_gain": g, "_predict_only": True})
+    for sc in ("body", "brain")
+    for g in ("1.0", "1.25", "1.5", "2.0", "3.0")
+]
+RUNS = {"night": NIGHT_RUNS, "day": DAY_RUNS, "dirs": DIR_RUNS, "gain": GAIN_RUNS}[RUN_SET]
 
 PREDICT_ONLY_TAIL = """
 print(f"{'resolution (mm)':16s}{'predicted x/y/z':>20s}")
@@ -78,6 +84,9 @@ for k in names:
     print(f"{k:16s}{'/'.join(f'{q:.1f}' for q in pred[k]):>20s}")
 _r = np.array(list(pred.values()))
 print(f"predicted range {_r.min():.1f}-{_r.max():.1f} mm, in-plane {_r[:, :2].min():.1f}-{_r[:, :2].max():.1f} mm")
+_t = (np.abs(np_(a0)) + np.abs(np_(b0)))[np_(obj0)]
+print(f"|a|+|b| in the object: median {np.median(_t):.2f}, 95 % {np.percentile(_t, 95):.2f}, "
+      f"fraction with gain x (|a|+|b|) > 0.95: {np.mean(anisotropy_gain * _t > 0.95):.3f}")
 """
 
 WRAPPER = r"""
