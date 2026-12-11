@@ -1,7 +1,7 @@
 """Helpers for the resolution example.
 
-- reconstruction: :func:`osem` and :func:`map_lbfgsb` (preconditioned
-  L-BFGS-B MAP), independent of the phantom;
+- reconstruction: :func:`osem` and :func:`map_svrg` (preconditioned SVRG
+  MAP), independent of the phantom;
 - :class:`ResolutionPhantom`: a 3D TOF scanner (by default 24 rings, 11.5 cm
   axial FOV), a torso phantom with arms, the forward model (attenuation,
   projector, shift-variant sinogram and image-based resolution models),
@@ -21,7 +21,6 @@ from itertools import pairwise
 import matplotlib.pyplot as plt
 import numpy as np
 from array_api_compat import array_namespace, device
-from scipy.optimize import Bounds, minimize
 
 import parallelproj.operators
 import parallelproj.pet_lors
@@ -67,44 +66,42 @@ def osem(A_sub, slices, y, s, fov, epochs):
     return x
 
 
-def map_lbfgsb(A, prior, y, s, x_start, fov, num_eval):
-    """MAP reconstruction min_x D(A x + s; y) + prior(x), x >= 0 in the
-    (boolean) ``fov``, with the Poisson deviance D (:class:`.NegPoissonLogL`,
-    value and gradient).
+def map_svrg(A_sub, slices, prior, y, s, x_start, fov, num_epochs, seed=1):
+    """MAP reconstruction min_x sum_k D_k(A_k x + s_k; y_k) + prior(x),
+    x >= 0 in the (boolean) ``fov``, with the Poisson deviance D_k of the
+    subsets (forward models ``A_sub``, data ``slices``): preconditioned SVRG
+    with step size 1.
 
-    L-BFGS-B (SciPy) on u = x / d with d = sqrt(diagonal EM preconditioner at
-    x_start, data term and majorizer curvature of the prior), at most
-    ``num_eval`` evaluations (one forward and one back projection each).
-    Returns the image with the lowest objective."""
+    At the start of every second epoch (the anchor), all subset gradients are
+    stored, the diagonal preconditioner (EM preconditioner plus the
+    separable majorizer curvature of the prior,
+    :func:`.diagonal_em_preconditioner`) is updated and a full gradient step
+    is taken; the other updates use the variance-reduced gradient, with the
+    subsets in random order.  Returns the image and the objective at the
+    anchors (it must decrease)."""
     xp = array_namespace(y)
-    dev = device(y)
-    fov_np = np_(fov) > 0
-    S = A.adjoint(xp.ones_like(y))
-    nll = NegPoissonLogL(y)  # evaluated on ybar = A x + s, summed in float64
-    d = np_(diagonal_em_preconditioner(x_start, S, prior, mask=fov))[fov_np]
-    d = np.sqrt(np.maximum(d, 1e-12 * d.max()))
-    best = [np.inf, x_start]
+    n = len(A_sub)
+    nll = [NegPoissonLogL(y[sl]) for sl in slices]
+    S = sum(Ak.adjoint(xp.ones_like(y[sl])) for Ak, sl in zip(A_sub, slices))
 
-    def fun(u):
-        z = np.zeros(fov_np.shape, dtype=np.float32)
-        z[fov_np] = d * u
-        x = xp.asarray(z, device=dev)
-        yb = A(x) + s
-        f = float(nll(yb)) + float(prior(x))
-        if f < best[0]:
-            best[:] = [f, x]
-        g = A.adjoint(nll.gradient(yb)) + prior.gradient(x)
-        return f, d * np_(g)[fov_np]
+    def subset_gradient(k, x):
+        yb = A_sub[k](x) + s[slices[k]]
+        return A_sub[k].adjoint(nll[k].gradient(yb)), float(nll[k](yb))
 
-    minimize(
-        fun,
-        np_(x_start)[fov_np] / d,
-        jac=True,
-        method="L-BFGS-B",
-        bounds=Bounds(0, np.inf),
-        options={"maxiter": num_eval, "maxfun": num_eval, "ftol": 0.0, "gtol": 0.0},
-    )
-    return best[1]
+    rng = np.random.default_rng(seed)
+    x = xp.where(fov, x_start, 0.0)
+    objective = []
+    for epoch in range(num_epochs):
+        if epoch % 2 == 0:  # anchor
+            g_anchor, d = zip(*(subset_gradient(k, x) for k in range(n)))
+            objective.append(sum(d) + float(prior(x)))
+            g_full = sum(g_anchor)
+            p = xp.where(fov, diagonal_em_preconditioner(x, S, prior, mask=fov), 0.0)
+            x = xp.clip(x - p * (g_full + prior.gradient(x)), 0, None)
+        for k in rng.permutation(n):
+            g = g_full + n * (subset_gradient(k, x)[0] - g_anchor[k])
+            x = xp.clip(x - p * (g + prior.gradient(x)), 0, None)
+    return x, objective
 
 
 # --- phantoms ---------------------------------------------------------------

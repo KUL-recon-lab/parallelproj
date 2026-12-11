@@ -37,8 +37,9 @@ towards the edge of the field of view.
   post-filter, in resolution and noise.
 
 **Runtime.** Five (nearly) converged MAP reconstructions of 200 ps TOF data
-(L-BFGS-B, 100 evaluations each), three OSEM reconstructions (20 subsets,
-10 epochs) and a few minutes of calibration: tens of
+(preconditioned SVRG, 20 subsets, 20 epochs each), three OSEM
+reconstructions (20 subsets, 10 epochs) and a few minutes of calibration:
+about ten
 minutes on a GPU, but hours on a CPU.  It is not
 executed in the online
 documentation: run it yourself.  It needs the helpers in ``utils.py``
@@ -66,7 +67,7 @@ from mpl_toolkits.mplot3d.art3d import Path3DCollection
 from utils import (
     LSF_BOX,
     ResolutionPhantom,
-    map_lbfgsb,
+    map_svrg,
     np_,
     osem,
     show_images,
@@ -140,11 +141,12 @@ counts_low = 1e7  # count level of the noisy data (section 7)
 # closer to the scanner resolution, the MAP stage must recover more of the
 # high frequencies, which converge last (section 8)
 res_centre_mm = 2.0  # approximate system resolution at the centre
-num_evals = iterations_for_device(
+map_subsets = 20  # MAP: preconditioned SVRG with this number of subsets
+num_epochs = iterations_for_device(
     dev,
-    cpu=5,
-    gpu=100 if target_fwhm_mm >= 1.5 * res_centre_mm else 300,
-    what="L-BFGS-B evaluations",
+    cpu=2,
+    gpu=20 if target_fwhm_mm >= 1.5 * res_centre_mm else 60,
+    what="SVRG epochs",
 )
 # the clinical approach for comparison (section 6): OSEM + Gaussian filter
 clinical_subsets = 20
@@ -219,7 +221,8 @@ ph = ResolutionPhantom(
     phantom=phantom,
 )
 A, ybar, s, fov = ph.A, ph.ybar, ph.s, ph.fov
-A_sub, sub_slices = ph.subset_models(num_subsets)  # for OSEM
+A_sub, sub_slices = ph.subset_models(num_subsets)  # for OSEM (pilot)
+A_map, slices_map = ph.subset_models(map_subsets)  # for MAP (SVRG)
 img_shape, voxel_size = ph.img_shape, ph.voxel_size
 PROBE_VOX = ph.probe_voxels(ph.probes, LSF_BOX)
 names, centre = list(PROBE_VOX), PROBE_VOX["centre"]
@@ -593,17 +596,43 @@ for k, v in PROBE_VOX.items():
 # 5. Measured resolution: noise-free data with and without probes
 # ----------------------------------------------------------------
 #
-# MAP reconstruction (L-BFGS-B, preconditioned, 100 evaluations from the
-# pilot image) of the noise-free data with and without the probes, the
-# post-filter applied to the difference, and the resolution at every probe
-# (the FWHM of the profiles through the probe, :func:`.measured_resolution`).
+# MAP reconstruction of the noise-free data with and without the probes,
+# the post-filter applied to the difference, and the resolution at every
+# probe (the FWHM of the profiles through the probe,
+# :func:`.measured_resolution`).
+#
+# The MAP problems are solved with **preconditioned SVRG** (``map_svrg`` in
+# ``utils.py``; see
+# :ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`): 20
+# subsets, 20 epochs from the pilot image, step size 1.  At the start of
+# every second epoch (the anchor), SVRG stores all subset gradients and
+# takes a full gradient step; the other updates use the variance-reduced
+# gradient.  The diagonal preconditioner
+# :math:`p = \tilde x / (A^T 1 + c(\tilde x) \tilde x)`
+# (:func:`.diagonal_em_preconditioner`) contains the separable majorizer
+# curvature :math:`c` of the prior: without it, the steps are far too large
+# where the prior dominates.  The objective at the anchors must decrease.
+# The probe responses need a well converged solution: the responses with
+# and without probes are differences of two reconstructions, and the high
+# frequencies converge last.
+
+
+def map_reconstruction(prior, y_, s_, x_start):
+    x, obj = map_svrg(
+        A_map, slices_map, prior, y_, s_, x_start, fov, num_epochs
+    )
+    rel = [(o - obj[-1]) / abs(obj[-1]) for o in obj]
+    print(
+        "  objective at the anchors, relative to the last: "
+        + " ".join(f"{r:.1e}" for r in rel)
+    )
+    return x
+
 
 t = time.time()
 probes = ph.probe_image(PROBE_VOX, x_s0, 1.0)
-x0 = map_lbfgsb(A, prior0, ybar, s, xp.where(fov, x_s0, 0.0), fov, num_evals)
-x1 = map_lbfgsb(
-    A, prior0, ybar + A(probes), s, xp.where(fov, x_s0, 0.0), fov, num_evals
-)
+x0 = map_reconstruction(prior0, ybar, s, xp.where(fov, x_s0, 0.0))
+x1 = map_reconstruction(prior0, ybar + A(probes), s, xp.where(fov, x_s0, 0.0))
 response = np_(ph.smooth(x1 - x0, post_fwhm))
 meas = {
     k: measured_resolution(response, v, voxel_size, **hm) for k, v in PROBE_VOX.items()
@@ -668,7 +697,11 @@ fig.show()
 # count level, activity distribution and number of iterations of the
 # phantom scan.
 
-A_clin, slices_clin = ph.subset_models(clinical_subsets)
+A_clin, slices_clin = (
+    (A_map, slices_map)
+    if clinical_subsets == map_subsets
+    else ph.subset_models(clinical_subsets)
+)
 t = time.time()
 x0_osem = osem(A_clin, slices_clin, ybar, s, fov, clinical_epochs)
 x1_osem = osem(A_clin, slices_clin, ybar + A(probes), s, fov, clinical_epochs)
@@ -755,14 +788,8 @@ y = xp.asarray(
 )
 x_s, obj = pilot(y, fac * s)
 kappa, a, b = kappa_and_direction_factors(x_s, fac * s, obj)
-x_map = map_lbfgsb(
-    A,
-    quadratic_prior(kappa, a, b, beta, g_z),
-    y,
-    fac * s,
-    xp.where(fov, x_s, 0.0),
-    fov,
-    num_evals,
+x_map = map_reconstruction(
+    quadratic_prior(kappa, a, b, beta, g_z), y, fac * s, xp.where(fov, x_s, 0.0)
 )
 x_final = np_(ph.smooth(x_map, post_fwhm)) / (
     fac * ph.scale
@@ -854,10 +881,8 @@ print(
 )
 prior_n = quadratic_prior(kappa_n, a, b, beta, g_z)
 t = time.time()
-x0n = map_lbfgsb(A, prior_n, ybar, s, xp.where(fov, x_s0, 0.0), fov, num_evals)
-x1n = map_lbfgsb(
-    A, prior_n, ybar + A(probes), s, xp.where(fov, x_s0, 0.0), fov, num_evals
-)
+x0n = map_reconstruction(prior_n, ybar, s, xp.where(fov, x_s0, 0.0))
+x1n = map_reconstruction(prior_n, ybar + A(probes), s, xp.where(fov, x_s0, 0.0))
 response_n = np_(ph.smooth(x1n - x0n, post_fwhm))
 meas_n = {
     k: measured_resolution(response_n, v, voxel_size, **hm)
@@ -908,8 +933,8 @@ fig.show()
 #
 # - **Predictable.**  The resolution is set in advance and predicted at
 #   every position from the system model and the data, before
-#   reconstructing; the prediction holds within 0.1-0.2 mm.  On a GPU (100
-#   evaluations), the measured in-plane FWHM at the probes is 5.5-6.7 mm and
+#   reconstructing; the prediction holds within 0.1-0.2 mm.  On a GPU (20
+#   SVRG epochs), the measured in-plane FWHM at the probes is 5.5-6.7 mm and
 #   the axial one 5.7-6.0 mm in the torso, and 5.9-6.6 mm and 5.5-5.8 mm in
 #   the head.  The filter of an OSEM protocol, in contrast, is chosen with
 #   phantom scans (section 6), and the resolution it gives is only known
@@ -976,12 +1001,10 @@ fig.show()
 #   the figure in section 1), not the resolution at the centre.  A rough rule
 #   of thumb (from a shift-invariant 4 mm model):
 #
-#   - target :math:`\geq 1.5 \, R`: stable, 100 L-BFGS-B evaluations
-#     suffice;
-#   - :math:`1.25 \, R` to :math:`1.5 \, R`: works, but needs more
-#     evaluations (300 for 5 mm with a 4 mm model) and gives visibly more
-#     noise; with too few evaluations the measured resolution stays wider
-#     than predicted;
+#   - target :math:`\geq 1.5 \, R`: stable, 20 SVRG epochs suffice;
+#   - :math:`1.25 \, R` to :math:`1.5 \, R`: works, but needs about three
+#     times as many iterations and gives visibly more noise; with too few
+#     iterations the measured resolution stays wider than predicted;
 #   - :math:`1.1 \, R` to :math:`1.25 \, R`: only with many more
 #     iterations, and much noisier;
 #   - :math:`\leq R`: this is deconvolution, the noise and the iterations
@@ -1005,7 +1028,7 @@ fig.show()
 #   smaller crystal pitch or ring spacing gives more data and longer run
 #   times.
 #   If the measured resolution is wider than predicted, the reconstruction
-#   has not converged: increase ``num_evals``.
+#   has not converged: increase ``num_epochs``.
 # - **Slow convergence where the sensitivity is very low**, e.g. in the
 #   last planes of a long scanner; here the axial-end probe is 2 rings
 #   inside the last ring.
