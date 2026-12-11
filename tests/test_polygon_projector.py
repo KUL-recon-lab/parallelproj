@@ -13,6 +13,13 @@ from parallelproj import to_numpy_array
 
 from .config import pytestmark
 
+# the odd-sided (17) test scanner is intentional (generic geometry); silence
+# the descriptor's warning about the asymmetric radial range
+pytestmark = [
+    pytestmark,
+    pytest.mark.filterwarnings("ignore:the scanner has an odd number of sides"),
+]
+
 from copy import copy
 
 

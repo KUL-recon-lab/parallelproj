@@ -16,6 +16,7 @@ import dataclasses
 
 import abc
 import enum
+import warnings
 from collections.abc import Sequence
 from types import ModuleType
 
@@ -1492,8 +1493,8 @@ class RegularPolygonPETLORDescriptor(_SinogramLayoutMixin, PETLORDescriptor):
             ``Michelogram(scanner.num_rings, scanner.num_rings - 1, span=1)``.
             The Michelogram must have ``num_rings == scanner.num_rings``.
         radial_trim : int, optional
-            number of geometrial LORs to disregard in the radial direction.
-            Defaults to 3.
+            number of geometrial LORs to disregard on each side in the radial
+            direction (non-negative).  Defaults to 3.
         sinogram_order : SinogramSpatialAxisOrder, optional
             the order of the sinogram axes.  Defaults to
             ``SinogramSpatialAxisOrder.RVP``.
@@ -1535,6 +1536,34 @@ class RegularPolygonPETLORDescriptor(_SinogramLayoutMixin, PETLORDescriptor):
             raise ValueError(
                 f"michelogram.num_rings ({michelogram.num_rings}) must equal "
                 f"scanner.num_rings ({scanner.num_rings})"
+            )
+
+        if (
+            isinstance(radial_trim, bool)
+            or not isinstance(radial_trim, (int, np.integer))
+            or radial_trim < 0
+        ):
+            raise ValueError(
+                f"radial_trim must be a non-negative integer, got {radial_trim!r}"
+            )
+        radial_trim = int(radial_trim)
+        n_ring = scanner.num_lor_endpoints_per_ring
+        if n_ring % 2 != 0:
+            raise ValueError(
+                "the sinogram layout needs an even number of LOR endpoints per "
+                f"ring, got {n_ring} (num_sides * num_lor_endpoints_per_side); "
+                "with an odd number some LORs would connect a crystal with "
+                "itself and others would be missing"
+            )
+        if scanner.num_sides % 2 != 0:
+            warnings.warn(
+                f"the scanner has an odd number of sides ({scanner.num_sides}): "
+                "opposing crystals are not diametrically opposite, so the "
+                "central radial bin does not pass through the scanner centre "
+                "and the radial range is not symmetric about it (radial_trim "
+                "trims the field of view asymmetrically; the radial sinogram "
+                "symmetries do not hold)",
+                stacklevel=2,
             )
 
         self._scanner = scanner
@@ -2475,7 +2504,13 @@ class SinogramAxialCompressionOperator(LinearOperator):
     Parameters
     ----------
     lor_descriptor : RegularPolygonPETLORDescriptor
-        A ``span=1`` LOR descriptor whose sinogram is to be compressed.
+        A ``span=1`` LOR descriptor whose sinogram is to be compressed.  If its
+        Michelogram is segment-restricted (:meth:`Michelogram.select_segments`),
+        the output keeps only the target segments that it fills, and every
+        kept target plane must receive all of its span-1 ring pairs
+        (``ValueError`` otherwise, naming the span-1 segments to select).  The
+        companion :attr:`out_lor_descriptor` inherits the input's sinogram
+        layout, including ``lor_endpoint_order`` and ``view0_shift``.
     target_span : int or None
         Odd integer ``>= 1`` giving the target axial compression (STANDARD
         layout).  ``1`` is accepted and yields an identity-like operator (each
@@ -2584,6 +2619,11 @@ class SinogramAxialCompressionOperator(LinearOperator):
                 segment_order=target_segment_order,
             )
 
+        if lor_descriptor.michelogram.parent_plane_indices is not None:
+            target_michelogram = self._restrict_target(
+                lor_descriptor.michelogram, target_michelogram
+            )
+
         self._out_lor_descriptor = RegularPolygonPETLORDescriptor(
             scanner=lor_descriptor.scanner,
             michelogram=target_michelogram,
@@ -2592,6 +2632,8 @@ class SinogramAxialCompressionOperator(LinearOperator):
             zig_zag_order=lor_descriptor.zig_zag_order,
             view_direction=lor_descriptor.view_direction,
             radial_direction=lor_descriptor.radial_direction,
+            lor_endpoint_order=lor_descriptor.lor_endpoint_order,
+            view0_shift=lor_descriptor.view0_shift,
         )
 
         self._build_index_maps(target_michelogram)
@@ -2605,6 +2647,41 @@ class SinogramAxialCompressionOperator(LinearOperator):
         else:
             self._in_shape = spatial_in + (int(num_tof_bins),)
             self._out_shape = spatial_out + (int(num_tof_bins),)
+
+    @staticmethod
+    def _restrict_target(src: Michelogram, target: Michelogram) -> Michelogram:
+        """Restrict the target to the segments that a segment-restricted span-1
+        input fills.
+
+        Every kept target plane must receive *all* of its span-1 ring pairs --
+        otherwise the compressed sinogram would not match a projector built
+        on :attr:`out_lor_descriptor` (planes without data, or planes holding
+        only part of their ring pairs).  A ``ValueError`` names the span-1
+        segments to select instead.
+        """
+        full_src = Michelogram(
+            src.num_rings,
+            src.max_ring_difference,
+            span=1,
+            segment_order=src.segment_order,
+        )
+        _, _, _, mult = src.compression_index_maps_to(target)
+        target_full, _, _, mult_full = full_src.compression_index_maps_to(target)
+        seg = np.asarray(target.plane_segment)
+        touched = np.unique(seg[mult > 0])
+        in_touched = np.isin(seg, touched)
+        if np.any(mult[in_touched] != mult_full[in_touched]):
+            needed = np.unique(
+                np.asarray(full_src.plane_segment)[np.isin(seg[target_full], touched)]
+            )
+            have = np.unique(np.asarray(src.plane_segment))
+            raise ValueError(
+                f"the segment-restricted input (span-1 segments {have.tolist()}) "
+                f"fills the target segments {touched.tolist()} only partially; "
+                f"select the span-1 segments {needed.tolist()} (whole target "
+                "segments) instead"
+            )
+        return target.select_segments([int(t) for t in touched])
 
     def _build_index_maps(self, target_michelogram: Michelogram) -> None:
         """Build the gather/scatter index structures from the Michelogram.
@@ -2651,7 +2728,8 @@ class SinogramAxialCompressionOperator(LinearOperator):
         self._num_planes_1 = int(target_for_p1.shape[0])
         self._num_planes_n = num_planes_n
         self._max_mult = max_mult
-        self._min_mult = int(multiplicity.min()) if num_planes_n > 0 else 0
+        nz = multiplicity[multiplicity > 0]
+        self._min_mult = int(nz.min()) if nz.size > 0 else 0
         self._target_for_p1 = xp.asarray(target_for_p1, device=dev)
         # store flat indices because the array API standard only requires
         # 1-D indices for xp.take (multi-dim take is not portable).
@@ -2661,7 +2739,10 @@ class SinogramAxialCompressionOperator(LinearOperator):
 
         # Pre-computed reciprocals used by mode="average".  Stored as
         # multiplications instead of divisions inside the hot path.
-        inv_multiplicity = (1.0 / multiplicity.astype(np.float32)).astype(np.float32)
+        mult_f = multiplicity.astype(np.float32)
+        inv_multiplicity = np.where(
+            mult_f > 0, 1.0 / np.maximum(mult_f, 1.0), 0.0
+        ).astype(np.float32)
         self._inv_multiplicity = xp.asarray(inv_multiplicity, device=dev)
         # inv-multiplicity broadcast onto the input-plane axis (one entry per
         # input plane, equal to 1/m_{tau(p1)}).  Used by the average-mode
@@ -3598,7 +3679,11 @@ class SinogramMashingOperator(LinearOperator):
     operator composed with the fine projector is the exact mashed model.
 
     The operator maps every fine sinogram bin to the coarse bin whose two
-    virtual detectors contain the fine bin's two endpoints, and
+    virtual detectors contain the fine bin's two endpoints -- the coarse
+    *plane* follows the orientation of that coarse LOR: if its start detector
+    contains the fine LOR's end point (which happens for a few transaxial
+    bins), the fine ring pair ``(s, e)`` goes to the coarse plane
+    ``(e // M, s // M)`` and the TOF axis is reversed.  Then
 
     * ``mode="sum"`` (default) **sums** the contributing fine bins -- the
       natural reduction for counts-like data (emission, measured counts);
@@ -3640,13 +3725,20 @@ class SinogramMashingOperator(LinearOperator):
         map into them).
     num_tof_bins : int or None, optional
         if given, the operator acts on a 4D TOF sinogram whose trailing axis is
-        passed through unchanged (an approximation: the averaged LOR direction
-        differs slightly from the fine LORs).
+        the TOF axis: TOF bin ``k`` of a fine LOR goes to TOF bin ``k`` of its
+        coarse LOR, or to bin ``num_tof_bins - 1 - k`` if the coarse LOR runs
+        the other way (see above).
 
     Notes
     -----
     TOF binning of the mashed LOR is approximate because the averaged endpoints
-    define a slightly different LOR direction than the individual fine LORs.
+    define a slightly different LOR direction (and midpoint) than the
+    individual fine LORs.
+
+    The coarse descriptor inherits the fine descriptor's sinogram layout
+    (axis order, zig-zag order, view and radial direction,
+    ``lor_endpoint_order``); its ``view0_shift`` is the coarse detector that
+    contains the fine anchor crystal ``view0_shift``.
     """
 
     def __init__(
@@ -3777,10 +3869,7 @@ class SinogramMashingOperator(LinearOperator):
             self._coarse_scanner,
             coarse_mich,
             radial_trim=coarse_radial_trim,
-            sinogram_order=lor_descriptor.sinogram_order,
-            zig_zag_order=lor_descriptor.zig_zag_order,
-            view_direction=lor_descriptor.view_direction,
-            radial_direction=lor_descriptor.radial_direction,
+            **self._coarse_layout_kwargs(lor_descriptor, N, per_side, per_side_c),
         )
         cdesc = self._coarse_lor_descriptor
 
@@ -3804,6 +3893,22 @@ class SinogramMashingOperator(LinearOperator):
             self._out_shape = spatial_out + (int(num_tof_bins),)
 
     @staticmethod
+    def _coarse_layout_kwargs(ld, N, per_side, per_side_c) -> dict:
+        """sinogram layout of the coarse descriptor: the fine descriptor's, with
+        ``view0_shift`` mapped to the coarse crystal that contains the fine
+        anchor crystal."""
+        K_f = ld.scanner.num_lor_endpoints_per_ring
+        m = ld.view0_shift % K_f
+        return dict(
+            sinogram_order=ld.sinogram_order,
+            zig_zag_order=ld.zig_zag_order,
+            view_direction=ld.view_direction,
+            radial_direction=ld.radial_direction,
+            lor_endpoint_order=ld.lor_endpoint_order,
+            view0_shift=(m // per_side) * per_side_c + (m % per_side) // N,
+        )
+
+    @staticmethod
     def _auto_coarse_radial_trim(
         ld, coarse_scanner, coarse_mich, N, per_side, per_side_c
     ):
@@ -3820,10 +3925,9 @@ class SinogramMashingOperator(LinearOperator):
             coarse_scanner,
             coarse_mich,
             radial_trim=0,
-            sinogram_order=ld.sinogram_order,
-            zig_zag_order=ld.zig_zag_order,
-            view_direction=ld.view_direction,
-            radial_direction=ld.radial_direction,
+            **SinogramMashingOperator._coarse_layout_kwargs(
+                ld, N, per_side, per_side_c
+            ),
         )
         K_c = coarse_scanner.num_lor_endpoints_per_ring
         V_c0 = cdesc0.num_views
@@ -3880,34 +3984,50 @@ class SinogramMashingOperator(LinearOperator):
             np.arange(self._V_c), np.arange(self._R_c), indexing="ij"
         )
         tflat_c = (r_c * self._V_c + v_c).astype(np.int64)  # radial-major flat
+        # Every unordered coarse crystal pair occurs exactly once in the coarse
+        # descriptor.  ``orient`` records whether a fine LOR's (start, end)
+        # crystals map onto the coarse bin's (start, end) crystals (+1, "same"
+        # orientation) or onto its (end, start) crystals (-1, "reversed").
         pair2t = np.full((K_c, K_c), -1, dtype=np.int64)
         pair2t[cstart.ravel(), cend.ravel()] = tflat_c.ravel()
         pair2t[cend.ravel(), cstart.ravel()] = tflat_c.ravel()
+        orient = np.zeros((K_c, K_c), dtype=np.int8)
+        orient[cstart.ravel(), cend.ravel()] = 1
+        orient[cend.ravel(), cstart.ravel()] = -1
 
         degenerate = cs_in == ce_in
-        t_grid = np.where(
-            degenerate,
-            -1,
-            pair2t[np.clip(cs_in, 0, K_c - 1), np.clip(ce_in, 0, K_c - 1)],
-        )
+        cs_cl = np.clip(cs_in, 0, K_c - 1)
+        ce_cl = np.clip(ce_in, 0, K_c - 1)
+        t_grid = np.where(degenerate, -1, pair2t[cs_cl, ce_cl])
+        o_grid = np.where(degenerate | (t_grid < 0), 0, orient[cs_cl, ce_cl])
         # fine transaxial flat index = radial * V_f + view  -> reorder [v, r] grid
         target_t = t_grid.T.reshape(-1).astype(np.int64)
-        idx_t, mask_t, mult_t, maxm_t = _grouped_gather_index(target_t, self._n_t_c)
+        o_flat = o_grid.T.reshape(-1)
+        target_t_same = np.where(o_flat == 1, target_t, -1)
+        target_t_rev = np.where(o_flat == -1, target_t, -1)
 
         # ---- axial: fine plane -> coarse plane ----
+        # The coarse plane follows the coarse LOR's start/end: for the "same"
+        # orientation the fine start ring maps to the coarse start ring, for the
+        # "reversed" orientation to the coarse end ring.  ``ringpair2plane`` is
+        # the (start ring, end ring) -> plane table of the span-1 coarse
+        # descriptor (both orders of every ring pair are planes of their own).
         cstart_p = np.asarray(to_numpy_array(cdesc.start_plane_index)).astype(np.int64)
         cend_p = np.asarray(to_numpy_array(cdesc.end_plane_index)).astype(np.int64)
         ringpair2plane = np.full((nrings_c, nrings_c), -1, dtype=np.int64)
-        plane_ids = np.arange(cstart_p.shape[0])
-        ringpair2plane[cstart_p, cend_p] = plane_ids
-        ringpair2plane[cend_p, cstart_p] = plane_ids
-        s_ring = np.asarray(to_numpy_array(ld.start_plane_index)).astype(np.int64)
-        e_ring = np.asarray(to_numpy_array(ld.end_plane_index)).astype(np.int64)
-        target_a = ringpair2plane[
-            np.clip(s_ring // M, 0, nrings_c - 1),
-            np.clip(e_ring // M, 0, nrings_c - 1),
-        ].astype(np.int64)
-        idx_a, mask_a, mult_a, maxm_a = _grouped_gather_index(target_a, self._P_c)
+        ringpair2plane[cstart_p, cend_p] = np.arange(cstart_p.shape[0])
+        s_ring_c = np.clip(
+            np.asarray(to_numpy_array(ld.start_plane_index)).astype(np.int64) // M,
+            0,
+            nrings_c - 1,
+        )
+        e_ring_c = np.clip(
+            np.asarray(to_numpy_array(ld.end_plane_index)).astype(np.int64) // M,
+            0,
+            nrings_c - 1,
+        )
+        target_a_same = ringpair2plane[s_ring_c, e_ring_c].astype(np.int64)
+        target_a_rev = ringpair2plane[e_ring_c, s_ring_c].astype(np.int64)
 
         # ---- store everything as xp arrays ----
         def f32(a):
@@ -3916,18 +4036,41 @@ class SinogramMashingOperator(LinearOperator):
         def i(a):
             return xp.asarray(a, device=dev)
 
-        self._idx_t = i(idx_t.reshape(-1))
-        self._mask_t = f32(mask_t)
-        self._maxm_t = maxm_t
-        self._idx_a = i(idx_a.reshape(-1))
-        self._mask_a = f32(mask_a)
-        self._maxm_a = maxm_a
+        groups = []
+        mult_t = np.zeros(self._n_t_c, dtype=np.int64)
+        mult_a = None
+        for tt, ta in ((target_t_same, target_a_same), (target_t_rev, target_a_rev)):
+            if not np.any(tt >= 0):
+                continue  # e.g. no reversed bins (always the case for N=1)
+            idx_t, mask_t, m_t, maxm_t = _grouped_gather_index(tt, self._n_t_c)
+            idx_a, mask_a, m_a, maxm_a = _grouped_gather_index(ta, self._P_c)
+            if mult_a is None:
+                mult_a = m_a
+            elif not np.array_equal(mult_a, m_a):  # pragma: no cover
+                # cannot happen for a span-1 michelogram (symmetric in the
+                # ring difference); guard the separable multiplicity below
+                raise RuntimeError("inconsistent axial multiplicities")
+            mult_t = mult_t + m_t
+            groups.append(
+                dict(
+                    reversed=tt is target_t_rev,
+                    idx_t=i(idx_t.reshape(-1)),
+                    mask_t=f32(mask_t),
+                    maxm_t=maxm_t,
+                    idx_a=i(idx_a.reshape(-1)),
+                    mask_a=f32(mask_a),
+                    maxm_a=maxm_a,
+                    target_t_clamped=i(np.clip(tt, 0, None)),
+                    valid_t=f32((tt >= 0).astype(np.float32)),
+                    target_a_clamped=i(np.clip(ta, 0, None)),
+                    valid_a=f32((ta >= 0).astype(np.float32)),
+                )
+            )
+        if mult_a is None:  # pragma: no cover - defensive
+            mult_a = np.zeros(self._P_c, dtype=np.int64)
+        self._groups = groups
 
-        self._target_t_clamped = i(np.clip(target_t, 0, None))
-        self._valid_t = f32((target_t >= 0).astype(np.float32))
-        self._target_a_clamped = i(np.clip(target_a, 0, None))
-        self._valid_a = f32((target_a >= 0).astype(np.float32))
-
+        # each coarse (transaxial, plane) bin collects mult_t * mult_a fine bins
         inv_t = np.where(mult_t > 0, 1.0 / np.maximum(mult_t, 1), 0.0)
         inv_a = np.where(mult_a > 0, 1.0 / np.maximum(mult_a, 1), 0.0)
         self._inv_t = f32(inv_t)
@@ -3958,6 +4101,19 @@ class SinogramMashingOperator(LinearOperator):
             perm = perm + [3]
         return tuple(perm), tuple(int(j) for j in np.argsort(perm))
 
+    def _average_weights(self, arr: Array) -> Array:
+        """multiply a (n_t_c, P_c[, tof]) array by 1 / multiplicity"""
+        xp = self._xp
+        sh_t = [1] * arr.ndim
+        sh_t[0] = self._n_t_c
+        sh_a = [1] * arr.ndim
+        sh_a[1] = self._P_c
+        return (
+            arr
+            * xp.reshape(self._inv_t, tuple(sh_t))
+            * xp.reshape(self._inv_a, tuple(sh_a))
+        )
+
     def _apply(self, x: Array) -> Array:
         xp = self._xp
         has_tof = self._num_tof_bins is not None
@@ -3966,25 +4122,24 @@ class SinogramMashingOperator(LinearOperator):
         tail = (xc.shape[3],) if has_tof else ()
         xc = xp.reshape(xc, (self._R_f * self._V_f, self._P_f) + tail)
 
-        # transaxial sum along axis 0
-        t = _masked_gather_sum(
-            xp, xc, self._idx_t, self._mask_t, self._n_t_c, self._maxm_t, 0
-        )
-        if self._mode == "average":
-            sh = [1] * t.ndim
-            sh[0] = self._n_t_c
-            t = t * xp.reshape(self._inv_t, tuple(sh))
+        out = None
+        for g in self._groups:
+            # transaxial sum along axis 0, then axial sum along axis 1
+            t = _masked_gather_sum(
+                xp, xc, g["idx_t"], g["mask_t"], self._n_t_c, g["maxm_t"], 0
+            )
+            a = _masked_gather_sum(
+                xp, t, g["idx_a"], g["mask_a"], self._P_c, g["maxm_a"], 1
+            )
+            if has_tof and g["reversed"]:
+                # the coarse LOR runs end -> start of these fine LORs
+                a = xp.flip(a, axis=2)
+            out = a if out is None else out + a
 
-        # axial sum along axis 1
-        a = _masked_gather_sum(
-            xp, t, self._idx_a, self._mask_a, self._P_c, self._maxm_a, 1
-        )
         if self._mode == "average":
-            sh = [1] * a.ndim
-            sh[1] = self._P_c
-            a = a * xp.reshape(self._inv_a, tuple(sh))
+            out = self._average_weights(out)
 
-        out = xp.reshape(a, (self._R_c, self._V_c, self._P_c) + tail)
+        out = xp.reshape(out, (self._R_c, self._V_c, self._P_c) + tail)
         return xp.permute_dims(out, inv_perm)
 
     def _adjoint(self, y: Array) -> Array:
@@ -3996,19 +4151,18 @@ class SinogramMashingOperator(LinearOperator):
         yc = xp.reshape(yc, (self._n_t_c, self._P_c) + tail)
 
         if self._mode == "average":
-            sh = [1] * yc.ndim
-            sh[1] = self._P_c
-            yc = yc * xp.reshape(self._inv_a, tuple(sh))
-        # scatter axial (axis 1): coarse plane -> fine plane
-        b = _scatter(xp, yc, self._target_a_clamped, self._valid_a, 1)
-        if self._mode == "average":
-            sh = [1] * b.ndim
-            sh[0] = self._n_t_c
-            b = b * xp.reshape(self._inv_t, tuple(sh))
-        # scatter transaxial (axis 0): coarse transaxial bin -> fine (view, radial)
-        b = _scatter(xp, b, self._target_t_clamped, self._valid_t, 0)
+            yc = self._average_weights(yc)
 
-        out = xp.reshape(b, (self._R_f, self._V_f, self._P_f) + tail)
+        out = None
+        for g in self._groups:
+            yg = xp.flip(yc, axis=2) if (has_tof and g["reversed"]) else yc
+            # scatter axial (axis 1): coarse plane -> fine plane
+            b = _scatter(xp, yg, g["target_a_clamped"], g["valid_a"], 1)
+            # scatter transaxial (axis 0): coarse transaxial bin -> fine (view, radial)
+            b = _scatter(xp, b, g["target_t_clamped"], g["valid_t"], 0)
+            out = b if out is None else out + b
+
+        out = xp.reshape(out, (self._R_f, self._V_f, self._P_f) + tail)
         return xp.permute_dims(out, inv_perm)
 
     def norm(

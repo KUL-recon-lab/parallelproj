@@ -412,10 +412,32 @@ def build_bin_to_class(
     -------
     np.ndarray, shape (num_bins,), dtype int64
         Inverse map: element ``i`` is the class index that contains bin ``i``.
+
+    Raises
+    ------
+    ValueError
+        If the classes do not partition ``[0, num_bins)``: a bin in no class,
+        a bin in more than one class, or an index out of range.
     """
-    bin_to_class = np.empty(num_bins, dtype=np.int64)
+    bin_to_class = np.full(num_bins, -1, dtype=np.int64)
     for cls_idx, indices in enumerate(class_indices):
+        indices = np.asarray(indices, dtype=np.int64)
+        if np.any((indices < 0) | (indices >= num_bins)):
+            raise ValueError(
+                f"class {cls_idx} contains bin indices outside [0, {num_bins})"
+            )
+        if np.any(bin_to_class[indices] >= 0):
+            raise ValueError(
+                f"class {cls_idx} contains bins that belong to another class"
+            )
         bin_to_class[indices] = cls_idx
+    uncovered = np.flatnonzero(bin_to_class < 0)
+    if uncovered.size > 0:
+        raise ValueError(
+            f"{uncovered.size} of {num_bins} bins belong to no class (first: "
+            f"{uncovered[:10].tolist()}); were the classes built for the same "
+            "descriptor (e.g. the same max ring difference)?"
+        )
     return bin_to_class
 
 

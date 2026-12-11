@@ -422,6 +422,17 @@ def test_build_bin_to_class_roundtrip(xp: ModuleType, dev: str) -> None:
         np.testing.assert_array_equal(np.sort(recovered), np.sort(indices))
 
 
+def test_build_bin_to_class_rejects_non_partitions(xp: ModuleType, dev: str) -> None:
+    """Uncovered bins, bins in two classes and out-of-range indices raise
+    instead of returning uninitialised memory."""
+    with pytest.raises(ValueError, match="belong to no class"):
+        build_bin_to_class([np.array([0, 1]), np.array([2])], 5)
+    with pytest.raises(ValueError, match="another class"):
+        build_bin_to_class([np.array([0, 1]), np.array([1, 2])], 3)
+    with pytest.raises(ValueError, match="outside"):
+        build_bin_to_class([np.array([0, 1, 3])], 3)
+
+
 def test_build_bin_to_class_shape(xp: ModuleType, dev: str) -> None:
     """Output has shape (num_bins,) and dtype int64."""
     class_indices = build_view_class_indices(16, 4)
