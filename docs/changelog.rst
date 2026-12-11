@@ -95,6 +95,11 @@ New features
   full width at half maximum of the response profiles instead, and
   :func:`.axial_weight_for_isotropic_resolution` chooses the weight of the
   axial prior pairs for the same resolution along z as transaxially.
+  Resolution models of the scanner: :func:`.doi_radial_kernel` (radial
+  kernel matrix of the depth-of-interaction (parallax) blurring of crystals
+  without DOI measurement, plus an optional Gaussian, for
+  :class:`.SinogramResolutionOperator`), :func:`.mean_interaction_depth`
+  and :func:`.sinogram_radial_positions`.
 
 - **Tabulated TOF kernels and per-LOR TOF parameters.** (`#166
   <https://github.com/KUL-recon-lab/parallelproj/issues/166>`_)
@@ -475,12 +480,18 @@ Documentation
   resolution in x, y and z.  The resolution is predicted and measured with
   probes at twelve positions, also with :math:`\kappa` and the direction
   factors from noisy data (the same resolution as with noise-free data), and
-  the approach is discussed against post-smoothed MLEM, with a rule of thumb
-  for which targets are reachable relative to the scanner resolution.  The
-  scanner, phantom, OSEM, the L-BFGS-B MAP solver, the probes and the
-  figures are in ``07_resolution/utils.py``.  Not executed on Read the Docs
-  (on a GPU about 5 minutes for the brain scanner, 25 for the body scanner;
-  hours on a CPU).
+  the approach is discussed, with a rule of thumb for which targets are
+  reachable relative to the worst scanner resolution in the object.  The
+  scanner has a shift-variant resolution model (an 800 mm ring with 12 mm
+  deep crystals: an image-based Gaussian and a sinogram-based parallax
+  kernel, about 2 mm at the centre and 4 mm radially at the edge of the
+  torso) and the target is 6 mm.  The MAP design is compared with the
+  clinical approach, OSEM (20 subsets, 10 epochs) and a single Gaussian
+  filter matched at the centre, in resolution and noise: with these TOF data
+  OSEM is nearly converged, and both give about the same uniformity and
+  noise.  The scanner, phantom, OSEM, the preconditioned SVRG MAP solver,
+  the probes and the figures are in ``07_resolution/utils.py``.  Not
+  executed on Read the Docs (on a GPU a few minutes; hours on a CPU).
 
 - **Shorter documentation build.** (`#169
   <https://github.com/KUL-recon-lab/parallelproj/issues/169>`_) The six slowest
