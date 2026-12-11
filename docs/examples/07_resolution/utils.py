@@ -78,7 +78,7 @@ def map_svrg(A_sub, slices, prior, y, s, x_start, fov, num_epochs, seed=1):
     :func:`.diagonal_em_preconditioner`) is updated and a full gradient step
     is taken; the other updates use the variance-reduced gradient, with the
     subsets in random order.  Returns the image and the objective at the
-    anchors (it must decrease)."""
+    anchors and of the final image (it must decrease)."""
     xp = array_namespace(y)
     n = len(A_sub)
     nll = [NegPoissonLogL(y[sl]) for sl in slices]
@@ -101,6 +101,9 @@ def map_svrg(A_sub, slices, prior, y, s, x_start, fov, num_epochs, seed=1):
         for k in rng.permutation(n):
             g = g_full + n * (subset_gradient(k, x)[0] - g_anchor[k])
             x = xp.clip(x - p * (g + prior.gradient(x)), 0, None)
+    # objective of the final image (one forward projection)
+    d = sum(float(nll[k](A_sub[k](x) + s[slices[k]])) for k in range(n))
+    objective.append(d + float(prior(x)))
     return x, objective
 
 

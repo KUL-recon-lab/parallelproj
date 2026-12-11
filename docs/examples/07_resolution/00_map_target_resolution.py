@@ -611,7 +611,8 @@ for k, v in PROBE_VOX.items():
 # :math:`p = \tilde x / (A^T 1 + c(\tilde x) \tilde x)`
 # (:func:`.diagonal_em_preconditioner`) contains the separable majorizer
 # curvature :math:`c` of the prior: without it, the steps are far too large
-# where the prior dominates.  The objective at the anchors must decrease.
+# where the prior dominates.  The objective (printed at the anchors and at
+# the end) must decrease.
 # The probe responses need a well converged solution: the responses with
 # and without probes are differences of two reconstructions, and the high
 # frequencies converge last.
@@ -623,7 +624,7 @@ def map_reconstruction(prior, y_, s_, x_start):
     )
     rel = [(o - obj[-1]) / abs(obj[-1]) for o in obj]
     print(
-        "  objective at the anchors, relative to the last: "
+        "  objective at the anchors and at the end, relative to the end: "
         + " ".join(f"{r:.1e}" for r in rel)
     )
     return x
