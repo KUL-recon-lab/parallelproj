@@ -49,8 +49,8 @@ and
     for the MAP problem of the challenge, and its correction factors have
     no visible errors of the detector normalisation (section 6).  The
     PETRIC 2 versions of the phantom data sets have 10 to 100 times fewer
-    counts.  The helpers in `utils.py
-    <https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/examples/08_petric/utils.py>`_
+    counts.  The helpers in `petric_utils.py
+    <https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/examples/08_petric/petric_utils.py>`_
     (download it next to this file) read the data and convert the units.
 """
 
@@ -66,7 +66,7 @@ import numpy as np
 from parallelproj import to_numpy_array
 from parallelproj._examples_utils import suggest_array_backend_and_device
 
-from utils import load_petric_data, show_images
+from petric_utils import load_petric_data, show_images
 
 xp, dev = suggest_array_backend_and_device()
 
@@ -79,7 +79,7 @@ dataset_dir = Path(os.environ.get("PARALLELPROJ_PETRIC_DATASETDIR", "data/Siemen
 # 1. Read the data
 # ----------------
 #
-# ``load_petric_data`` (``utils.py``) reads the prompts, the
+# ``load_petric_data`` (``petric_utils.py``) reads the prompts, the
 # multiplicative factors and the additive term with
 # :func:`~parallelproj.io.interfile.read_projdata`, the images with
 # :func:`~parallelproj.io.interfile.read_image`, and sets up a

@@ -49,8 +49,8 @@ units), :ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py`
     This example needs a PETRIC data set and is **not run** when the
     documentation is built; see
     :ref:`sphx_glr_auto_examples_08_petric_00_petric_data.py` for the
-    download and the helpers in `utils.py
-    <https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/examples/08_petric/utils.py>`_;
+    download and the helpers in `petric_utils.py
+    <https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/examples/08_petric/petric_utils.py>`_;
     set ``dataset_dir`` below (or the environment variable
     ``PARALLELPROJ_PETRIC_DATASETDIR``) to the directory of your data set.
     An epoch takes seconds on a GPU and minutes on a CPU.
@@ -77,7 +77,7 @@ from parallelproj.functions import (
 )
 from parallelproj.operators import NeighbourDifference
 
-from utils import (
+from petric_utils import (
     gaussian_smooth,
     load_petric_data,
     petric_metrics,

@@ -1,14 +1,15 @@
 """Helpers for the resolution example.
 
-- reconstruction: :func:`osem` and :func:`map_lbfgsb` (preconditioned
-  L-BFGS-B MAP), independent of the phantom;
+- reconstruction: :func:`osem` and :func:`map_svrg` (preconditioned SVRG
+  MAP), independent of the phantom;
 - :class:`ResolutionPhantom`: a 3D TOF scanner (by default 24 rings, 11.5 cm
-  axial FOV), a torso phantom with arms, the forward model, simulated data,
-  the Fisher information of groups of views and probes;
+  axial FOV), a torso phantom with arms, the forward model (attenuation,
+  projector, shift-variant sinogram and image-based resolution models),
+  simulated data, the Fisher information of groups of views and probes;
 - figures: :func:`show_images`, :func:`show_resolution_per_axis`,
   :func:`show_responses` and :func:`show_profiles`.
 
-Not an example itself (sphinx-gallery ignores ``utils.py``).
+Not an example itself (sphinx-gallery ignores ``*_utils.py``).
 """
 
 from __future__ import annotations
@@ -20,7 +21,6 @@ from itertools import pairwise
 import matplotlib.pyplot as plt
 import numpy as np
 from array_api_compat import array_namespace, device
-from scipy.optimize import Bounds, minimize
 
 import parallelproj.operators
 import parallelproj.pet_lors
@@ -30,7 +30,12 @@ import parallelproj.tof
 from parallelproj import to_numpy_array
 from parallelproj._examples_utils import EXAMPLE_COLORS
 from parallelproj.functions import NegPoissonLogL, diagonal_em_preconditioner
-from parallelproj.resolution import approximate_fisher_diagonal
+from parallelproj.resolution import (
+    approximate_fisher_diagonal,
+    doi_radial_kernel,
+    mean_interaction_depth,
+    sinogram_radial_positions,
+)
 
 #: half width (voxels) of the box in which a probe response is measured
 LSF_BOX = 15
@@ -61,44 +66,45 @@ def osem(A_sub, slices, y, s, fov, epochs):
     return x
 
 
-def map_lbfgsb(A, prior, y, s, x_start, fov, num_eval):
-    """MAP reconstruction min_x D(A x + s; y) + prior(x), x >= 0 in the
-    (boolean) ``fov``, with the Poisson deviance D (:class:`.NegPoissonLogL`,
-    value and gradient).
+def map_svrg(A_sub, slices, prior, y, s, x_start, fov, num_epochs, seed=1):
+    """MAP reconstruction min_x sum_k D_k(A_k x + s_k; y_k) + prior(x),
+    x >= 0 in the (boolean) ``fov``, with the Poisson deviance D_k of the
+    subsets (forward models ``A_sub``, data ``slices``): preconditioned SVRG
+    with step size 1.
 
-    L-BFGS-B (SciPy) on u = x / d with d = sqrt(diagonal EM preconditioner at
-    x_start, data term and majorizer curvature of the prior), at most
-    ``num_eval`` evaluations (one forward and one back projection each).
-    Returns the image with the lowest objective."""
+    At the start of every second epoch (the anchor), all subset gradients are
+    stored, the diagonal preconditioner (EM preconditioner plus the
+    separable majorizer curvature of the prior,
+    :func:`.diagonal_em_preconditioner`) is updated and a full gradient step
+    is taken; the other updates use the variance-reduced gradient, with the
+    subsets in random order.  Returns the image and the objective at the
+    anchors and of the final image (it must decrease)."""
     xp = array_namespace(y)
-    dev = device(y)
-    fov_np = np_(fov) > 0
-    S = A.adjoint(xp.ones_like(y))
-    nll = NegPoissonLogL(y)  # evaluated on ybar = A x + s, summed in float64
-    d = np_(diagonal_em_preconditioner(x_start, S, prior, mask=fov))[fov_np]
-    d = np.sqrt(np.maximum(d, 1e-12 * d.max()))
-    best = [np.inf, x_start]
+    n = len(A_sub)
+    nll = [NegPoissonLogL(y[sl]) for sl in slices]
+    S = sum(Ak.adjoint(xp.ones_like(y[sl])) for Ak, sl in zip(A_sub, slices))
 
-    def fun(u):
-        z = np.zeros(fov_np.shape, dtype=np.float32)
-        z[fov_np] = d * u
-        x = xp.asarray(z, device=dev)
-        yb = A(x) + s
-        f = float(nll(yb)) + float(prior(x))
-        if f < best[0]:
-            best[:] = [f, x]
-        g = A.adjoint(nll.gradient(yb)) + prior.gradient(x)
-        return f, d * np_(g)[fov_np]
+    def subset_gradient(k, x):
+        yb = A_sub[k](x) + s[slices[k]]
+        return A_sub[k].adjoint(nll[k].gradient(yb)), float(nll[k](yb))
 
-    minimize(
-        fun,
-        np_(x_start)[fov_np] / d,
-        jac=True,
-        method="L-BFGS-B",
-        bounds=Bounds(0, np.inf),
-        options={"maxiter": num_eval, "maxfun": num_eval, "ftol": 0.0, "gtol": 0.0},
-    )
-    return best[1]
+    rng = np.random.default_rng(seed)
+    x = xp.where(fov, x_start, 0.0)
+    objective = []
+    for epoch in range(num_epochs):
+        if epoch % 2 == 0:  # anchor
+            g_anchor, d = zip(*(subset_gradient(k, x) for k in range(n)))
+            objective.append(sum(d) + float(prior(x)))
+            g_full = sum(g_anchor)
+            p = xp.where(fov, diagonal_em_preconditioner(x, S, prior, mask=fov), 0.0)
+            x = xp.clip(x - p * (g_full + prior.gradient(x)), 0, None)
+        for k in rng.permutation(n):
+            g = g_full + n * (subset_gradient(k, x)[0] - g_anchor[k])
+            x = xp.clip(x - p * (g + prior.gradient(x)), 0, None)
+    # objective of the final image (one forward projection)
+    d = sum(float(nll[k](A_sub[k](x) + s[slices[k]])) for k in range(n))
+    objective.append(d + float(prior(x)))
+    return x, objective
 
 
 # --- phantoms ---------------------------------------------------------------
@@ -205,11 +211,15 @@ PHANTOMS = {"torso": torso_phantom, "head": head_phantom}
 class ResolutionPhantom:
     """Scanner, torso phantom, forward model and noise-free data.
 
-    - scanner: ``radius_mm`` (default 300 mm), modules of 64 mm (28 at the
-      default radius) with LOR endpoints (crystals) every
-      ``crystal_pitch_mm`` (default 16/3 mm: 12 per module, 336 per ring), ``num_rings`` rings of ``ring_spacing_mm`` (default 24 x 5 mm:
-      11.5 cm between the first and last ring centre), ring differences up
-      to ``max_ring_difference``, TOF with ``tof_ps`` FWHM (0: non-TOF);
+    - scanner: detector face at ``radius_mm`` (default 400 mm), modules of
+      64 mm (37 at the default radius) with crystals every
+      ``crystal_pitch_mm`` (default 16/3 mm: 12 per module, 444 per ring) of
+      depth ``crystal_depth_mm`` (default 12 mm, LYSO: attenuation
+      ``crystal_mu`` = 0.087 / mm), ``num_rings`` rings of
+      ``ring_spacing_mm`` (default 24 x 5 mm: 11.5 cm between the first and
+      last ring centre), ring differences up to ``max_ring_difference``, TOF
+      with ``tof_ps`` FWHM (0: non-TOF).  The LOR endpoints lie at the mean
+      depth of interaction (:func:`.mean_interaction_depth`);
     - image: isotropic voxels of ``voxel_mm``, covering the body
       transaxially and the scanner axially;
     - phantom (``phantom="torso"``, see :func:`torso_phantom`; or
@@ -220,8 +230,19 @@ class ResolutionPhantom:
       bone attenuation), a hot heart (activity 5, an ellipsoid), a liver
       (activity 2) below the lungs (ellipsoids ending at z = -50 mm), and a
       small spherical hot lesion (activity 4) at the lateral edge of a lung;
-    - forward model: attenuation x projector x Gaussian resolution model
-      (``res_fwhm_mm``), used for the data and the reconstruction;
+    - forward model :math:`A = M R_\\mathrm{sino} P R_\\mathrm{img}`
+      (attenuation, sinogram resolution model, projector, image resolution
+      model), used for the data and the reconstruction.  The image model is
+      a Gaussian of FWHM ``res_fwhm_mm`` (scalar or per axis; default 2 mm).
+      The sinogram model blurs every view along the radial axis with a
+      shift-variant kernel (:func:`.doi_radial_kernel`): the depth of
+      interaction (parallax) blurring, which grows towards the edge of the
+      FOV, and a Gaussian of ``sino_fwhm_mm`` (default 1.2 mm; narrower than
+      the radial bins, it mainly smooths the parallax distribution).
+      Together about 2 mm FWHM in x, y and z at the centre and about 4 mm
+      radially at the edge of the torso: an optimistic scanner, see the
+      example.  ``crystal_depth_mm=0`` and ``sino_fwhm_mm=0`` give a
+      shift-invariant image model alone;
     - contamination: scatter (35 % of the trues, the attenuated projection of
       the activity smoothed with 80 mm) and randoms (10 % of the mean
       trues); everything scaled to ``counts`` expected counts (``ybar``).
@@ -234,9 +255,12 @@ class ResolutionPhantom:
         *,
         voxel_mm=2.0,
         tof_ps=200.0,
-        res_fwhm_mm=4.0,
+        res_fwhm_mm=2.0,
+        sino_fwhm_mm=1.2,
+        crystal_depth_mm=12.0,
+        crystal_mu=0.087,
         crystal_pitch_mm=16 / 3,
-        radius_mm=300.0,
+        radius_mm=400.0,
         counts=3e7,
         num_rings=24,
         ring_spacing_mm=5.0,
@@ -254,8 +278,15 @@ class ResolutionPhantom:
             )
         if radius_mm < 1.1 * r_obj:
             raise ValueError(f"the radius must be at least {1.1 * r_obj:.0f} mm")
-        # modules of 64 mm crystals (sides of about 68 mm: 28 at 300 mm)
+        # modules of 64 mm crystals (sides of about 68 mm: 37 at 400 mm)
         n_mod = round(math.pi / math.atan(33.8 / radius_mm))
+        # LOR endpoints at the mean depth of interaction
+        self.depth_mm = (
+            mean_interaction_depth(crystal_depth_mm, crystal_mu)
+            if crystal_depth_mm > 0
+            else 0.0
+        )
+        r_ep = radius_mm + self.depth_mm
         n_side = max(1, round(64.0 / crystal_pitch_mm))
         self.voxel_size = (voxel_mm,) * 3
         self.img_shape = (
@@ -266,14 +297,15 @@ class ResolutionPhantom:
         scanner = parallelproj.pet_scanners.RegularPolygonPETScannerGeometry(
             xp,
             dev,
-            radius=radius_mm,
+            radius=r_ep,
             num_sides=n_mod,
             num_lor_endpoints_per_side=n_side,
             lor_spacing=64.0 / n_side,
             ring_positions=xp.linspace(-z_ring, z_ring, num_rings, device=dev),
             symmetry_axis=2,
         )
-        # radial bins: only those through the body
+        # radial bins: only those through the body, plus 20 mm for the
+        # parallax blurring towards larger |s|
         n_end = n_mod * n_side
         r_bin = math.pi * radius_mm / n_end
         lor_desc = parallelproj.pet_lors.RegularPolygonPETLORDescriptor(
@@ -281,7 +313,7 @@ class ResolutionPhantom:
             parallelproj.pet_lors.Michelogram(
                 num_rings, max_ring_difference=max_ring_difference, span=1
             ),
-            radial_trim=int((n_end - 2 * r_obj / r_bin) / 2),
+            radial_trim=int((n_end - 2 * (r_obj + 20.0) / r_bin) / 2),
             sinogram_order=parallelproj.pet_lors.SinogramSpatialAxisOrder.RVP,
         )
         proj = parallelproj.projectors.RegularPolygonPETProjector(
@@ -315,7 +347,15 @@ class ResolutionPhantom:
                 sigma_tof=sigma_tof,
             )
         self.data_shape = proj.out_shape
+        self.res_fwhm_mm = (
+            (float(res_fwhm_mm),) * 3
+            if np.isscalar(res_fwhm_mm)
+            else tuple(float(f) for f in res_fwhm_mm)
+        )
         self._res_model = self.gaussian_filter(res_fwhm_mm)
+        self._sino_kernel = self._radial_kernel(
+            lor_desc, radius_mm, r_ep, crystal_depth_mm, crystal_mu, sino_fwhm_mm
+        )
         self.A = self._system_model(proj, att_sino)
         self.proj, self._att = proj, att_sino
 
@@ -332,17 +372,65 @@ class ResolutionPhantom:
         self.s = self.scale * s
         self.ybar = self.scale * trues + self.s
 
+    def _radial_kernel(self, lor_desc, r_face, r_ep, depth, mu, fwhm):
+        """radial sinogram kernel (``None``: no sinogram model); sets
+        ``self.s_rad`` (radial positions, mm) and ``self.sino_kernel`` (NumPy)"""
+        s = sinogram_radial_positions(lor_desc).mean(axis=0)
+        self.s_rad, self.sino_kernel = s, None
+        if depth <= 0 and fwhm <= 0:
+            return None
+        sigma = fwhm / FWHM_TO_SIGMA
+        if depth > 0:
+            k = doi_radial_kernel(s, r_face, r_ep, depth, mu, sigma=sigma)
+        else:
+            k = np.exp(-0.5 * ((s[:, None] - s[None, :]) / max(sigma, 1e-6)) ** 2)
+            k /= k.sum(axis=0, keepdims=True)
+        self.sino_kernel = k
+        return self.xp.asarray(k.astype(np.float32), device=self.dev)
+
     def _system_model(self, p, att):
         xp = self.xp
         att_values = (
             xp.broadcast_to(xp.expand_dims(att, axis=-1), p.out_shape) if p.tof else att
         )
-        return parallelproj.operators.CompositeLinearOperator(
-            (
-                parallelproj.operators.ElementwiseMultiplicationOperator(att_values),
-                p,
-                self._res_model,
+        ops = [parallelproj.operators.ElementwiseMultiplicationOperator(att_values)]
+        if self._sino_kernel is not None:
+            ops.append(
+                parallelproj.pet_lors.SinogramResolutionOperator(
+                    p.lor_descriptor,
+                    radial_kernel=self._sino_kernel,
+                    views=p.views,
+                    num_tof_bins=p.tof_parameters.num_tofbins if p.tof else None,
+                )
             )
+        return parallelproj.operators.CompositeLinearOperator(
+            (*ops, p, self._res_model)
+        )
+
+    def system_resolution(self, r_mm):
+        """approximate FWHM (mm) of the system at the distance ``r_mm``
+        from the axis: radial, tangential (transaxial) and axial.
+
+        From the variances of the image Gaussian and of the radial sinogram
+        kernel at :math:`s = r` (radial) and :math:`s = 0` (tangential; the
+        tangential direction is measured by the LORs through the axis
+        direction of the point, i.e. at small :math:`|s|`)."""
+        var_img = [(f / FWHM_TO_SIGMA) ** 2 for f in self.res_fwhm_mm]
+        r_mm = np.atleast_1d(np.asarray(r_mm, dtype=np.float64))
+        if self.sino_kernel is None:
+            var_r = var_t = np.zeros_like(r_mm)
+        else:
+            k, s = self.sino_kernel, self.s_rad
+            w = k.sum(axis=0)
+            mean = k.T @ s / w
+            var = k.T @ s**2 / w - mean**2
+            order = np.argsort(s)
+            var_r = np.interp(r_mm, s[order], var[order])
+            var_t = np.full_like(r_mm, np.interp(0.0, s[order], var[order]))
+        return (
+            FWHM_TO_SIGMA * np.sqrt(var_img[0] + var_r),
+            FWHM_TO_SIGMA * np.sqrt(var_img[1] + var_t),
+            np.full_like(r_mm, FWHM_TO_SIGMA * math.sqrt(var_img[2])),
         )
 
     def gaussian_filter(self, fwhm_mm):
@@ -468,7 +556,11 @@ def show_resolution_per_axis(measured, pred, target_fwhm_mm):
         ax.axhline(target_fwhm_mm, color="0.5", lw=1, ls="--")
         ax.set_xticks(pos, names, rotation=45, ha="right")
         ax.set_title(f"resolution along {lab}")
-    axs[0].set_ylim(target_fwhm_mm - 1.5, target_fwhm_mm + 1.5)
+    vals = [v for m in (pred, *measured.values()) for r in m.values() for v in r]
+    axs[0].set_ylim(
+        min(target_fwhm_mm - 1.5, min(vals) - 0.3),
+        max(target_fwhm_mm + 1.5, max(vals) + 0.3),
+    )
     axs[0].set_ylabel("resolution (mm)")
     axs[0].legend(fontsize="small")
     return fig
