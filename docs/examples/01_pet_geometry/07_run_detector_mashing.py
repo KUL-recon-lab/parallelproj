@@ -345,8 +345,9 @@ viewers.append(
 
 # %%
 # Interior bins combine 64 fine LORs.  The outermost radial bins combine
-# fewer, and the planes with the largest coarse ring difference (highest
-# plane indices) only about 10, because they are only partially filled.
+# fewer, and the planes with the largest coarse ring difference (segments
+# +/-3, the highest plane indices) only 16, because they are only partially
+# filled.
 
 # %%
 # 9. Fast coarse projector vs. the exact mashed model
@@ -422,7 +423,7 @@ viewers.append(
 
 # %%
 # The exact and fast sinograms look almost the same (relative difference of
-# about 10 %).  The difference is concentrated in the bins with the highest
+# about 4 %).  The difference is concentrated in the bins with the highest
 # activity, where the exact model is mostly lower than the fast one.
 
 # %%

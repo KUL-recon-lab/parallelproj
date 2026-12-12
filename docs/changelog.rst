@@ -34,6 +34,10 @@ signature changes are new optional arguments.  The following changes of
   ``cupy.cuda.Device().synchronize()``) before reading the clock.
 - The TOF unlisting helpers and ``show_tof_bins`` accept only a scalar
   ``tofcenter_offset`` (``NotImplementedError`` for the new per-LOR offsets).
+- ``RegularPolygonPETLORDescriptor`` rejects an odd number of LOR endpoints
+  per ring and a negative ``radial_trim`` (``ValueError``), and the mashing
+  and axial compression operators give different (corrected) results, see
+  *Bug fixes*.
 - **Deprecated** (still working, with a ``DeprecationWarning``):
   ``C2Function.hessian_diag_vec_prod`` (use
   :meth:`.C2Function.hessian_vec_prod`) and subclasses implementing
@@ -346,6 +350,37 @@ New features
   majorizer), diagonal preconditioners (floor, mask) and convergent subset
   algorithms (SVRG, SAGA-EM, sEM-VR) with their costs, plus a one-page
   checklist.
+
+Bug fixes
+~~~~~~~~~
+
+- **``SinogramMashingOperator`` put oblique planes into the mirror segment**
+  (`#227 <https://github.com/KUL-recon-lab/parallelproj/issues/227>`_): the
+  fine ring pair ``(s, e)`` went to the coarse plane ``(e // M, s // M)``, so
+  even ``transaxial_factor = axial_factor = 1`` was not the identity.  The
+  coarse plane now follows the orientation of the coarse LOR (``(s // M,
+  e // M)``, or ``(e // M, s // M)`` for the few transaxial bins whose coarse
+  LOR runs the other way), and for those bins the TOF axis is reversed.
+  Mashed sinograms of axially non-uniform objects change; in the
+  detector-mashing example the difference between the exact mashed model and
+  the coarse projector drops from about 10 % to about 4 %.
+- **Companion descriptors keep the sinogram layout** (#227):
+  ``SinogramAxialCompressionOperator.out_lor_descriptor`` and
+  ``SinogramMashingOperator.coarse_lor_descriptor`` dropped
+  ``lor_endpoint_order`` and ``view0_shift``, so projectors built on them did
+  not match the compressed / mashed data (rotated views, reversed TOF bins).
+- **Axial compression of a segment-restricted span-1 sinogram** (#227) gave
+  NaN in ``mode="average"`` and an infinite ``norm()``.  The output now keeps
+  only the target segments that the input fills; partially filled target
+  segments raise a ``ValueError`` that names the span-1 segments to select.
+- **``build_bin_to_class``** (#227) returned uninitialised memory for bins in
+  no class; it now raises ``ValueError`` unless the classes partition the
+  bins.
+- **``RegularPolygonPETLORDescriptor`` validation** (#227): an odd number of
+  LOR endpoints per ring (which produced zero-length LORs and left others
+  out) and a negative ``radial_trim`` now raise ``ValueError``; an odd number
+  of polygon sides warns (the central radial bin does not pass through the
+  centre and the radial sinogram symmetries do not hold).
 
 Changes
 ~~~~~~~

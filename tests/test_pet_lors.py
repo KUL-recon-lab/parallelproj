@@ -1692,7 +1692,10 @@ def test_sinogram_mashing_operator(xp: ModuleType, dev: str) -> None:
     ce = to_numpy_array(mash.coarse_scanner.all_lor_endpoints).reshape(nrings_c, Kc, 3)
     assert _np.max(_np.abs(ce - acc)) < 1e-3
 
-    # TOF pass-through: each TOF slice is mashed independently
+    # TOF: the TOF axis is mashed like a spatial sinogram, except that it is
+    # reversed for fine LORs whose coarse LOR runs the other way (see
+    # test_sinogram_mashing_lor_geometry); TOF-symmetric data are therefore
+    # mashed slice by slice, and the TOF sum equals the non-TOF mash
     mt = ppl.SinogramMashingOperator(
         fine, transaxial_factor=N, axial_factor=M, mode="sum", num_tof_bins=4
     )
@@ -1702,8 +1705,92 @@ def test_sinogram_mashing_operator(xp: ModuleType, dev: str) -> None:
         rng.uniform(0.0, 1.0, mt.in_shape).astype(_np.float64), device=dev
     )
     yt = mt(xt)
+    assert float(xp.max(xp.abs(xp.sum(yt, axis=-1) - mash(xp.sum(xt, axis=-1))))) < 1e-9
+    xs = xt + xp.flip(xt, axis=-1)  # TOF-symmetric
+    ys = mt(xs)
     for t in range(4):
-        assert float(xp.max(xp.abs(yt[..., t] - mash(xt[..., t])))) < 1e-9
+        assert float(xp.max(xp.abs(ys[..., t] - mash(xs[..., t])))) < 1e-9
+
+
+def _lor_vectors_and_midpoints(lor_desc):
+    import numpy as _np
+
+    xs, xe = lor_desc.get_lor_coordinates()
+    xs = _np.asarray(to_numpy_array(xs), dtype=_np.float64)
+    xe = _np.asarray(to_numpy_array(xe), dtype=_np.float64)
+    return xe - xs, 0.5 * (xs + xe)
+
+
+@pytest.mark.parametrize("order", list(ppl.LOREndpointOrder))
+@pytest.mark.parametrize("N, M", [(1, 1), (2, 1), (1, 2), (2, 2), (4, 2)])
+def test_sinogram_mashing_lor_geometry(
+    xp: ModuleType, dev: str, order: ppl.LOREndpointOrder, N: int, M: int
+) -> None:
+    """Every fine LOR goes to the coarse LOR whose virtual detectors contain its
+    two endpoints, *with the right start/end orientation*.
+
+    The coarse endpoints are the averages of the fine ones, so averaging the
+    fine LOR vectors ``xend - xstart`` that map to a coarse bin gives exactly
+    the coarse LOR vector -- provided that fine LORs whose coarse LOR runs the
+    other way are counted with the opposite sign.  Feeding the LOR vector as
+    an antisymmetric two-bin "TOF profile" ``(v, -v)`` does exactly that,
+    because the TOF axis is reversed for those LORs.  This checks the plane
+    (segment) map, the transaxial map and the TOF orientation at once; the
+    midpoints check the map without the orientation.
+    """
+    import numpy as _np
+
+    scanner = pps.RegularPolygonPETScannerGeometry(
+        xp, dev, radius=100.0, num_sides=6, num_lor_endpoints_per_side=4,
+        lor_spacing=4.0,
+        ring_positions=xp.asarray([0.0, 10.0, 20.0, 30.0], dtype=xp.float32, device=dev),
+        symmetry_axis=2,
+    )
+    for sinogram_order in (ppl.SinogramSpatialAxisOrder.RVP, ppl.SinogramSpatialAxisOrder.PVR):
+        fine = ppl.RegularPolygonPETLORDescriptor(
+            scanner, radial_trim=0, sinogram_order=sinogram_order,
+            lor_endpoint_order=order, view0_shift=3,
+        )
+        v_f, mid_f = _lor_vectors_and_midpoints(fine)
+        op = ppl.SinogramMashingOperator(fine, N, M, mode="average", num_tof_bins=2)
+        op3 = ppl.SinogramMashingOperator(fine, N, M, mode="average")
+        cdesc = op.coarse_lor_descriptor
+        assert cdesc.lor_endpoint_order is order
+        v_c, mid_c = _lor_vectors_and_midpoints(cdesc)
+        for c in range(3):
+            x = _np.stack([v_f[..., c], -v_f[..., c]], axis=-1)
+            y = to_numpy_array(op(xp.asarray(x, device=dev)))
+            assert _np.max(_np.abs(y[..., 0] - v_c[..., c])) < 1e-3
+            assert _np.max(_np.abs(y[..., 1] + v_c[..., c])) < 1e-3
+            ym = to_numpy_array(op3(xp.asarray(mid_f[..., c], device=dev)))
+            assert _np.max(_np.abs(ym - mid_c[..., c])) < 1e-3
+
+
+def test_sinogram_mashing_identity(xp: ModuleType, dev: str) -> None:
+    """N = M = 1 is the identity, also for END_START, view0_shift and TOF."""
+    import numpy as _np
+
+    scanner = pps.RegularPolygonPETScannerGeometry(
+        xp, dev, radius=100.0, num_sides=6, num_lor_endpoints_per_side=4,
+        lor_spacing=4.0,
+        ring_positions=xp.asarray([0.0, 10.0, 20.0], dtype=xp.float32, device=dev),
+        symmetry_axis=2,
+    )
+    rng = _np.random.default_rng(1)
+    for order in ppl.LOREndpointOrder:
+        fine = ppl.RegularPolygonPETLORDescriptor(
+            scanner, radial_trim=0, lor_endpoint_order=order, view0_shift=5
+        )
+        for num_tof_bins in (None, 3):
+            op = ppl.SinogramMashingOperator(fine, 1, 1, num_tof_bins=num_tof_bins)
+            assert op.in_shape == op.out_shape
+            x = xp.asarray(rng.uniform(size=op.in_shape), device=dev)
+            assert float(xp.max(xp.abs(op(x) - x))) == 0.0
+        xs_f, xe_f = fine.get_lor_coordinates()
+        xs_c, xe_c = op.coarse_lor_descriptor.get_lor_coordinates()
+        assert op.coarse_lor_descriptor.view0_shift == 5
+        assert float(xp.max(xp.abs(xs_f - xs_c))) < 1e-4
+        assert float(xp.max(xp.abs(xe_f - xe_c))) < 1e-4
 
 
 def test_sinogram_mashing_auto_coarse_radial_trim(xp: ModuleType, dev: str) -> None:
@@ -2397,3 +2484,89 @@ def test_sinogram_segment_selection_operator(xp: ModuleType, dev: str) -> None:
     assert sel_tof.num_tof_bins == 5
     assert "TOF" in str(sel_tof)
     assert sel_tof.adjointness_test(xp, dev)
+
+
+def test_sinogram_axial_compression_companion_layout(xp: ModuleType, dev: str) -> None:
+    """The companion descriptor keeps view0_shift and lor_endpoint_order: a
+    span-1 -> span-1 compression returns a descriptor with the input's LORs."""
+    scanner = pps.RegularPolygonPETScannerGeometry(
+        xp, dev, radius=65.0, num_sides=12, num_lor_endpoints_per_side=4,
+        lor_spacing=4.0, ring_positions=xp.asarray([0.0, 1.0, 2.0], device=dev),
+        symmetry_axis=2,
+    )
+    for order in ppl.LOREndpointOrder:
+        ld = ppl.RegularPolygonPETLORDescriptor(
+            scanner, radial_trim=1, lor_endpoint_order=order, view0_shift=3
+        )
+        comp = ppl.SinogramAxialCompressionOperator(ld, target_span=1)
+        out = comp.out_lor_descriptor
+        assert out.view0_shift == 3
+        assert out.lor_endpoint_order is order
+        xs_i, xe_i = ld.get_lor_coordinates()
+        xs_o, xe_o = out.get_lor_coordinates()
+        assert float(xp.max(xp.abs(xs_i - xs_o))) == 0.0
+        assert float(xp.max(xp.abs(xe_i - xe_o))) == 0.0
+
+
+def test_sinogram_axial_compression_restricted_segments(xp: ModuleType, dev: str) -> None:
+    """A segment-restricted span-1 input is compressed to the target segments
+    it fills completely; partially filled target segments raise."""
+    import numpy as _np
+
+    scanner = pps.RegularPolygonPETScannerGeometry(
+        xp, dev, radius=65.0, num_sides=12, num_lor_endpoints_per_side=4,
+        lor_spacing=4.0,
+        ring_positions=xp.asarray([0.0, 1.0, 2.0, 3.0], device=dev),
+        symmetry_axis=2,
+    )
+    full_mich = ppl.Michelogram(4, 3, span=1)
+    full = ppl.RegularPolygonPETLORDescriptor(scanner, full_mich, radial_trim=1)
+    restricted = ppl.RegularPolygonPETLORDescriptor(
+        scanner, full_mich.select_segments([-1, 0, 1]), radial_trim=1
+    )
+    rng = _np.random.default_rng(2)
+    x_full = xp.asarray(rng.uniform(size=full.spatial_sinogram_shape), device=dev)
+    keep = xp.asarray(restricted.michelogram.parent_plane_indices, device=dev)
+    x_restr = xp.take(x_full, keep, axis=full.plane_axis_num)
+
+    for mode in ("sum", "average"):
+        c_full = ppl.SinogramAxialCompressionOperator(full, target_span=3, mode=mode)
+        c_restr = ppl.SinogramAxialCompressionOperator(restricted, target_span=3, mode=mode)
+        seg = to_numpy_array(c_restr.out_lor_descriptor.plane_segment)
+        assert set(_np.unique(seg).tolist()) == {0}
+        y = c_restr(x_restr)
+        assert bool(xp.all(xp.isfinite(y)))
+        assert _np.isfinite(c_restr.norm(xp, dev))
+        # equals the segment-0 planes of the full compression
+        seg_full = to_numpy_array(c_full.out_lor_descriptor.plane_segment)
+        sel = xp.asarray(_np.flatnonzero(seg_full == 0), device=dev)
+        y_full = xp.take(c_full(x_full), sel, axis=full.plane_axis_num)
+        assert float(xp.max(xp.abs(y - y_full))) < 1e-12
+        assert c_restr.adjointness_test(dtype=xp.float64)
+
+    # only part of target segment 0 (ring difference 0, without -1 and +1)
+    partial = ppl.RegularPolygonPETLORDescriptor(
+        scanner, full_mich.select_segments([0]), radial_trim=1
+    )
+    with pytest.raises(ValueError, match=r"select the span-1 segments \[-1, 0, 1\]"):
+        ppl.SinogramAxialCompressionOperator(partial, target_span=3)
+
+
+def test_regular_polygon_lor_descriptor_validation(xp: ModuleType, dev: str) -> None:
+    def scanner(num_sides, per_side):
+        return pps.RegularPolygonPETScannerGeometry(
+            xp, dev, radius=65.0, num_sides=num_sides,
+            num_lor_endpoints_per_side=per_side, lor_spacing=4.0,
+            ring_positions=xp.asarray([0.0, 1.0], device=dev), symmetry_axis=2,
+        )
+
+    # odd number of LOR endpoints per ring
+    with pytest.raises(ValueError, match="even number of LOR endpoints"):
+        ppl.RegularPolygonPETLORDescriptor(scanner(5, 3), radial_trim=0)
+    # negative / non-integer radial trim
+    for bad in (-1, 1.5, True):
+        with pytest.raises(ValueError, match="radial_trim"):
+            ppl.RegularPolygonPETLORDescriptor(scanner(6, 4), radial_trim=bad)
+    # odd number of sides: allowed, but warns
+    with pytest.warns(UserWarning, match="odd number of sides"):
+        ppl.RegularPolygonPETLORDescriptor(scanner(5, 4), radial_trim=0)
