@@ -25,7 +25,9 @@ full-data MLTR and a converged **L-BFGS-B** reference.
 :ref:`sphx_glr_auto_examples_05_transmission_00_mltr_sps.py`
 (transmission model and MLTR) and
 :ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py`
-(OSEM and SVRG for emission data).
+(OSEM for emission data) and
+:ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`
+(SVRG for emission data).
 
 .. note::
 

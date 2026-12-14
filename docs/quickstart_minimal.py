@@ -13,8 +13,9 @@ dev = "cpu"  # or "cuda"
 # describes world coordinates of LOR endpoints
 scanner = DemoPETScannerGeometry(xp, dev, num_rings=4)
 
-# line of response descriptor that describes how order pairs of LOR endpoints
-# including options for radial trimming and axial compression
+# line of response descriptor: defines which pairs of LOR endpoints form the
+# sinogram bins and how they are ordered, including options for radial
+# trimming and axial compression
 lor_desc = RegularPolygonPETLORDescriptor(
     scanner,
     Michelogram(scanner.num_rings, max_ring_difference=3, span=1),
@@ -26,7 +27,7 @@ proj = RegularPolygonPETProjector(
     lor_desc, img_shape=(100, 100, 8), voxel_size=(4.0, 4.0, 4.0)
 )
 
-# a simple test image: a hot box in the centre
+# a simple test image: an off-centre hot box
 img = xp.zeros(proj.in_shape, dtype=xp.float32, device=dev)
 img[50:90, 10:40, :] = 1.0
 

@@ -460,8 +460,9 @@ draw_panel(ax, B, num_blocks, r1_sel, r2_sel, class_idx=cls_sel, n_edge=n_edge)
 fig.show()
 
 # %%
-# All 12 LORs connect crystals at the same intra-block positions (3 and 0 in
-# one direction, 0 and 3 in the other).  None of them touches a grey edge
+# All 12 LORs connect crystals at the intra-block positions 3 and 0, or at
+# the mirrored positions 1 and 4 (the reflection at the axial centre maps
+# position :math:`k` to :math:`B - 1 - k`), in both directions.  None of them touches a grey edge
 # ring, and the pattern is mirror symmetric about the axial centre (dotted).
 
 # %%

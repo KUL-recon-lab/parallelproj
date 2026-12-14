@@ -582,7 +582,7 @@ print()
 #       \qquad
 #       c^{(k)}_i = \Sigma_t\, \frac{(\bar z^{(k)}_{i,t})^2}{\bar y^{(k)}_{i,t}},
 #
-#   where :math:`c^{(k)}` is the MLTR / SPS separable curvature (as in
+#   where :math:`c^{(k)}` is the separable MLTR curvature (as in
 #   :ref:`sphx_glr_auto_examples_05_transmission_02_run_maptr.py`).
 #
 # .. note::

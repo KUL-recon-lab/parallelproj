@@ -167,7 +167,7 @@ print(f"{lor_desc.num_views} views, {lor_desc.num_rad} radial bins, FOV radius {
 # size and the positron range (F-18).
 #
 # In reality all these effects depend more or less on the position and the
-# block geometry (see :class:`.SinogramResolutionOperator` and issue #220);
+# block geometry (see :class:`.SinogramResolutionOperator` and `issue #220 <https://github.com/KUL-recon-lab/parallelproj/issues/220>`_);
 # this model is a simplified, but typical example.  The kernel is computed
 # by :func:`.doi_radial_kernel` (and the endpoint depth by
 # :func:`.mean_interaction_depth`).
@@ -196,7 +196,7 @@ ax[1].legend()
 fig.show()
 
 # %%
-# The kernel matrix ``k[out, in]`` itself: the full matrix (311 x 311
+# The kernel matrix ``k[out, in]`` itself: the full matrix (371 x 371
 # radial bins) is a narrow band around the diagonal.  The zooms on
 # 41 x 41 bins show the narrow kernel in the centre and the wider,
 # asymmetric kernel near the edge of the FOV.  Applying it to a sinogram
@@ -523,5 +523,8 @@ show_points({m: smoothed[m] for m in MODELS}, f"post-filtered (sigma = {sigma_po
 # .. seealso::
 #
 #    :class:`.SinogramResolutionOperator` and :class:`.GaussianFilterOperator`.
+#
+#    **Next:** :ref:`sphx_glr_auto_examples_04_listmode_algorithms_00_run_listmode_svrg_saga_em.py`
+#    -- listmode SVRG and SAGA-EM with the relative difference prior.
 
 # sphinx_gallery_thumbnail_number = 4

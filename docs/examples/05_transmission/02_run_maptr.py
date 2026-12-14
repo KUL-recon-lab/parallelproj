@@ -232,7 +232,7 @@ def penalised_cost(mu: Array) -> float:
 # ``num_subsets`` subsets, each with its own copy of the projector and its
 # part of the blank scan, scatter and data.  ``P1`` and ``Pk1`` are the
 # forward projections :math:`P\mathbf 1` of a uniform image, needed by the
-# MLTR curvature.  :func:`.poisson_transmission_terms` returns the expected
+# MLTR curvature.  ``poisson_transmission_terms`` returns the expected
 # data and the gradient and curvature sinograms of :math:`L`.
 
 ones_img = xp.ones(proj.in_shape, dtype=xp.float32, device=dev)
@@ -283,9 +283,11 @@ def subset_grad(mu: Array, k: int) -> Array:
 # combines the EM step :math:`x/A^T\mathbf 1` with the prior curvature; that
 # is the harmonic mean of the two step sizes, i.e. the reciprocal of the
 # *sum of curvatures*.  Here the MLTR denominator
-# :math:`P^T[(P\mathbf 1)\,\bar z^2/\bar y]` is exactly the separable
-# diagonal majorant of the data Hessian (the analogue of
-# :math:`A^T\mathbf 1 / x`), so the penalised preconditioner is
+# :math:`P^T[(P\mathbf 1)\,\bar z^2/\bar y]` is a separable (diagonal)
+# bound of the data Hessian *at the current iterate* (the analogue of
+# :math:`A^T\mathbf 1 / x`; not a global majorizer, see
+# :ref:`sphx_glr_auto_examples_05_transmission_00_mltr_sps.py`), so the
+# penalised preconditioner is
 #
 # .. math::
 #     D(\mu) = \frac{1}{\;P^T\!\left[(P\mathbf 1)\,\bar z^2/\bar y\right]
@@ -296,8 +298,9 @@ def subset_grad(mu: Array, k: int) -> Array:
 # De Pierro's surrogate :math:`c_R = |G|^T(\omega(G\mu) \odot |G|\mathbf 1)`
 # with Huber's curvature :math:`\omega(t) = \psi'(t)/t` of
 # :math:`\psi(t) = \delta \log\cosh(t/\delta)`, see
-# :meth:`.C2Function.separable_majorizer_curvature`.  Like the MLTR term for
-# the data, it majorizes the prior, and it adapts to the image: it is smaller
+# :meth:`.C2Function.separable_majorizer_curvature`.  It majorizes the prior
+# (globally, unlike the MLTR term for the data), and it adapts to the image:
+# it is smaller
 # for large differences (edges) than the global bound
 # :math:`2\operatorname{diag}(G^TG)/\delta`.  (The maximal Hessian diagonal
 # :math:`\operatorname{diag}(G^TG)/\delta` alone is *not* a separable

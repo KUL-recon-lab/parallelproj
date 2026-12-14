@@ -59,7 +59,7 @@ Next steps
 * :doc:`Examples gallery <auto_examples/index>` -- scanner geometries, TOF and
   listmode projectors, and full reconstruction algorithms (MLEM/OSEM, PDHG,
   transmission/MLTR, MLAA, ...).
-* :doc:`API reference <api_projectors>` -- all projectors, operators and
+* :doc:`API reference <api>` -- all projectors, operators and
   objective functions.
 * `Source code & issue tracker <https://github.com/KUL-recon-lab/parallelproj>`_
   on GitHub.

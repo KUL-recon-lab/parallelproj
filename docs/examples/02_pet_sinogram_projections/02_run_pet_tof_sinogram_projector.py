@@ -144,7 +144,7 @@ att_sino = xp.exp(-proj(x_att))
 # bins and the TOF resolution: ``sigma_tof`` is the standard deviation (in mm)
 # of the Gaussian TOF kernel, which is truncated at ``num_sigmas`` standard
 # deviations.  The values below are those of a clinical scanner: a 385 ps FWHM
-# timing resolution gives ``sigma_tof`` = 24.4 mm, and 9 bins of 78 mm cover a
+# timing resolution gives ``sigma_tof`` = 24.5 mm, and 9 bins of 78 mm cover a
 # clinical bore of about 700 mm.  For our small scanner with a bore of 130 mm,
 # only the central TOF bins receive counts.
 
@@ -185,8 +185,9 @@ proj_with_att_and_res_model = parallelproj.operators.CompositeLinearOperator(
 # ----------------------------------------------
 #
 # The test image contains three "hot rods" parallel to ``x1``: one through the
-# image centre and one near the left image border in the central axial slice
-# 3, and a shorter one through the image centre in slice 4.
+# image centre and a slightly shorter one near the image border in the
+# central axial slice 3, and a third, also slightly shorter one through the
+# image centre in slice 4.
 
 x = xp.zeros(proj.in_shape, device=dev, dtype=xp.float32)
 x[proj.in_shape[0] // 2, :, proj.in_shape[2] // 2] = 1.0

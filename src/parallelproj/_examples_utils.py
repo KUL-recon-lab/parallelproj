@@ -246,7 +246,7 @@ def elliptic_cylinder_phantom(
 
         * Outside the cylinder: ``0.0``
         * Cylinder background: ``1.0``
-        * Hot inserts: ``> 1.0`` (contrasts 2x, 4x, 8x)
+        * Hot inserts: ``> 1.0`` (contrasts 2x, 1.5x, 3x)
         * Cold inserts: ``< 1.0`` (contrasts 0x, 0.25x, 0.5x)
     """
     n0, n1, n2 = image_shape

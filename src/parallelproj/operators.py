@@ -752,6 +752,11 @@ class GaussianFilterOperator(LinearOperator):
     works regardless of the ``SCIPY_ARRAY_API`` env var or import order.
     Because the Gaussian kernel is symmetric, the adjoint equals the forward
     application for all supported boundary modes (:attr:`MODES`).
+
+    The filter is not differentiable by PyTorch's autograd (the output of a
+    tensor with ``requires_grad=True`` carries no gradient); wrap it in a
+    custom :class:`torch.autograd.Function` as shown for the projectors in
+    the PyTorch examples.
     """
 
     #: supported boundary modes (the filter matrix is symmetric for these)
@@ -1056,7 +1061,7 @@ class FiniteForwardDifference(LinearOperator):
     each axis is forced to zero in the forward pass (as if the image is padded
     with a copy of the border value, so the difference there vanishes).  The
     adjoint is the negative discrete divergence, consistent with the standard
-    TV regularisation convention.  Self-adjointness is verified by
+    TV regularisation convention.  Adjointness is verified by
     :meth:`adjointness_test`.
     """
 
@@ -1246,7 +1251,8 @@ class NeighbourDifference(LinearOperator):
     positive -- so that every unordered pair of neighbouring voxels appears
     exactly once (as in STIR's :math:`\\tfrac12 \\sum_j \\sum_{k \\in N_j}`).
     ``NeighbourDifference(shape, "axis")`` gives the same values as
-    :class:`FiniteForwardDifference`.
+    :class:`FiniteForwardDifference`; the channels are in the same order for
+    isotropic voxels and sorted by distance otherwise.
 
     It is the neighbourhood structure of the priors:
     :class:`~parallelproj.functions.RelativeDifferencePrior` (``diff_op=``) and
@@ -1352,7 +1358,8 @@ class NeighbourDifference(LinearOperator):
         if not offsets:
             raise ValueError("the neighbourhood contains no offsets")
         # deterministic order: by distance, then leading axes first (so that
-        # "axis" has the channel order of FiniteForwardDifference)
+        # "axis" has the channel order of FiniteForwardDifference for
+        # isotropic voxels)
         offsets.sort(key=lambda o: (round(float(np.linalg.norm(np.asarray(o) * vs)), 12), tuple(-v for v in o)))
 
         dist = tuple(float(np.linalg.norm(np.asarray(o) * vs)) for o in offsets)
