@@ -342,6 +342,7 @@ class LinearOperator(abc.ABC):
         num_iter: int = 30,
         iscomplex: bool = False,
         verbose: bool = False,
+        dtype: type | None = None,
     ) -> float:
         """estimate norm of the linear operator using power iterations
 
@@ -359,6 +360,10 @@ class LinearOperator(abc.ABC):
             use complex arrays
         verbose : bool, optional
             verbose output
+        dtype : type | None, optional
+            data type of the power iterates, by default ``None`` (float64, or
+            complex128 if ``iscomplex``).  The PET projectors compute in
+            float32 and cast other inputs (see :mod:`parallelproj.projectors`).
 
         Returns
         -------
@@ -368,10 +373,8 @@ class LinearOperator(abc.ABC):
 
         xp, dev = self._resolve_namespace_device(xp, dev)
 
-        if iscomplex:
-            dtype = xp.complex128
-        else:
-            dtype = xp.float64
+        if dtype is None:
+            dtype = xp.complex128 if iscomplex else xp.float64
 
         x = xp.asarray(np.random.rand(*self.in_shape), device=dev, dtype=dtype)
 

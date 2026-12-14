@@ -38,6 +38,12 @@ signature changes are new optional arguments.  The following changes of
   per ring and a negative ``radial_trim`` (``ValueError``), and the mashing
   and axial compression operators give different (corrected) results, see
   *Bug fixes*.
+- :class:`.TOFParameters` is immutable (frozen dataclass; use
+  :func:`dataclasses.replace`), compares array fields element-wise and is no
+  longer hashable; ``num_tofbins`` is stored as ``int`` and non-integer,
+  infinite or NaN values of ``num_tofbins``, ``tofbin_width`` and
+  ``num_sigmas`` raise ``ValueError``.  Projector inputs of the wrong shape
+  raise ``ValueError`` (see *Bug fixes*).
 - **Deprecated** (still working, with a ``DeprecationWarning``):
   ``C2Function.hessian_diag_vec_prod`` (use
   :meth:`.C2Function.hessian_vec_prod`) and subclasses implementing
@@ -385,6 +391,32 @@ Bug fixes
   event per view of the descriptor.  They now use the crystal pairs of the
   projected views and require a sinogram of the projector's ``out_shape``
   (``ValueError`` otherwise).
+- **TOF windows of more than 64 bins were truncated silently**
+  (`#229 <https://github.com/KUL-recon-lab/parallelproj/issues/229>`_): the
+  backend evaluates at most 64 TOF bins per image plane and truncates and
+  renormalizes wider kernels, warning only for CPU arrays.
+  :class:`.TOFParameters` now warns on creation on every device; the new
+  :attr:`.TOFParameters.tof_window_bins` gives the window size and
+  :func:`parallelproj.tof.tof_max_window_bins` the limit.
+- **Toggling ``RegularPolygonPETProjector.tof``** (#229) did not update
+  ``out_shape``, so the next projection failed.
+- **Projector inputs** (#229): the projectors passed their inputs unchanged
+  to the backend, which accepts only C-contiguous float32 arrays, so float64
+  or non-contiguous (e.g. transposed) arrays failed with an opaque backend
+  error, and with them ``LinearOperator.norm()`` and the default
+  ``adjointness_test()`` (float64) of every projector.  Inputs are now cast
+  to float32 and made contiguous (outputs stay float32), a wrong shape raises
+  ``ValueError`` and complex input ``TypeError``.  ``ListmodePETProjector``
+  casts the event coordinates to float32 and ``event_tofbins`` to ``int16``
+  (integer dtypes only, values in the ``int16`` range).  ``norm()`` has a new
+  ``dtype`` argument.
+- **``TOFParameters`` validation** (#229): ``num_tofbins=27.0`` was stored as
+  a float and infinite ``tofbin_width`` / ``num_sigmas`` were accepted;
+  ``==`` failed for per-LOR array fields; ``get_tof_parameters_G1/G2(kernel=...)``
+  raised because they always set the default ``sigma_tof``.
+- **``EqualBlockPETProjector(num_chunks=...)``** (#229): ``0`` raised
+  ``ZeroDivisionError`` and negative values returned zeros; ``num_chunks``
+  must now be an integer ``>= 1`` (``ValueError``).
 - **``build_bin_to_class``** (#227) returned uninitialised memory for bins in
   no class; it now raises ``ValueError`` unless the classes partition the
   bins.
