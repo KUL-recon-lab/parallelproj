@@ -36,7 +36,8 @@ changes can break code written for 2.x:
   <https://github.com/KUL-recon-lab/parallelproj/issues/167>`_).
   :class:`.NegPoissonLogL` returns the Poisson deviance
   :math:`\sum_i \bar{y}_i - y_i - y_i \log(\bar{y}_i / y_i)`, which differs
-  from 2.x by the constant :math:`\sum_i y_i \log y_i - y_i`;
+  from 2.x by the constant :math:`\sum_i y_i \log y_i - y_i` (in the default
+  "safe epsilon" mode: the same with the shifted data :math:`y_i + \varepsilon`);
   :class:`.NegPoissonLogLListmode` differs by :math:`-N_\text{ev}` (the number
   of events), so that it equals the sinogram deviance minus
   :math:`\sum_i y_i \log y_i`.  Gradients, Hessians, proximal operators and
@@ -56,16 +57,24 @@ changes can break code written for 2.x:
   ``MatrixOperator`` / ``ElementwiseMultiplicationOperator``.  Scanners, LOR
   descriptors and the operators built from them returned the device as passed
   by the user (e.g. the string ``"cuda"``, or ``None`` for array-api-strict);
-  ``ParallelViewProjector3D``, ``ListmodePETProjector``, the matrix /
+  ``ParallelViewProjector3D``, ``RegularPolygonPETProjector``,
+  ``ListmodePETProjector``, the matrix /
   elementwise operators and the axial compression / segment selection /
   mashing operators (which now also have ``xp``) had no ``dev``.  The value
   works as ``device=`` argument as before; compare devices with
   ``array_api_compat.device`` instead of strings.
-- **:class:`.TOFParameters`** is immutable (frozen dataclass; use
-  :func:`dataclasses.replace`), compares array fields element-wise and is no
-  longer hashable.  ``num_tofbins`` is stored as ``int``; non-integer,
-  infinite or NaN ``num_tofbins``, ``tofbin_width`` and ``num_sigmas`` raise
-  ``ValueError``.  ``sigma_tof`` is optional when ``kernel`` is given.
+- **Immutable** :class:`.TOFParameters`: a frozen dataclass (use
+  :func:`dataclasses.replace` to change a field) with the new fields
+  ``kernel`` and ``kernel_scale``.  ``num_tofbins`` is stored as ``int``,
+  ``tofbin_width`` and ``num_sigmas`` as ``float``; an infinite
+  ``tofbin_width`` or ``num_sigmas`` raises ``ValueError``.
+- **Sinogram to listmode conversion needs a sinogram of the projector's
+  shape**: ``RegularPolygonPETProjector.convert_sinogram_to_crystal_index_events``
+  and ``convert_sinogram_to_listmode`` raise ``ValueError`` unless
+  ``sinogram.shape == projector.out_shape``.  In 2.x a TOF sinogram was
+  accepted by a non-TOF projector (TOF was taken from the sinogram
+  dimensions) and a full sinogram by a projector with a ``views`` subset
+  (which was ignored, see *Bug fixes*).
 - **Mashing and axial compression keep the segment order of the input**
   (`#243 <https://github.com/KUL-recon-lab/parallelproj/issues/243>`_).
   ``SinogramAxialCompressionOperator(target_segment_order=None)`` (new
@@ -84,13 +93,17 @@ changes can break code written for 2.x:
   ``"constant"`` or ``"wrap"`` (``ValueError`` otherwise), other scipy
   keywords (``order``, ``cval``, ``radius``, ``axes``, ``output``, ...) raise
   ``TypeError``.
-- **Stricter input checks**, see *Bug fixes*: projector inputs of the wrong
-  shape (``ValueError``) or complex dtype (``TypeError``); an odd number of LOR
-  endpoints per ring or a negative ``radial_trim`` of
+- **Stricter input checks** (``ValueError`` unless noted), see *Bug fixes*:
+  projector inputs of the wrong shape (they were projected silently);
+  ``ListmodePETProjector`` event coordinates that are not of shape
+  ``(num_events, 3)`` and ``event_tofbins`` that are not integers
+  (``TypeError``), not of shape ``(num_events,)`` or outside the int16 range;
+  an odd number of LOR endpoints per ring or a negative ``radial_trim`` of
   :class:`.RegularPolygonPETLORDescriptor`; ``EqualBlockPETProjector``
-  ``num_chunks < 1``; invalid :class:`.ImageGeometry` values;
-  ``get_distributed_views_and_slices`` with ``num_subsets`` outside
-  ``[1, num_views]``; ``to_subset_mmap`` with subsets of different shapes.
+  ``num_chunks < 1``; ``build_bin_to_class`` with classes that do not
+  partition the bins; ``get_distributed_views_and_slices`` with
+  ``num_subsets`` outside ``[1, num_views]``; ``to_subset_mmap`` with subsets
+  of different shapes.
 - **Corrected results** of :class:`.SinogramMashingOperator` and
   :class:`.SinogramAxialCompressionOperator` for oblique planes and
   segment-restricted sinograms, see *Bug fixes*.
@@ -106,8 +119,7 @@ changes can break code written for 2.x:
   ``NotImplementedError`` for a non-separable inner function; custom separable
   subclasses used inside a :class:`.C2AffineObjective` must set
   :attr:`.C2Function.is_separable`.
-- **TOF unlisting helpers and ``show_tof_bins``** accept only a scalar
-  ``tofcenter_offset`` (``NotImplementedError`` for the new per-LOR offsets).
+- **NumPy >= 1.26** is required (2.x: 1.23).
 - **Removed from the private, examples-only** ``parallelproj._examples_utils``:
   ``neighbor_offsets``, ``neighbor_difference_and_sum``, ``neighbor_product``,
   ``SmoothFunction``, ``SmoothFunctionWithDiagonalHessian`` and ``RDP`` (use
@@ -160,7 +172,9 @@ PET geometry, TOF and data
   ``scale``, ``is_lor_dependent`` and :attr:`.TOFParameters.tof_window_bins`;
   :func:`parallelproj.tof.tof_max_window_bins` gives the largest TOF window
   of the backend (64 bins), and :class:`.TOFParameters` warns when it is
-  exceeded.
+  exceeded.  The TOF unlisting helpers and ``show_tof_bins`` support only a
+  scalar ``tofcenter_offset`` (``NotImplementedError`` for per-LOR offsets).
+  New example ``02_pet_sinogram_projections/06_run_tof_kernels``.
 - **Tabulated sinogram LOR descriptor** (part of `#208
   <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_):
   :class:`.TabulatedSinogramLORDescriptor` describes a sinogram by tables of
@@ -182,15 +196,18 @@ PET geometry, TOF and data
   - :func:`.read_image` / :func:`.write_image`: 3D single-frame STIR images
     (``.hv`` + raw data; float or integer, either byte order, data offset,
     scale factor) in parallelproj's axis order ``(x, y, z)``, with an
-    :class:`.ImageGeometry` (shape, voxel size, first pixel offset);
-    :func:`.read_header` parses any Interfile header.  The keys parallelproj
+    :class:`.ImageGeometry` (shape, voxel size, first pixel offset; stored
+    as plain ``int`` / ``float`` and checked); :func:`.read_header` parses
+    any Interfile header.  The keys parallelproj
     needs are checked (unsupported values raise ``ValueError``); other keys
-    are ignored.
+    are ignored.  ``write_image`` takes the path of the header (``.hv``); the
+    path of a data file (``.v``) raises ``ValueError``.
   - :func:`.read_projdata`: STIR projection data (``.hs``) of cylindrical
     scanners (non-arc-corrected, non-TOF or TOF, mashed views, any
     ring-difference range per segment, span or GE layout) and of
     ``BlocksOnCylindrical`` scanners (non-TOF, span 1, unmashed; identical to
-    STIR 6.3's LORs to 0.003 mm) into a :class:`.TabulatedSinogramLORDescriptor`,
+    STIR 6.3's LORs to 0.003 mm) into a :class:`.ProjData` with a
+    :class:`.TabulatedSinogramLORDescriptor`,
     the :class:`.TOFParameters` and the data in the fast ``VRP`` layout with
     the TOF axis last; optionally a view subset or a ``.npy`` memmap cache.
     :attr:`.ImageGeometry.gantry_origin` gives the image origin in the frame
@@ -334,11 +351,18 @@ Examples and documentation
     solved with a few epochs of preconditioned SVRG.  The data must be
     downloaded first (``scripts/download_petric_data.py``); these examples are
     not run when the documentation is built;
-  - removed: the SVRG preconditioner comparison (its core is in 03), the 2D
-    RDP subset example (replaced by 04), and the listmode MLEM / OSEM / SVRG
-    and SGD / SVRG examples (replaced by listmode 00).
+  - 2.x examples that were renamed or replaced: sinogram
+    ``00_run_mlem_osem_svrg`` -> ``00_run_mlem_osem`` (SVRG is in 04),
+    ``01_run_sgd_svrg`` -> ``04_run_svrg_saga_em``, ``04_run_depierro`` ->
+    ``02_run_map_em_pgd``, ``03_run_fbp`` -> ``01_run_fbp``, and
+    ``02_run_pdhg_spdhg_dtv`` / ``05_run_tof_variance`` /
+    ``06_run_osem_memmap`` / ``07_run_mlem_negpoissonlogl_modes`` are now
+    05 / 06 / 07 / 08; listmode ``00_run_listmode_mlem_osem_svrg`` and
+    ``01_run_listmode_sgd_svrg`` -> ``00_run_listmode_svrg_saga_em``,
+    ``02_lm_spdhg`` -> ``01_lm_spdhg``.
 
-- **Open in Colab**: every example page has an *Open in Colab* button.  The
+- **Open in Colab** (replaces Binder): every example page has an *Open in
+  Colab* button.  The
   notebooks (branch ``colab-notebooks``, ``.github/workflows/colab_notebooks.yml``)
   start with a setup cell that installs ``parallelproj[cuda12]`` on a GPU
   runtime (``[cpu]`` otherwise) and downloads the files the example needs.
@@ -374,13 +398,8 @@ Bug fixes
     complex ``scale``) was applied to a real array; a ``np.complex64``
     ``scale`` was stored as its real part.
   - ``LinearOperator.norm`` returned ``nan`` for a zero operator (now ``0``).
-  - ``C2AffineObjective.separable_majorizer_curvature`` kept the dtype and
-    device of its first call.
   - ``NegPoissonLogLListmode`` failed for an empty event list (e.g. an empty
     subset).
-  - ``diagonal_em_preconditioner`` used the function value of a
-    ``C1Function`` passed as ``curvature`` (now ``TypeError``).
-  - The RDP majorizer raised ``IndexError`` for infinite voxel values.
   - ``ListmodePETProjector`` failed for strided 1D arrays of array libraries
     other than NumPy, CuPy and PyTorch.
   - ``ParallelViewProjector2D.show_views`` drew the image at the wrong
@@ -431,13 +450,12 @@ Bug fixes
   arrays failed with an opaque backend error, and with them
   ``LinearOperator.norm()`` and the default ``adjointness_test()`` of every
   projector.  Inputs are now cast to float32 and made contiguous (outputs stay
-  float32).  ``ListmodePETProjector`` casts the event coordinates to float32
-  and ``event_tofbins`` to ``int16``.  ``norm()`` has a new ``dtype``
+  float32).  An input of the wrong shape was projected without an error; it
+  now raises ``ValueError``.  ``ListmodePETProjector`` casts the event coordinates to float32
+  and ``event_tofbins`` to ``int16`` and checks their shapes.  ``norm()`` has a new ``dtype``
   argument.
 - **``TOFParameters`` validation** (#229): ``num_tofbins=27.0`` was stored
-  as a float, infinite ``tofbin_width`` / ``num_sigmas`` were accepted, ``==``
-  failed for per-LOR array fields, and ``get_tof_parameters_G1/G2(kernel=...)``
-  raised.
+  as a float and infinite ``tofbin_width`` / ``num_sigmas`` were accepted.
 - **``EqualBlockPETProjector(num_chunks=...)``** (#229): ``0`` raised
   ``ZeroDivisionError`` and negative values returned zeros.
 - **``adjointness_test()`` / ``norm()`` of ``ParallelViewProjector3D`` on a
@@ -447,31 +465,20 @@ Bug fixes
   e.g. ``mode="nearest"`` / ``"mirror"`` (adjointness errors of up to 3 %),
   ``order != 0`` or ``cval != 0``.  It now takes only ``sigma``, ``truncate``
   and ``mode`` (see *Breaking changes*), which also work on CuPy < 14.
-- **``C2AffineObjective.hessian_diag`` with a non-separable inner function**
-  (#230), e.g. a :class:`.PairwisePrior` of :math:`Ax`, returned a value that
-  is only the diagonal for a separable function; it now raises
-  ``NotImplementedError``.
-- **``NeighbourDifference`` with offsets longer than the image** (#230)
-  failed with a broadcasting error; such offsets now have no pairs.
 - **``NegPoissonLogL`` with integer counts** (#230) failed on PyTorch and
   array-api-strict; integer data are now cast to the default floating dtype.
   With ``enable_extra_checks``, exact mode also warns for negative ``x`` at
   bins with zero counts.
-- **Log-cosh in float32** (#230): the values of ``LogCosh`` and
-  ``LogCoshPotential.phi`` lost all accuracy for small arguments
-  (cancellation); they now use :math:`\log(1 + 2\sinh^2(z/2))` there.  The
+- **Log-cosh in float32** (#230): the values of ``LogCosh`` lost all
+  accuracy for small arguments (cancellation); they now use :math:`\log(1 + 2\sinh^2(z/2))` there.  The
   log-cosh Hessians used :math:`1 - \tanh^2(z)`, which is exactly 0 from
   :math:`|z| \approx 9` in float32; they now use
   :math:`4 e^{-2|z|} / (1 + e^{-2|z|})^2`.
-- **``write_image`` with array-scalar geometry**
-  (`#231 <https://github.com/KUL-recon-lab/parallelproj/issues/231>`_) wrote
-  e.g. ``np.float64(2.0)`` into the header.  :class:`.ImageGeometry` now
-  stores plain ``int`` / ``float`` values and checks them.
-- **``write_image("x.v", ...)``** (#231) wrote the header over the data
-  file; a ``.v`` header path now raises ``ValueError``.
-- **``to_subset_mmap`` with subsets of different shapes** (#231) silently
-  broadcast the smaller subsets; it now raises ``ValueError`` (no file is left
-  behind), also for an empty list of subsets.
+- **``to_subset_mmap`` with subsets of different shapes**
+  (`#231 <https://github.com/KUL-recon-lab/parallelproj/issues/231>`_)
+  silently broadcast one-view subsets, or failed with a NumPy error and left
+  the partly written file behind; it now raises ``ValueError`` (no file is
+  left behind), also for an empty list of subsets.
 - **``get_distributed_views_and_slices(1, ...)``** (#231) returned no
   subsets.
 
