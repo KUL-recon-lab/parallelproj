@@ -161,17 +161,17 @@ fov_mask = proj.fov_mask()
 
 b = xp.full(proj.out_shape, blank_counts, device=dev, dtype=xp.float32)
 
-psi_true = b * xp.exp(-proj(mu_true))
+zbar_true = b * xp.exp(-proj(mu_true))
 s = xp.full(
     proj.out_shape,
-    scatter_fraction * float(xp.mean(psi_true)),
+    scatter_fraction * float(xp.mean(zbar_true)),
     device=dev,
     dtype=xp.float32,
 )
 
 np.random.seed(1)
 y = xp.asarray(
-    np.random.poisson(to_numpy_array(psi_true + s)),
+    np.random.poisson(to_numpy_array(zbar_true + s)),
     device=dev,
     dtype=xp.float32,
 )
@@ -290,7 +290,7 @@ def subset_grad(mu: Array, k: int) -> Array:
 # penalised preconditioner is
 #
 # .. math::
-#     D(\mu) = \frac{1}{\;P^T\!\left[(P\mathbf 1)\,\bar z^2/\bar y\right]
+#     p(\mu) = \frac{1}{\;P^T\!\left[(P\mathbf 1)\,\bar z^2/\bar y\right]
 #                        + \beta\,c_R(\mu)\;},
 #
 # where :math:`\beta\,c_R(\mu)` (``reg.separable_majorizer_curvature(mu)``)
@@ -315,7 +315,7 @@ def subset_grad(mu: Array, k: int) -> Array:
 # -------------------------
 #
 # OS-MLTR ascends :math:`L - \beta R` one subset at a time with the
-# preconditioner ``D = 1 / (data curvature + prior curvature)``, both
+# preconditioner ``p = 1 / (data curvature + prior curvature)``, both
 # evaluated for the current subset.  The prior is split ``beta/m`` per
 # subset (gradient and curvature), so the :math:`m` subset contributions sum
 # to the full penalty.  All algorithms start from :math:`\mu = 0`.

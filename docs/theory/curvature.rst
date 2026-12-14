@@ -98,19 +98,19 @@ The RDP pair term
 
 depends on :math:`a + b` as well, so Huber's construction does not apply.
 
-**Hessian.**  With :math:`D = a + b + \gamma |a - b| + \varepsilon`,
+**Hessian.**  With :math:`q = a + b + \gamma |a - b| + \varepsilon`,
 
 .. math::
 
-    \nabla^2 f = \frac{2}{D^3}
+    \nabla^2 f = \frac{2}{q^3}
     \begin{pmatrix} 2b + \varepsilon \\ -(2a + \varepsilon) \end{pmatrix}
     \begin{pmatrix} 2b + \varepsilon & -(2a + \varepsilon) \end{pmatrix},
     \qquad
-    \frac{\partial^2 f}{\partial a^2} = \frac{2 (2b + \varepsilon)^2}{D^3}.
+    \frac{\partial^2 f}{\partial a^2} = \frac{2 (2b + \varepsilon)^2}{q^3}.
 
 For the **hotter** voxel :math:`a` next to a cold neighbour
 (:math:`b \to 0`), :math:`\partial^2 f / \partial a^2 \propto
-\varepsilon^2 / D^3 \to 0`: the Hessian diagonal says "this voxel is
+\varepsilon^2 / q^3 \to 0`: the Hessian diagonal says "this voxel is
 flat", although moving it towards :math:`b` crosses the region of the
 largest curvature.
 

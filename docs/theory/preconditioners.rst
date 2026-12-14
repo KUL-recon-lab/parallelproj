@@ -26,11 +26,11 @@ The preconditioner used throughout parallelproj is
 
 .. math::
 
-    \boxed{\; p = \frac{\tilde x}{S + c(\tilde x) \odot \tilde x}
-    = \frac{1}{S / \tilde x + c(\tilde x)} \;}
+    \boxed{\; p = \frac{\underline{x}}{S + c(\underline{x}) \odot \underline{x}}
+    = \frac{1}{S / \underline{x} + c(\underline{x})} \;}
 
 with the sensitivity image :math:`S = A^T 1`, the curvature :math:`c` of the
-prior (:doc:`curvature`, including :math:`\beta`) and :math:`\tilde x`, the
+prior (:doc:`curvature`, including :math:`\beta`) and :math:`\underline{x}`, the
 image with a small floor (below).  It follows in four steps.
 
 **1. A diagonal preconditioner is an inverse curvature.**  Approximate
@@ -126,7 +126,7 @@ Practical points:
   can be orders of magnitude too large in exactly the voxels where the prior
   is strongly curved (edges of an edge-preserving prior), and steps of size 1
   overshoot (:ref:`sphx_glr_auto_examples_03_algorithms_03_run_majorizer_curvature.py`).
-- :math:`\tilde x` is :math:`x` with a floor, see below.
+- :math:`\underline{x}` is :math:`x` with a floor, see below.
 - :math:`p` is recomputed only occasionally (e.g. at the anchor points of
   SVRG), since it changes slowly.
 
@@ -147,9 +147,9 @@ at low counts, at sharp edges -- and with
 
 .. math::
 
-    \tilde x = \max(x, \delta\, \bar x), \qquad \delta = 10^{-3},
+    \underline{x} = \max(x, \eta\, \langle x \rangle), \qquad \eta = 10^{-3},
 
-with :math:`\bar x` the mean image value in the field of view, keeps every
+with :math:`\langle x \rangle` the mean of :math:`x` over the field of view, keeps every
 voxel movable.  It changes practically nothing where things already worked (MLEM-type
 updates with :math:`s > 0` rarely produce exact zeros either), and it is
 used in the numerator *and* in the evaluation of the curvature.  Smoothing the

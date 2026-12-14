@@ -273,12 +273,12 @@ print(f"mean emission counts / (LOR, TOF bin) = {float(xp.mean(y)):.2f}")
 # 5. Subsets and the likelihood
 # -----------------------------
 #
-# MLAA maximises the penalised emission Poisson log-likelihood
+# MLAA minimises the penalised negative emission Poisson log-likelihood
 #
 # .. math::
 #
-#     \Phi(\lambda,\mu) = L(\lambda,\mu)
-#     - \beta_\lambda R(\lambda) - \beta_\mu R(\mu),
+#     \Phi(\lambda,\mu) = -L(\lambda,\mu)
+#     + \beta_\lambda R(\lambda) + \beta_\mu R(\mu),
 #     \qquad
 #     L(\lambda,\mu) = \sum_{i,t}\big(
 #     y_{i,t}\,\log \bar y_{i,t}(\lambda,\mu) - \bar y_{i,t}(\lambda,\mu)
@@ -286,7 +286,8 @@ print(f"mean emission counts / (LOR, TOF bin) = {float(xp.mean(y)):.2f}")
 #
 # (:math:`L` is the Poisson log-likelihood up to a constant independent of
 # :math:`\lambda,\mu`; the priors :math:`R` follow in section 7).  The code
-# evaluates the penalised **cost** :math:`-\Phi` (to be minimised).
+# evaluates the penalised **cost** :math:`\Phi`; the updates below are
+# written, as usual for MLAA, as ascent steps on :math:`-\Phi`.
 #
 # The ordered-subset updates use subset operators: the views are distributed
 # over ``num_subsets`` subsets; ``A_k`` (TOF projector composed with the PSF)
@@ -454,7 +455,7 @@ def prior_curv_mu(mu: Array) -> Array:
 
 
 def penalised_cost(lam: Array, mu: Array) -> float:
-    """Penalised cost -Phi = -L + beta_lam R(lam) + beta_mu R(mu)."""
+    """Penalised cost Phi = -L + beta_lam R(lam) + beta_mu R(mu)."""
     return emission_neg_logL(lam, mu) + float(reg_lam(lam)) + float(reg_mu(mu))
 
 
@@ -477,8 +478,8 @@ for it in range(num_outer):
         grad = A_k[k].adjoint(a0_k[k] * (y_k[k] / ybar - 1.0))
         sens = A_k[k].adjoint(a0_k[k] * xp.ones_like(ybar))
         g_pen = grad - reg_lam.gradient(lam_ac) / num_subsets
-        D = _safe(lam_ac, sens + lam_ac * prior_curv_lam(lam_ac), fov_mask)
-        lam_ac = xp.clip(lam_ac + D * g_pen, 0, None)
+        precond = _safe(lam_ac, sens + lam_ac * prior_curv_lam(lam_ac), fov_mask)
+        lam_ac = xp.clip(lam_ac + precond * g_pen, 0, None)
 print()
 
 # %%
@@ -497,16 +498,16 @@ for it in range(num_outer):
         grad = A_k[k].adjoint(aT_k[k] * (y_k[k] / ybar - 1.0))
         sens = A_k[k].adjoint(aT_k[k] * xp.ones_like(ybar))
         g_pen = grad - reg_lam.gradient(lam_ref) / num_subsets
-        D = _safe(lam_ref, sens + lam_ref * prior_curv_lam(lam_ref), fov_mask)
-        lam_ref = xp.clip(lam_ref + D * g_pen, 0, None)
+        precond = _safe(lam_ref, sens + lam_ref * prior_curv_lam(lam_ref), fov_mask)
+        lam_ref = xp.clip(lam_ref + precond * g_pen, 0, None)
 print()
 
 # %%
 # 10. MLAA: interleaved OS-MAPEM and OS-MAPTR updates
 # ---------------------------------------------------
 #
-# MLAA maximises :math:`\Phi` by alternating two preconditioned
-# gradient-ascent **block** updates -- one for :math:`\lambda` (activity,
+# MLAA minimises :math:`\Phi` by alternating two preconditioned
+# gradient-ascent **block** updates on :math:`-\Phi` -- one for :math:`\lambda` (activity,
 # :math:`\mu` held fixed) and one for :math:`\mu` (attenuation,
 # :math:`\lambda` held fixed).  In the equations below, operators
 # (:math:`P_\text{tof}`, :math:`B`, :math:`P_\text{nt}` and their transposes)
@@ -552,13 +553,13 @@ print()
 #
 #   .. math::
 #
-#       \lambda \leftarrow \Big[\lambda + D_\lambda^{(k)} \odot \big(
+#       \lambda \leftarrow \Big[\lambda + p_\lambda^{(k)} \odot \big(
 #       \nabla_\lambda L^{(k)}
 #       - \tfrac{\beta_\lambda}{m}\nabla R(\lambda)\big)\Big]_+,
 #
 #   .. math::
 #
-#       D_\lambda^{(k)} = \lambda \oslash \big(
+#       p_\lambda^{(k)} = \lambda \oslash \big(
 #       B^T (P_\text{tof}^{(k)})^T a^{(k)}
 #       + \tfrac{\beta_\lambda}{m}\,\lambda \odot c_R(\lambda)\big) .
 #
@@ -571,12 +572,12 @@ print()
 #
 #   .. math::
 #
-#       \mu \leftarrow \Big[\mu + D_\mu^{(k)} \odot \big(
+#       \mu \leftarrow \Big[\mu + p_\mu^{(k)} \odot \big(
 #       \nabla_\mu L^{(k)} - \tfrac{\beta_\mu}{m}\nabla R(\mu)\big)\Big]_+,
 #
 #   .. math::
 #
-#       D_\mu^{(k)} = \mathbf 1 \oslash \big(
+#       p_\mu^{(k)} = \mathbf 1 \oslash \big(
 #       (P_\text{nt}^{(k)})^T\big[(P_\text{nt}^{(k)}\mathbf 1) \odot c^{(k)}\big]
 #       + \tfrac{\beta_\mu}{m}\,c_R(\mu)\big),
 #       \qquad
@@ -653,8 +654,8 @@ for it in range(num_outer):
         sens = A_k[ka].adjoint(a_k * xp.ones_like(ybar))
         g_pen = grad - reg_lam.gradient(lam) / num_subsets
         # harmonic-mean preconditioner: 1 / (sens/lam + prior curvature)
-        D = _safe(lam, sens + lam * prior_curv_lam(lam), fov_mask)
-        lam = xp.clip(lam + D * g_pen, 0, None)
+        precond = _safe(lam, sens + lam * prior_curv_lam(lam), fov_mask)
+        lam = xp.clip(lam + precond * g_pen, 0, None)
 
         # --- num_att_updates_per_act_update attenuation (OS-MAPTR) updates ---
         # the transmission update with the blank scan replaced by the current
@@ -686,7 +687,7 @@ print()
 # -----------------------------------------------------------
 #
 # We compare the *full* penalised cost
-# :math:`-\Phi = -L + \beta_\lambda R(\lambda) + \beta_\mu R(\mu)` (lower is
+# :math:`\Phi = -L + \beta_\lambda R(\lambda) + \beta_\mu R(\mu)` (lower is
 # better) of the MLAA solution with that of the OS-MAPEM reference that used
 # the true attenuation.  MLAA estimates :math:`\mu` jointly, so on noisy data
 # it can even reach a slightly *lower* cost -- the meaningful question is

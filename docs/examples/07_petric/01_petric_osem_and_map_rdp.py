@@ -241,7 +241,7 @@ print(f"beta {beta:.4g} (penalisation factor {data.penalisation_factor:.4g}), ep
 #
 # .. math::
 #
-#     g = \sum_j \nabla D_j(\tilde x)
+#     g = \sum_l \nabla D_l(\tilde x)
 #     + n_s \bigl(\nabla D_k(x) - \nabla D_k(\tilde x)\bigr)
 #     + \beta \nabla R(x), \qquad
 #     x \leftarrow [x - \alpha_t\, p \odot g]_+ ,
@@ -250,7 +250,8 @@ print(f"beta {beta:.4g} (penalisation factor {data.penalisation_factor:.4g}), ep
 #
 # .. math::
 #
-#     p = \frac{\tilde x}{A^T 1 + c(\tilde x)\, \tilde x}
+#     p = \frac{\underline{x}}{A^T 1 + c(\underline{x})\, \underline{x}}, \qquad
+#     \underline{x} = \max(\tilde x, 10^{-3} \langle \tilde x \rangle)
 #
 # (:func:`.diagonal_em_preconditioner`): the EM preconditioner plus the
 # separable majorizer curvature :math:`c` of the prior, updated at every

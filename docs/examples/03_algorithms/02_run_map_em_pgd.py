@@ -154,7 +154,10 @@ print(f"{float(xp.sum(y)):.3g} counts")
 
 S = A.adjoint(xp.ones(A.out_shape, dtype=xp.float32, device=dev))  # sensitivity image
 fov = S > 0
-data_fidelity = NegPoissonLogL(y)  # evaluated on ybar = A x + s
+# evaluated on ybar = A x + s; used for the objective values only (default
+# "safe epsilon" mode, which differs from the exact log-likelihood by a
+# negligible amount here since s > 0); the updates use the exact ratio y / ybar
+data_fidelity = NegPoissonLogL(y)
 
 # %%
 # 2. Starting image and :math:`\kappa` weights
@@ -269,11 +272,12 @@ def map_em(prior: PairwisePrior, x: Array, num: int):
 #
 #     x^+ = \bigl[x - p \odot \nabla \Phi(x)\bigr]_+, \qquad
 #     \nabla \Phi(x) = S - A^T \frac{y}{\bar y(x)} + \beta \nabla R(x), \qquad
-#     p = \frac{\tilde x}{S + c(\tilde x)\, \tilde x},
+#     p = \frac{\underline{x}}{S + c(\underline{x})\, \underline{x}},
 #
 # with step size 1 and the preconditioner of :func:`.diagonal_em_preconditioner`
 # (separable majorizer :math:`c` of the prior, floor
-# :math:`\tilde x = \max(x, 10^{-3} \bar x)`, 0 outside the field of view).
+# :math:`\underline{x} = \max(x, 10^{-3} \langle x \rangle)` with the mean
+# :math:`\langle x \rangle` over the field of view, 0 outside the field of view).
 # Here :math:`p` is recomputed in every iteration; it costs no projection.
 #
 # **Relation to MAP-EM** (:doc:`/theory/preconditioners`): one Newton step on
@@ -561,8 +565,8 @@ fig.show()
 #   :math:`\kappa` weights.
 # - De Pierro's MAP-EM is MLEM plus the separable majorizer of the prior: a
 #   closed-form, positive update per voxel, no step size, monotone.
-# - PGD with the preconditioner :math:`\tilde x / (S + c(\tilde x)\,
-#   \tilde x)` and step size 1 is (almost) one Newton step on the same
+# - PGD with the preconditioner :math:`\underline{x} / (S + c(\underline{x})\,
+#   \underline{x})` and step size 1 is (almost) one Newton step on the same
 #   surrogate.  It converges at about the same rate, needs only gradients, and
 #   it is what SVRG uses with subsets.
 # - Both use all data in every iteration and converge slowly; subset
