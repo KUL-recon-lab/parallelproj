@@ -85,8 +85,8 @@ The pairs come from a :class:`.NeighbourDifference` operator :math:`G`,
 neighbours along the axes, or e.g. the full 3 x 3 x 3 neighbourhood), passed
 as ``neighbourhood``::
 
-    D = NeighbourDifference(shape, "full", voxel_size=vs, distance_weighting="inverse")
-    prior = PairwisePrior(LogCoshPotential(delta), neighbourhood=D, kappa=kappa, beta=beta)
+    G = NeighbourDifference(shape, "full", voxel_size=vs, distance_weighting="inverse")
+    prior = PairwisePrior(LogCoshPotential(delta), neighbourhood=G, kappa=kappa, beta=beta)
 
 :class:`.PairwisePrior` loops over the neighbour offsets, so its memory does
 not grow with the size of the neighbourhood.  The quadratic and log-cosh

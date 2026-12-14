@@ -73,6 +73,9 @@ xp, dev = suggest_array_backend_and_device()
 #
 # - ``num_epochs`` SVRG epochs (with ``num_subsets`` subsets) are run after a
 #   one-epoch OSEM warm start.
+# - ``step_size`` is the step size of the SVRG subset updates (see section 7).
+# - ``fwhm_res_model_mm`` is the FWHM of the Gaussian image-based resolution
+#   model that is part of both forward models.
 # - ``fwhm_tof_mm = 30 mm`` corresponds to a coincidence timing resolution of
 #   about 200 ps, representative of state-of-the-art clinical scanners.
 # - ``sm_fwhm_mm`` is the FWHM of a mild Gaussian post-filter that suppresses
@@ -289,8 +292,12 @@ del cyl_mask
 # simplified SVRG (see
 # :ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py` for the
 # recommended form): the preconditioner is :math:`x / A^T 1` without a floor
-# and is frozen after the first epochs, the subset steps use ``step_size``
-# and the subsets are visited in a fixed order.
+# and is frozen after the first epochs, and the subsets are visited in a
+# fixed order.  The full-gradient step at the anchor uses step size 1 (the
+# MLEM step), the variance-reduced subset steps use ``step_size = 2``: the EM
+# preconditioner is conservative, and the larger step speeds up the
+# convergence that this noise comparison needs (it is a choice for this
+# example, not a general recommendation).
 # ``svrg_calc_snapshot_gradients`` computes and stores all subset gradients at
 # the current anchor point; ``svrg_update`` performs a single
 # variance-reduced subset step.

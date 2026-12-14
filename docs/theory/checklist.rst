@@ -43,8 +43,8 @@ Things to remember
 
 **Preconditioner** (:doc:`preconditioners`)
 
-- :math:`p = \tilde x / (S + c(\tilde x)\, \tilde x)` with the majorizer
-  curvature :math:`c` and the floor :math:`\tilde x = \max(x, 10^{-3} \bar x)`
+- :math:`p = \underline{x} / (S + c(\underline{x})\, \underline{x})` with the majorizer
+  curvature :math:`c` and the floor :math:`\underline{x} = \max(x, 10^{-3} \langle x \rangle)`
   (:func:`.diagonal_em_preconditioner`); 0 outside the field of view;
   step size 1; full sensitivity :math:`S` also for subset methods.
 - Without the floor, voxels set to 0 stay at 0 forever.

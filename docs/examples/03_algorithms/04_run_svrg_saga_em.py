@@ -228,7 +228,10 @@ kappa = kappa / float(xp.sqrt(xp.mean(kappa[x_true > 0] ** 2)))
 # costs no projections, so all algorithms below use its **exact** gradient
 # and majorizer curvature in every update; only the data term is split into
 # subsets.  The objective :math:`\Phi = D + \beta R` (with :math:`D` summed in
-# float64) is evaluated once per epoch, for monitoring only.
+# float64) is evaluated once per epoch, for monitoring only.  It uses the
+# default "safe epsilon" mode of :class:`.NegPoissonLogL`, the updates the
+# exact ratio :math:`y / \bar y`; with :math:`s > 0` the difference is
+# negligible.
 
 neighbours = NeighbourDifference(img_shape, "full", voxel_size=voxel_size, distance_weighting="inverse")
 prior = PairwisePrior(RelativeDifferencePotential(gamma=gamma, eps=eps), neighbourhood=neighbours, kappa=kappa, beta=beta)
@@ -280,10 +283,13 @@ def os_map_em(x: Array):
 #
 # .. math::
 #
-#     p = \frac{\tilde x}{S + c(\tilde x)\, \tilde x}, \qquad \tilde x = \max(x, 10^{-3} \bar x)
+#     p = \frac{\underline{x}}{S + c(\underline{x})\, \underline{x}}, \qquad
+#     \underline{x} = \max(\tilde x, 10^{-3} \langle \tilde x \rangle)
 #
 # is updated (:func:`.diagonal_em_preconditioner`, majorizer curvature
-# :math:`c` of the prior, floor).  The subset steps use the variance-reduced
+# :math:`c` of the prior; :math:`\underline{x}` is the anchor with a floor at
+# :math:`10^{-3}` of its mean :math:`\langle \tilde x \rangle` over the field
+# of view).  The subset steps use the variance-reduced
 # gradient
 #
 # .. math::

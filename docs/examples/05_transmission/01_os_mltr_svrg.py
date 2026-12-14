@@ -150,17 +150,17 @@ fov_mask = proj.fov_mask()
 
 b = xp.full(proj.out_shape, blank_counts, device=dev, dtype=xp.float32)
 
-psi_true = b * xp.exp(-proj(mu_true))
+zbar_true = b * xp.exp(-proj(mu_true))
 s = xp.full(
     proj.out_shape,
-    scatter_fraction * float(xp.mean(psi_true)),
+    scatter_fraction * float(xp.mean(zbar_true)),
     device=dev,
     dtype=xp.float32,
 )
 
 np.random.seed(1)
 y = xp.asarray(
-    np.random.poisson(to_numpy_array(psi_true + s)),
+    np.random.poisson(to_numpy_array(zbar_true + s)),
     device=dev,
     dtype=xp.float32,
 )
@@ -239,9 +239,9 @@ def subset_grad(mu: Array, k: int) -> Array:
 # ----------------------------
 #
 # MLTR is preconditioned gradient ascent
-# :math:`\mu \leftarrow [\mu + D(\mu)\odot\nabla_\mu L]_+` with the
+# :math:`\mu \leftarrow [\mu + p(\mu)\odot\nabla_\mu L]_+` with the
 # Newton-type diagonal preconditioner
-# :math:`D_j = 1/P^T[(P\mathbf 1)\,\bar z^2/\bar y]_j`.  Each iteration
+# :math:`p_j = 1/P^T[(P\mathbf 1)\,\bar z^2/\bar y]_j`.  Each iteration
 # (= epoch) is one full data pass.  All algorithms start from
 # :math:`\mu = 0`.
 
@@ -360,10 +360,10 @@ cost_lbfgs: list[float] = []  # -L recorded at every function evaluation
 
 def neg_logL_and_grad(mu_flat: np.ndarray) -> tuple[float, np.ndarray]:
     m = xp.asarray(mu_flat.reshape(proj.in_shape), dtype=xp.float32, device=dev)
-    psi = b * xp.exp(-proj(m))
-    ybar = psi + s
+    zbar = b * xp.exp(-proj(m))
+    ybar = zbar + s
     val = float(xp.sum(xp.astype(ybar - y * xp.log(ybar), xp.float64)))
-    grad = proj.adjoint(psi / ybar * (y - ybar))  # gradient of -L
+    grad = proj.adjoint(zbar / ybar * (y - ybar))  # gradient of -L
     cost_lbfgs.append(val)
     return val, np.asarray(to_numpy_array(grad)).ravel().astype(np.float64)
 

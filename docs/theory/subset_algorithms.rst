@@ -175,7 +175,7 @@ Practical recipe
    of view).
 2. :math:`\kappa` weights (if wanted) from the heavily smoothed warm-start
    image.
-3. SVRG with the preconditioner :math:`\tilde x / (S + c(\tilde x)\,\tilde x)`
+3. SVRG with the preconditioner :math:`\underline{x} / (S + c(\underline{x})\,\underline{x})`
    (majorizer :math:`c`, floor), step size 1, anchor every second epoch --
    or SAGA-EM with the majorizer and the stored ratios computed at the
    start image.  (Filling the store during the OSEM warm start saves one

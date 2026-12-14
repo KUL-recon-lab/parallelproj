@@ -144,17 +144,17 @@ fov_mask = proj.fov_mask()
 
 b = xp.full(proj.out_shape, blank_counts, device=dev, dtype=xp.float32)
 
-psi_true = b * xp.exp(-proj(mu_true))
+zbar_true = b * xp.exp(-proj(mu_true))
 s = xp.full(
     proj.out_shape,
-    scatter_fraction * float(xp.mean(psi_true)),
+    scatter_fraction * float(xp.mean(zbar_true)),
     device=dev,
     dtype=xp.float32,
 )
 
 np.random.seed(1)
 y = xp.asarray(
-    np.random.poisson(to_numpy_array(psi_true + s)),
+    np.random.poisson(to_numpy_array(zbar_true + s)),
     device=dev,
     dtype=xp.float32,
 )
@@ -208,11 +208,11 @@ def neg_logL(mu: Array) -> float:
 
 
 def grad_logL(mu: Array) -> tuple[Array, Array, Array]:
-    """Gradient of the log-likelihood and the intermediates psi, ybar."""
-    psi = b * xp.exp(-proj(mu))
-    ybar = psi + s
-    grad = proj.adjoint(psi / ybar * (ybar - y))
-    return grad, psi, ybar
+    """Gradient of the log-likelihood and the intermediates zbar, ybar."""
+    zbar = b * xp.exp(-proj(mu))
+    ybar = zbar + s
+    grad = proj.adjoint(zbar / ybar * (ybar - y))
+    return grad, zbar, ybar
 
 
 # %%
@@ -224,17 +224,21 @@ def grad_logL(mu: Array) -> tuple[Array, Array, Array]:
 # (:math:`x \leftarrow x + \tfrac{x}{A^T\mathbf 1}\nabla_x L`):
 #
 # .. math::
-#     \mu \leftarrow \bigl[\, \mu + D(\mu) \odot \nabla_\mu L \,\bigr]_+ .
+#     \mu \leftarrow \bigl[\, \mu + p(\mu) \odot \nabla_\mu L \,\bigr]_+ .
 #
 # They share the gradient :math:`\nabla_\mu L` and differ **only** in the
-# diagonal preconditioner :math:`D`, the inverse of a separable majorant of
-# the curvature (the weight choice :math:`\alpha_j = 1` for MLTR):
+# diagonal preconditioner :math:`p`, the inverse of a separable bound of
+# the curvature.  Both distribute the curvature of a ray equally over the
+# voxels on it (De Pierro's convexity argument with the weights
+# :math:`P_{ij} / (P\mathbf 1)_i`, the choice :math:`\alpha_j = 1` in the
+# notation of :footcite:p:`Nuyts1998`), which gives the factor
+# :math:`P\mathbf 1`:
 #
 # * **MLTR** (Nuyts et al. :footcite:p:`Nuyts1998`) uses the Newton-type
 #   curvature :math:`\bar z^2/\bar y`:
 #
 #   .. math::
-#       D_j = 1 \,/\, \left( P^T\!\left[(P\mathbf 1)\,
+#       p_j = 1 \,/\, \left( P^T\!\left[(P\mathbf 1)\,
 #         \tfrac{\bar z^2}{\bar y}\right] \right)_j .
 #
 #   It is derived from a quadratic *approximation* of :math:`L`, so a
@@ -246,7 +250,7 @@ def grad_logL(mu: Array) -> tuple[Array, Array, Array]:
 #   *majorises* the per-ray negative log-likelihood on :math:`l \geq 0`:
 #
 #   .. math::
-#       D_j = 1 \,/\, P^T\!\left[(P\mathbf 1)\, c\right]_j,
+#       p_j = 1 \,/\, P^T\!\left[(P\mathbf 1)\, c\right]_j,
 #       \qquad
 #       c_i = \begin{cases}
 #         \left[ 2 \, \frac{f_i(0) - f_i(l_i) + \dot{f}_i(l_i) l_i}
@@ -276,18 +280,18 @@ def _precond(curv_sino: Array, mu: Array) -> Array:
     return xp.where(fov_mask, 1.0 / denom_safe, xp.zeros_like(mu))
 
 
-def precond_mltr(mu: Array, psi: Array, ybar: Array) -> Array:
-    """MLTR preconditioner: inverse Newton curvature psi^2 / ybar."""
-    return _precond(psi**2 / ybar, mu)
+def precond_mltr(mu: Array, zbar: Array, ybar: Array) -> Array:
+    """MLTR preconditioner: inverse Newton curvature zbar^2 / ybar."""
+    return _precond(zbar**2 / ybar, mu)
 
 
-def precond_sps(mu: Array, psi: Array, ybar: Array) -> Array:
+def precond_sps(mu: Array, zbar: Array, ybar: Array) -> Array:
     """SPS preconditioner: inverse Erdogan & Fessler optimal curvature."""
     line_int = proj(mu)
     # optimal curvature of f(l) = (b e^-l + s) - y log(b e^-l + s)
     f_l = ybar - y * xp.log(ybar)
     f_0 = (b + s) - y * xp.log(b + s)
-    fdot_l = psi / ybar * (y - ybar)
+    fdot_l = zbar / ybar * (y - ybar)
     fddot_0 = xp.clip(b * (1 - y * s / (b + s) ** 2), 0, None)
     small = line_int < 1e-3  # fall back to f''(0) for tiny l (cancellation)
     line_int_safe = xp.where(small, xp.ones_like(line_int), line_int)
@@ -304,8 +308,8 @@ def precond_sps(mu: Array, psi: Array, ybar: Array) -> Array:
 # -----------------------
 #
 # Both algorithms use the identical update skeleton
-# ``mu <- [mu + D * grad]_+`` from a zero initialisation; only the
-# preconditioner ``D`` differs.  We record :math:`-L` after every iteration
+# ``mu <- [mu + p * grad]_+`` from a zero initialisation; only the
+# preconditioner ``p`` differs.  We record :math:`-L` after every iteration
 # and count the iterations in which it increases by more than the float32
 # rounding level (the updates themselves run in float32), i.e. the
 # non-monotone steps.
@@ -321,8 +325,8 @@ for name, precond in algorithms.items():
     cost_iter[0] = neg_logL(mu)
     for it in range(num_iter):
         print(f"{name:4} iteration {it + 1:03}/{num_iter:03}", end="\r")
-        grad, psi, ybar = grad_logL(mu)
-        mu = xp.clip(mu + precond(mu, psi, ybar) * grad, 0, None)
+        grad, zbar, ybar = grad_logL(mu)
+        mu = xp.clip(mu + precond(mu, zbar, ybar) * grad, 0, None)
         cost_iter[it + 1] = neg_logL(mu)
     print()
     mu_final[name] = mu
@@ -357,11 +361,11 @@ cost_lbfgs: list[float] = []
 
 def neg_logL_and_grad(mu_flat: np.ndarray) -> tuple[float, np.ndarray]:
     mu = xp.asarray(mu_flat.reshape(proj.in_shape), dtype=xp.float32, device=dev)
-    psi = b * xp.exp(-proj(mu))
-    ybar = psi + s
+    zbar = b * xp.exp(-proj(mu))
+    ybar = zbar + s
     val = float(xp.sum(xp.astype(ybar - y * xp.log(ybar), xp.float64)))
     # gradient of -L (note the sign flip vs. grad_logL)
-    grad = proj.adjoint(psi / ybar * (y - ybar))
+    grad = proj.adjoint(zbar / ybar * (y - ybar))
     cost_lbfgs.append(val)
     return val, np.asarray(to_numpy_array(grad)).ravel().astype(np.float64)
 

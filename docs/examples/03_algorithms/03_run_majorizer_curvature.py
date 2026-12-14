@@ -8,14 +8,16 @@ The relative difference prior (RDP, :class:`.RelativeDifferencePotential`)
 
 .. math::
 
-    R(x) = \\beta \\sum_{(j,k)} w_{jk}\\,
+    R(x) = \\sum_{(j,k)} w_{jk}\\,
     \\frac{(x_j - x_k)^2}{x_j + x_k + \\gamma |x_j - x_k| + \\varepsilon},
     \\qquad x \\geq 0,
 
-is the most widely used edge-preserving prior in clinical PET.  Algorithms
+is the most widely used edge-preserving prior in clinical PET.  It enters
+the objective :math:`\\Phi = D + \\beta R` with the data fidelity :math:`D`
+and the weight :math:`\\beta`.  Algorithms
 with a fixed step size -- MAP-EM, or preconditioned (stochastic) gradient
-methods such as SVRG -- need a curvature :math:`c` of the prior.  A common
-choice is :math:`2\\,\\operatorname{diag}(\\nabla^2 R)`, which is cheap but not
+methods such as SVRG -- need a curvature :math:`c` of :math:`\\beta R`.  A common
+choice is :math:`2\\,\\operatorname{diag}(\\nabla^2 R)` (times :math:`\\beta`), which is cheap but not
 an upper bound of the prior.  This example shows where it fails and that the
 **separable majorizer**
 (:meth:`.PairwisePrior.separable_majorizer_curvature`) does not -- for the
@@ -81,8 +83,8 @@ rng = np.random.default_rng(1)
 #
 # .. math::
 #
-#     \frac{\partial^2 f}{\partial a^2} = \frac{2 (2b + \varepsilon)^2}{D^3},
-#     \qquad D = a + b + \gamma (a - b) + \varepsilon,
+#     \frac{\partial^2 f}{\partial a^2} = \frac{2 (2b + \varepsilon)^2}{q^3},
+#     \qquad q = a + b + \gamma (a - b) + \varepsilon,
 #
 # which goes to 0 if its neighbour :math:`b` goes to 0.  The optimal
 # curvature of an isotropic quadratic majorizer of the pair term is
@@ -159,14 +161,14 @@ fig.show()
 #
 # A 64 x 64 image with a warm background (1), two lesions (contrast 4 and 8)
 # and a hot structure that touches the first rows.  The forward model is a
-# nearly diagonal matrix :math:`A = \operatorname{diag}(c\, a)\, B` with a
+# nearly diagonal matrix :math:`A = \operatorname{diag}(\nu\, a)\, B` with a
 # small Gaussian blur :math:`B` (:math:`\sigma` = 1 pixel) and a
 # **triangular sensitivity profile** :math:`a` along the rows (1 in the
 # centre, 0.02 in the first and last rows), as along the axis of a PET
 # scanner.  The object ends two rows before the image edge: a sharp edge
 # where the sensitivity is lowest -- the setting that is notoriously hard for
-# preconditioned algorithms.  Low counts (3 expected counts per voxel at
-# sensitivity 1) and a contamination of 20 %.
+# preconditioned algorithms.  Low counts (:math:`\nu = 3` expected counts per voxel at
+# sensitivity 1, ``counts`` below) and a contamination of 20 %.
 
 n = 64
 x_true = np.zeros((n, n))
@@ -238,12 +240,13 @@ fig.show()
 #
 # **Preconditioned gradient descent (PGD)**, the full-gradient version of the
 # SVRG steps of the other examples, with step size 1:
-# :math:`x^+ = [x - D \nabla\Phi(x)]_+` with
-# :math:`D = \tilde x / (A^T 1 + c(\tilde x)\, \tilde x)`
+# :math:`x^+ = [x - p \odot \nabla\Phi(x)]_+` with
+# :math:`p = \underline{x} / (A^T 1 + c(\underline{x})\, \underline{x})`
 # (:func:`.diagonal_em_preconditioner`).  Without a floor
-# (:math:`\tilde x = x`), :math:`D_j \propto x_j`: a voxel that an
+# (:math:`\underline{x} = x`), :math:`p_j \propto x_j`: a voxel that an
 # overshooting step sets to 0 stays at 0 forever.  With the default floor,
-# :math:`\tilde x = \max(x, 10^{-3} \bar x)`.
+# :math:`\underline{x} = \max(x, 10^{-3} \langle x \rangle)` with the mean
+# :math:`\langle x \rangle` over the field of view.
 
 num_iter = 300
 
@@ -265,8 +268,8 @@ def run(alg: str, prior: PairwisePrior, kind: str, rel_floor: float = 1e-3):
                 sq = np.sqrt(b**2 + 4 * c * adjoint_ones * x_em)
                 x = np.where(b > 0, 2 * adjoint_ones * x_em / (b + sq), (sq - b) / (2 * c))
         else:
-            D = diagonal_em_preconditioner(x, adjoint_ones, curvature, rel_floor=rel_floor)
-            x = np.maximum(x - D * (data_fidelity.gradient(x) + prior.gradient(x)), 0)
+            p = diagonal_em_preconditioner(x, adjoint_ones, curvature, rel_floor=rel_floor)
+            x = np.maximum(x - p * (data_fidelity.gradient(x) + prior.gradient(x)), 0)
         with np.errstate(all="ignore"):
             obj.append(data_fidelity(x) + prior(x) if np.all(np.isfinite(x)) else np.nan)
         if not np.isfinite(obj[-1]):
@@ -293,7 +296,7 @@ def reference(prior: PairwisePrior, x0: np.ndarray):
 #
 # Two settings: :math:`\gamma = 4` (the default of the other examples) and
 # :math:`\gamma = 32` (strongly edge preserving), both with the
-# :math:`\kappa` weights, :math:`\beta = 3 \cdot` counts,
+# :math:`\kappa` weights, :math:`\beta = 3 \nu`,
 # :math:`\varepsilon = 10^{-3}` (of the background activity) and the full
 # 3 x 3 neighbourhood with inverse-distance weights
 # (:class:`.NeighbourDifference`).  The tables of :math:`H` for both
@@ -427,9 +430,9 @@ fig.show()
 #   with step size 1 robust.  Where :math:`2 \operatorname{diag}(H)` works, it
 #   can be somewhat faster: it is not a guaranteed bound and therefore less
 #   conservative.
-# - The floor (:math:`\tilde x = \max(x, 10^{-3} \bar x)`) matters for
+# - The floor (:math:`\underline{x} = \max(x, 10^{-3} \langle x \rangle)`) matters for
 #   preconditioners :math:`\propto x`: without it, voxels set to 0 by one
-#   step stay at 0 -- for every :math:`\gamma`, already for :math:`\gamma = 2`.
+#   step stay at 0, whatever the value of :math:`\gamma`.
 #
 # .. seealso::
 #
