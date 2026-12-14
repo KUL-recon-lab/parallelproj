@@ -263,9 +263,11 @@ def grad_logL(mu: Array) -> tuple[Array, Array, Array]:
 #   the Newton curvature, so SPS takes more conservative steps, but every
 #   update is **monotone** (under the concavity condition of section 4).
 #
-# Each iteration costs one forward and two back projections (plus the
+# Each iteration needs one forward and two back projections (plus the
 # precomputed :math:`P\mathbf 1`), updates all voxels simultaneously, and
-# enforces non-negativity by clipping.  Voxels outside the FOV have a zero
+# enforces non-negativity by clipping.  (For readability, ``precond_sps``
+# below computes the line integrals :math:`P\mu` a second time, and
+# recording :math:`-L` costs one more forward projection per iteration.)  Voxels outside the FOV have a zero
 # preconditioner denominator and are not updated.
 
 

@@ -272,15 +272,18 @@ for i in range(num_iter_mlem):
 #
 # The finite-difference gradient operator :math:`\nabla` and the cost
 # function :math:`f(x)` from section 1 (up to a constant), evaluated on the
-# sinogram data for both algorithms.
+# sinogram data for both algorithms.  The sums run over many bins, so they are
+# accumulated in float64.
 
 op_G = parallelproj.operators.FiniteForwardDifference(pet_lin_op.in_shape)
 
 
 def cost_function(img):
     exp = pet_lin_op(img) + contamination
-    res = float(xp.sum(exp - d * xp.log(exp)))
-    res += beta * float(xp.sum(xp.linalg.vector_norm(op_G(img), axis=0)))
+    res = float(xp.sum(xp.astype(exp - d * xp.log(exp), xp.float64)))
+    res += beta * float(
+        xp.sum(xp.astype(xp.linalg.vector_norm(op_G(img), axis=0), xp.float64))
+    )
     return res
 
 
@@ -367,19 +370,23 @@ T = xp.where(
 
 # %%
 # Every PDHG iteration uses one full forward and back projection of the
-# sinogram data.  The cost is evaluated after each primal update.  We also
+# sinogram data.  The cost is recorded for the start image (index 0) and
+# after each primal update (index ``i + 1``: the image after ``i + 1``
+# iterations).  We also
 # keep the PDHG image after ``num_iter_spdhg`` iterations, to compare it with
 # LM-SPDHG after the same number of iterations.
 
 print("")
-cost_pdhg = np.zeros(num_iter_pdhg, dtype=np.float32)
+cost_pdhg = np.zeros(num_iter_pdhg + 1, dtype=np.float64)
+if track_cost:
+    cost_pdhg[0] = cost_function(x_pdhg)
 
 for i in range(num_iter_pdhg):
     x_pdhg -= T * zbar
     x_pdhg = xp.where(x_pdhg < 0, xp.zeros_like(x_pdhg), x_pdhg)
 
     if track_cost:
-        cost_pdhg[i] = cost_function(x_pdhg)
+        cost_pdhg[i + 1] = cost_function(x_pdhg)
 
     if i == (num_iter_spdhg - 1):
         x_pdhg_early = 1.0 * x_pdhg
@@ -401,7 +408,7 @@ for i in range(num_iter_pdhg):
     z = z + delta_z
     zbar = z + delta_z
 
-    print(f"PDHG iter {(i+1):04} / {num_iter_pdhg}, cost {cost_pdhg[i]:.7e}", end="\r")
+    print(f"PDHG iter {(i+1):04} / {num_iter_pdhg}, cost {cost_pdhg[i + 1]:.7e}", end="\r")
 
 # %%
 # 9. Conversion of the emission sinogram to listmode
@@ -413,18 +420,13 @@ for i in range(num_iter_pdhg):
 #
 # .. warning::
 #     The created event list is "ordered" (sorted by sinogram bin).  Since the
-#     listmode subsets below take every ``num_subsets``-th event, we shuffle
-#     the events first.
+#     listmode subsets below take every ``num_subsets``-th event, we ask for
+#     shuffled events (``shuffle=True``).
 
 print(f"\nGenerating LM events ({float(xp.sum(d)):.2e})")
 event_start_coords, event_end_coords, event_tofbins = proj.convert_sinogram_to_listmode(
-    d
+    d, shuffle=True
 )
-
-random_inds = np.random.permutation(event_start_coords.shape[0])
-event_start_coords = event_start_coords[random_inds, :]
-event_end_coords = event_end_coords[random_inds, :]
-event_tofbins = event_tofbins[random_inds]
 
 # %%
 # 10. Listmode subset forward models
@@ -606,13 +608,13 @@ T_lm = xp.min(T_A_lm, axis=0)
 # iteration therefore uses every event once, i.e. one pass over the data, like
 # one PDHG iteration.
 #
-# At the start of every iteration we record the cost and the PSNR of the
-# current image with respect to the PDHG reference (with the maximum of the
-# true image as peak value).
+# As for PDHG, we record the cost of the start image and of the image after
+# every iteration, and the PSNR of these images with respect to the PDHG
+# reference (with the maximum of the true image as peak value).
 
 print("")
-cost_lmspdhg = np.zeros(num_iter_spdhg, dtype=np.float32)
-psnr_lmspdhg = np.zeros(num_iter_spdhg, dtype=np.float32)
+cost_lmspdhg = np.zeros(num_iter_spdhg + 1, dtype=np.float64)
+psnr_lmspdhg = np.zeros(num_iter_spdhg + 1, dtype=np.float64)
 
 psnr_scale = float(xp.max(x_true))
 
@@ -657,6 +659,13 @@ for i in range(num_iter_spdhg):
 
         z = z + dz
         zbar = z + (dz / p)
+
+# the image after the last iteration
+psnr_lmspdhg[-1] = 10 * math.log10(
+    (psnr_scale**2) / float(xp.mean((x_lmspdhg - x_pdhg) ** 2))
+)
+if track_cost:
+    cost_lmspdhg[-1] = cost_function(x_lmspdhg)
 
 print("")
 
@@ -703,13 +712,12 @@ fig.show()
 #
 # The cost function per iteration (one pass over the data for both
 # algorithms), a zoom to the first ``num_iter_spdhg`` iterations, and the PSNR
-# of LM-SPDHG with respect to the PDHG reference.  The LM-SPDHG values were
-# recorded at the start of each iteration, i.e. after 0, 1, 2, ... completed
-# iterations.
+# of LM-SPDHG with respect to the PDHG reference.  Both curves start at
+# iteration 0, the common MLEM start image.
 
 if track_cost:
-    it_pdhg = np.arange(1, num_iter_pdhg + 1)
-    it_lmspdhg = np.arange(num_iter_spdhg)
+    it_pdhg = np.arange(num_iter_pdhg + 1)
+    it_lmspdhg = np.arange(num_iter_spdhg + 1)
 
     fig2, ax2 = plt.subplots(1, 3, figsize=(10, 3.5), layout="constrained")
     for i in range(2):
@@ -731,8 +739,8 @@ if track_cost:
     fig2.show()
 
 # %%
-# The first LM-SPDHG value is the cost of the MLEM initialization.  After a
-# few iterations, LM-SPDHG reaches a lower cost than PDHG after the same
+# The first value of both curves is the cost of the MLEM initialization.
+# After a few iterations, LM-SPDHG reaches a lower cost than PDHG after the same
 # number of passes over the data.  Its PSNR with respect to the PDHG
 # reference increases overall, but not monotonically: SPDHG is a stochastic
 # algorithm, and its early iterates can overshoot.

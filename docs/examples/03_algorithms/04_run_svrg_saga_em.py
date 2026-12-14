@@ -94,7 +94,7 @@ xp, dev = suggest_array_backend_and_device()
 
 num_subsets = 12
 num_epochs = iterations_for_device(dev, cpu=5, gpu=30, what="epochs")
-num_epochs_ref = 2 * num_epochs  # longer run for the reference optimum
+num_passes_ref = 3 * num_epochs  # data passes of the longer run for the reference optimum
 
 gamma = 4.0
 eps = 1e-3
@@ -297,12 +297,14 @@ def os_map_em(x: Array):
 #     g = \nabla D(\tilde x) - m \bigl(r^{(k)}(x) - r^{(k)}(\tilde x)\bigr)
 #     + \beta \nabla R(x), \qquad x \leftarrow [x - p \odot g]_+ ,
 #
-# with step size 1.  An epoch with an anchor costs 2 data passes, the others 1.
+# with step size 1.  An epoch with an anchor costs 2 data passes, the others 1,
+# so SVRG is run for a budget of data passes, not for a number of epochs.
 
 
-def svrg(x: Array, epochs: int):
+def svrg(x: Array, max_passes: int):
     passes, obj = [0], [objective(x)]
-    for epoch in range(epochs):
+    epoch = 0
+    while passes[-1] < max_passes:
         if epoch % 2 == 0:
             r_anchor = [ratio_backprojection(k, x) for k in range(num_subsets)]
             grad_D_anchor = S - sum(r_anchor)
@@ -316,6 +318,7 @@ def svrg(x: Array, epochs: int):
             x = xp.clip(x - p * g, 0, None)
         passes.append(passes[-1] + cost)
         obj.append(objective(x))
+        epoch += 1
     return x, passes, obj
 
 
@@ -366,15 +369,18 @@ def saga_em(x: Array, epochs: int):
 # 9. Reconstructions
 # ------------------
 #
-# All three start from the warm-start image.  The reference optimum
-# :math:`\Phi^*` comes from a twice as long SVRG run.
+# All three start from the warm-start image and get (about) the same budget
+# of ``num_epochs`` data passes: ``num_epochs`` epochs of OS-MAP-EM and
+# SAGA-EM (plus the pass that fills the store of SAGA-EM), about two thirds
+# as many epochs of SVRG.  The reference optimum :math:`\Phi^*` comes from a
+# three times longer SVRG run.
 
 results = {
     "OS-MAP-EM": os_map_em(x_init),
-    "SVRG": svrg(x_init, num_epochs),
+    "SVRG": svrg(x_init, num_epochs),  # budget in data passes
     "SAGA-EM": saga_em(x_init, num_epochs),
 }
-x_ref, _, obj_ref = svrg(x_init, num_epochs_ref)
+x_ref, _, obj_ref = svrg(x_init, num_passes_ref)
 f_star = min(min(obj_ref), *(min(r[2]) for r in results.values()))
 
 # %%
@@ -402,7 +408,7 @@ fig.show()
 # 11. Images
 # ----------
 #
-# Central slice after the budget of each algorithm, the reference, and a
+# Central slice after the (equal) budget of data passes of each algorithm, the reference, and a
 # profile through the hottest insert.
 
 xt = to_numpy_array(x_true)

@@ -495,6 +495,36 @@ show_points(recons, "reconstructions", vmax_zoom=6.0)
 show_points({m: smoothed[m] for m in MODELS}, f"post-filtered (sigma = {sigma_post:.1f} mm)", vmax_zoom=3.0)
 
 # %%
+# Profiles along y through the centres of the cold and the hot disk
+# (x = -110 mm), without (left) and with (right) the post-filter.  They show
+# what the images above only hint at: the recovery in the disks (0.25 and 2
+# in the truth) and the overshoot at their edges and at the edge of the
+# body, which depend on the resolution model.
+
+i_disk = voxel_index(-110.0)
+in_profile = np.abs(x_mm) <= 160
+fig, ax = plt.subplots(1, 2, figsize=(13, 4), layout="constrained", sharey=True)
+for a, images, title in [
+    (ax[0], {"ground truth": x_true, **recons}, "reconstructions"),
+    (ax[1], smoothed, f"post-filtered (sigma = {sigma_post:.1f} mm)"),
+]:
+    for c, (name, img) in enumerate(images.items()):
+        a.plot(
+            x_mm[in_profile],
+            img[i_disk, in_profile],
+            color="k" if name == "ground truth" else EXAMPLE_COLORS[c - 1],
+            lw=1.0 if name == "ground truth" else 1.3,
+            label=name,
+        )
+    a.set_xlabel("y (mm)")
+    a.set_title(title, fontsize="medium")
+    a.grid(ls=":")
+ax[0].set_ylabel("image value")
+ax[0].set_ylim(0, 3)
+ax[0].legend(fontsize="small")
+fig.show()
+
+# %%
 # Summary
 # -------
 #
