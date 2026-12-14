@@ -16,7 +16,7 @@ PYPROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
 
 
 def _split(requirement: str) -> tuple[str, str]:
-    """'numpy>=1.23' -> ('numpy', '>=1.23')"""
+    """'numpy>=1.26' -> ('numpy', '>=1.26')"""
     m = re.fullmatch(r"([A-Za-z0-9_.\-]+)\s*(.*)", requirement.strip())
     assert m, requirement
     return m.group(1).lower(), m.group(2).replace(" ", "")

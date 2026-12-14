@@ -618,7 +618,7 @@ class C2Function(C1Function):
     def hessian_diag_vec_prod(self, x: Array, v: Array) -> Array:
         """Deprecated alias of :meth:`hessian_vec_prod`.
 
-        .. deprecated:: 2.1
+        .. deprecated:: 3.0
             The name suggested :math:`\\operatorname{diag}(H_f(x)) \\odot v`,
             but for non-separable functions (e.g. :class:`C2AffineObjective`)
             the full Hessian-vector product :math:`\\beta H_f(x)\\, v` was and

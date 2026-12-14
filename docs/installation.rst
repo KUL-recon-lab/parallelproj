@@ -65,7 +65,9 @@ Backup: pip (e.g. Google Colab)
     `Google Colab <https://colab.research.google.com>`_: the pip wheels of the
     backend cover fewer platforms than the conda-forge builds (no macOS on
     Intel, CUDA only on Linux x86_64), and pip does not choose the CPU or CUDA
-    build for you.
+    build for you.  On Intel Macs, ``pip install "parallelproj[cpu]"`` tries to
+    build ``parallelproj-core`` from its source distribution (which needs a C++
+    compiler and CMake); use conda-forge there.
 
 ``parallelproj`` and its compiled backend (the ``parallelproj-core*`` wheels of
 `libparallelproj <https://libparallelproj.readthedocs.io>`_) are also on PyPI.
@@ -94,7 +96,9 @@ install.
 
 To use the GPU from Python, also install `CuPy <https://cupy.dev>`_ or
 `PyTorch <https://pytorch.org>`_ with CUDA support (both are preinstalled on
-Colab's GPU runtimes), e.g. ``pip install cupy-cuda12x``.
+Colab's GPU runtimes), for the CUDA major version of your extra:
+``pip install cupy-cuda12x`` with ``[cuda12]``, ``pip install cupy-cuda13x``
+with ``[cuda13]``.
 
 On **Google Colab**, choose *Runtime -> Change runtime type -> GPU* and run
 

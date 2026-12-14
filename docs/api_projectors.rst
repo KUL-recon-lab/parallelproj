@@ -4,7 +4,7 @@ PET projectors ``parallelproj.projectors``
 ------------------------------------------
 
 A PET sinogram projector is the last link in a short construction chain, and
-there are **two routes** depending on the scanner:
+there are **three routes** depending on the scanner and the data:
 
 * **Regular-polygon route** -- for scanners with cylindrical symmetry and a
   single layer of LOR endpoints (the most common case):
