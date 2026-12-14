@@ -81,16 +81,14 @@ Common tasks also work without a shell: `pixi run test`, `pixi run docs-fast`
 (`pixi run -e cuda13 test` for the GPU tests).
 
 If you prefer not to use pixi, the second option is a conda environment from conda-forge
-with the dependencies, plus an editable install of your clone (without pip dependencies):
+with the dependencies, plus an editable install of your clone (changes to the sources are used right away, no
+reinstall needed; `--no-deps` keeps pip from installing anything else):
 
 ```bash
 conda create -n parallelproj-dev -c conda-forge python=3.12 "parallelproj-core>=3" numpy scipy array-api-compat matplotlib pytest array-api-strict
 conda activate parallelproj-dev
 pip install --no-deps -e .
 ```
-
-A pure pip setup (`pip install -e ".[cpu]" pytest`, or `.[cuda12]` / `.[cuda13]`) is only the
-last resort: the PyPI wheels of the backend mainly exist for Google Colab.
 
 See **[CONTRIBUTING.md](https://github.com/KUL-recon-lab/parallelproj/blob/main/CONTRIBUTING.md)**
 for coding conventions, testing/coverage, the git hooks and the pull-request workflow.
