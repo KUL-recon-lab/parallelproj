@@ -31,7 +31,7 @@ towards the edge of the field of view.
   :math:`\\kappa` :footcite:p:`Fessler1996` and **isotropic** with
   direction-dependent pair weights :footcite:p:`Stayman2000,Nuyts2003`,
 - how to calibrate :math:`\\beta`, the axial prior weight and the
-  post-filter for a target resolution with :mod:`parallelproj.resolution`,
+  post-filter for a target resolution with ``map_resolution.py`` (WIP module next to this script),
 - which targets are reachable with a shift-variant scanner resolution,
 - how it compares to the clinical approach, OSEM with a Gaussian
   post-filter, in resolution and noise.
@@ -80,7 +80,7 @@ from parallelproj._examples_utils import (
 )
 from parallelproj.functions import PairwisePrior, QuadraticPotential
 from parallelproj.operators import NeighbourDifference
-from parallelproj.resolution import (
+from map_resolution import (  # WIP module next to this script
     axial_weight_for_isotropic_resolution,
     beta_for_target_resolution,
     gaussian_filter_transfer,
@@ -310,7 +310,7 @@ fig.show()
 # the predicted response.  We quote the resolution as the full width at half
 # maximum (FWHM) of the profiles of the response through its peak along x, y
 # and z, the width one sees in the images (``measure="halfmax"`` in
-# :mod:`parallelproj.resolution`; the default there, the FWHM of the Gaussian
+# ``map_resolution.py``; the default there, the FWHM of the Gaussian
 # with the same MTF50, can be much smaller than the visible width of a MAP
 # response).  Three things make the resolution vary, and three parts of the
 # design compensate them:

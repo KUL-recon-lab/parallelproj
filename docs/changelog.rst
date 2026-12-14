@@ -90,29 +90,10 @@ New features
   reconstruction of noise-free 200 ps TOF data of an 80 cm scanner with a
   small and a wider image-based Gaussian, and with image + sinogram
   resolution models (point sources at increasing distance from the centre).
-- **Resolution of MAP reconstruction:** new module
+- **Resolution models of the scanner:** new module
   :mod:`parallelproj.resolution` (part of `#208
   <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_).
-  :func:`.lir_spectra` and :func:`.predicted_resolution` predict the
-  resolution of a MAP reconstruction from a local Fourier analysis of the
-  Fisher information and the prior Hessian (one forward and one back
-  projection per voxel); :func:`.beta_for_target_resolution` chooses
-  :math:`\beta` for a target resolution; :func:`.measured_resolution`
-  measures the resolution of a probe response; :func:`.approximate_fisher_diagonal`
-  and :func:`.kappa_for_uniform_resolution` give spatially variant prior
-  weights :math:`\kappa` for uniform resolution with a quadratic prior or
-  the relative difference prior (then :math:`\beta` is unit-free).
-  Resolution is quoted as the FWHM of the Gaussian with the same MTF50
-  (:func:`.mtf50_fwhm`).  :func:`.gaussian_filter_transfer` is the
-  transfer function of the (sampled) filter of
-  :class:`.GaussianFilterOperator`, for the ``post_filter`` of
-  :func:`.predicted_resolution`, and :func:`.post_filter_for_target_resolution`
-  chooses the FWHM of a Gaussian post-filter for a target resolution.
-  ``measure="halfmax"`` (:func:`.halfmax_fwhm`) quotes the resolution as the
-  full width at half maximum of the response profiles instead, and
-  :func:`.axial_weight_for_isotropic_resolution` chooses the weight of the
-  axial prior pairs for the same resolution along z as transaxially.
-  Resolution models of the scanner: :func:`.doi_radial_kernel` (radial
+  :func:`.doi_radial_kernel` (radial
   kernel matrix of the depth-of-interaction (parallax) blurring of crystals
   without DOI measurement, plus an optional Gaussian, for
   :class:`.SinogramResolutionOperator`), :func:`.mean_interaction_depth`
@@ -171,7 +152,7 @@ New features
   preconditioner plus the majorizer curvature of the prior (without it, SVRG
   diverges on the mMR data) and the decaying step size of the winning PETRIC
   2 submission, started from the OSEM image: below PETRIC's thresholds after
-  5 epochs (28 subsets) on the default data set.  Gallery section ``08_petric``, after ``07_resolution``.
+  5 epochs (28 subsets) on the default data set.  Gallery section ``07_petric``.
   Default data set: the Siemens mMR NEMA IQ phantom of PETRIC 1 (non-TOF,
   :math:`3.2 \cdot 10^7` prompts, no visible errors of the detector
   normalisation).  The data example also shows the residuals between the
@@ -592,43 +573,11 @@ Documentation
   installs ``parallelproj[cuda12]`` on a GPU runtime (``[cpu]`` otherwise) in
   the version of the docs and downloads the files the example needs; the
   downloadable notebooks have the same setup cell.
-- **New example: MAP reconstruction at a uniform, isotropic target
-  resolution** (new gallery section ``07_resolution``,
-  ``00_map_target_resolution.py``, part of `#208
-  <https://github.com/KUL-recon-lab/parallelproj/issues/208>`_, `#215
-  <https://github.com/KUL-recon-lab/parallelproj/issues/215>`_).  A 3D TOF
-  scanner (by default 600 mm diameter, 24 rings, 11.5 cm axial FOV, 10
-  degrees axial acceptance; diameter, axial length, acceptance angle,
-  resolution model, crystal pitch, ring spacing and TOF can be changed to
-  simulate other scanners, and the scanner is shown in 3D) and a torso
-  phantom with arms, spine, lungs, liver and a hot heart that varies along
-  z; or (``scanner = "brain"``) a 300 mm diameter scanner with a 30 cm axial
-  FOV and no ring-difference limit (LORs up to 45 degrees) and a head
-  phantom: a quadratic prior with :math:`\kappa` for uniform resolution,
-  direction-dependent in-plane pair weights from the Fisher information of
-  groups of views and an axial weight, plus a Gaussian post-filter,
-  calibrated with :mod:`parallelproj.resolution` for the same target
-  resolution in x, y and z.  The resolution is predicted and measured with
-  probes at twelve positions, also with :math:`\kappa` and the direction
-  factors from noisy data (the same resolution as with noise-free data), and
-  the approach is discussed, with a rule of thumb for which targets are
-  reachable relative to the worst scanner resolution in the object.  The
-  scanner has a shift-variant resolution model (an 800 mm ring with 12 mm
-  deep crystals: an image-based Gaussian and a sinogram-based parallax
-  kernel, about 2 mm at the centre and 4 mm radially at the edge of the
-  torso) and the target is 6 mm.  The MAP design is compared with the
-  clinical approach, OSEM (20 subsets, 10 epochs) and a single Gaussian
-  filter matched at the centre, in resolution and noise: with these TOF data
-  OSEM is nearly converged, and both give about the same uniformity and
-  noise.  The scanner, phantom, OSEM, the preconditioned SVRG MAP solver,
-  the probes and the figures are in ``07_resolution/resolution_utils.py``.  Not
-  executed on Read the Docs (on a GPU a few minutes; hours on a CPU).
-
-- **Unique names for the helper modules of the gallery sections**
-  (``07_resolution/resolution_utils.py``, ``08_petric/petric_utils.py``
-  instead of two ``utils.py``): examples of different sections run in one
-  process (e.g. ``SPHINX_GALLERY_PARALLEL=1 pixi run docs-gpu``) no longer
-  import each other's cached helpers.  The Colab setup cell downloads the
+- **Section-specific name of the helper module of the PETRIC examples**
+  (``07_petric/petric_utils.py`` instead of ``utils.py``): examples of
+  different sections run in one process (e.g.
+  ``SPHINX_GALLERY_PARALLEL=1 pixi run docs-gpu``) cannot import another
+  section's cached helpers.  The Colab setup cell downloads the
   ``*_utils.py`` of a section.
 
 - **Shorter documentation build.** (`#169

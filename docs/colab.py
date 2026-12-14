@@ -38,13 +38,13 @@ EXAMPLES = Path(__file__).resolve().parent / "examples"
 #: files (paths in the repository) that the examples of a section need besides
 #: parallelproj, in addition to the helper modules ``docs/examples/<section>/*_utils.py``
 SECTION_FILES = {
-    "08_petric": ["scripts/download_petric_data.py"],
+    "07_petric": ["scripts/download_petric_data.py"],
 }
 
 #: extra setup code of a section (runs after the downloads)
 SECTION_SETUP = {
     # the default data set of the PETRIC examples (a few hundred MB)
-    "08_petric": """\
+    "07_petric": """\
 if not os.path.exists("data/Siemens_mMR_NEMA_IQ/prompts.hs"):
     print("downloading the PETRIC data set Siemens_mMR_NEMA_IQ (PETRIC 1) ...")
     subprocess.run([sys.executable, "download_petric_data.py", "Siemens_mMR_NEMA_IQ",
@@ -87,7 +87,7 @@ def setup_cell(ref: str, version: str | None = None, section: str | None = None)
     ref: git ref the files (and, without version, parallelproj) come from
     version: install parallelproj==version from PyPI (release notebooks); None:
         install parallelproj from the git ref (dev notebooks, main)
-    section: examples section (e.g. "08_petric"), for the files its examples need
+    section: examples section (e.g. "07_petric"), for the files its examples need
     """
     git = f"git+https://github.com/{REPO}@{ref}"
     files = section_files(section)
@@ -133,6 +133,6 @@ print(f"parallelproj {v}, CUDA backend {'enabled' if cuda in ('1', 'True') else 
 
 
 def example_section(path: str) -> str | None:
-    """section of an example from a path like ".../08_petric/00_petric_data.py\""""
+    """section of an example from a path like ".../07_petric/00_petric_data.py\""""
     m = re.search(r"(\d{2}_[A-Za-z0-9_]+)[\\/][^\\/]+$", path)
     return m.group(1) if m else None
