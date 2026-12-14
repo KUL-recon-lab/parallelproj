@@ -1030,9 +1030,9 @@ class RegularPolygonPETProjector(LinearOperator):
         Parameters
         ----------
         sinogram : Array
-            Integer span-1 sinogram.
-            Non-TOF shape: ``lor_descriptor.spatial_sinogram_shape``.
-            TOF shape: ``(*lor_descriptor.spatial_sinogram_shape, num_tof_bins)``.
+            Integer span-1 sinogram with the projector's :attr:`out_shape`:
+            only the projected :attr:`views` (in that order) and a trailing
+            TOF axis if :attr:`tof` is enabled.
         shuffle : bool, optional
             Randomly shuffle the output rows (default ``False``).
             Uses numpy's global random state; call ``numpy.random.seed``
@@ -1050,8 +1050,9 @@ class RegularPolygonPETProjector(LinearOperator):
         TypeError
             If ``sinogram`` does not have an integer dtype.
         ValueError
-            If the LOR descriptor has ``span > 1``; :attr:`start_plane_index`
-            is only defined for span-1 descriptors.
+            If the LOR descriptor has ``span > 1`` (:attr:`start_plane_index`
+            is only defined for span-1 descriptors), or if the shape of
+            ``sinogram`` differs from :attr:`out_shape`.
         """
         lor_desc = self.lor_descriptor
         if not isinstance(lor_desc, RegularPolygonPETLORDescriptor):
@@ -1079,8 +1080,18 @@ class RegularPolygonPETProjector(LinearOperator):
                 f"sinogram must have an integer dtype, got {sinogram.dtype}"
             )
 
-        sc = to_numpy_array(lor_desc.start_in_ring_index)  # (num_views, num_rad)
-        ec = to_numpy_array(lor_desc.end_in_ring_index)
+        expected_shape = self._compute_out_shape()
+        if tuple(sinogram.shape) != tuple(expected_shape):
+            raise ValueError(
+                f"sinogram must have the projector's output shape {expected_shape} "
+                f"(views={self._views.shape[0]}, tof={self._tof}), got "
+                f"{tuple(sinogram.shape)}"
+            )
+
+        # crystal indices of the projected views only (in the order of views)
+        views = to_numpy_array(self._views).astype(np.intp)
+        sc = to_numpy_array(lor_desc.start_in_ring_index)[views]  # (n_views, num_rad)
+        ec = to_numpy_array(lor_desc.end_in_ring_index)[views]
         sr = to_numpy_array(lor_desc.start_plane_index)  # (num_planes,)
         er = to_numpy_array(lor_desc.end_plane_index)
 
@@ -1089,7 +1100,7 @@ class RegularPolygonPETProjector(LinearOperator):
         r_ax = lor_desc.radial_axis_num
 
         sino_np = to_numpy_array(sinogram).astype(np.int32)
-        tof_mode = sino_np.ndim == 4
+        tof_mode = len(expected_shape) == 4
 
         valid_vr = sc != ec  # self-pair bins are unphysical; skip them
 
@@ -1134,7 +1145,8 @@ class RegularPolygonPETProjector(LinearOperator):
         Parameters
         ----------
         sinogram : Array
-            an integer (TOF or non-TOF) emission sinogram
+            an integer (TOF or non-TOF) emission sinogram with the projector's
+            :attr:`out_shape` (only the projected :attr:`views`)
         shuffle : bool, optional
             if True, randomly shuffle the order of the output events,
             by default False. Shuffling is implemented via

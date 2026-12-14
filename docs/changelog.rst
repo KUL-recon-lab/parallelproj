@@ -373,6 +373,18 @@ Bug fixes
   NaN in ``mode="average"`` and an infinite ``norm()``.  The output now keeps
   only the target segments that the input fills; partially filled target
   segments raise a ``ValueError`` that names the span-1 segments to select.
+- **Unlisting with ``LOREndpointOrder.END_START``**
+  (`#228 <https://github.com/KUL-recon-lab/parallelproj/issues/228>`_):
+  ``regular_polygon_events_to_sinogram`` looked up the Michelogram plane with
+  the descriptor's swapped start/end rings, so every oblique event landed in
+  the mirror segment.  The ``plane_segment`` docstring now states that the
+  segment sign follows the Michelogram's ring order.
+- **Sinogram to listmode with a views subset** (#228):
+  ``convert_sinogram_to_crystal_index_events`` / ``convert_sinogram_to_listmode``
+  ignored the projector's ``views``; with ``views=[5]`` one count became one
+  event per view of the descriptor.  They now use the crystal pairs of the
+  projected views and require a sinogram of the projector's ``out_shape``
+  (``ValueError`` otherwise).
 - **``build_bin_to_class``** (#227) returned uninitialised memory for bins in
   no class; it now raises ``ValueError`` unless the classes partition the
   bins.

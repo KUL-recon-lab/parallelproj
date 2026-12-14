@@ -656,3 +656,144 @@ def test_error_detection_times_per_lor_offset(xp: ModuleType, dev: str) -> None:
     dt = xp.asarray([0.0], dtype=xp.float32, device=dev)
     with pytest.raises(NotImplementedError, match="scalar tofcenter_offset"):
         detection_times_to_tof_bin(d, d, dt, proj)
+
+
+# ---------------------------------------------------------------------------
+# LOREndpointOrder.END_START and projected views subsets (#228)
+# ---------------------------------------------------------------------------
+
+
+def _order_proj(xp, dev, order, span=1, sinogram_order=ppl.SinogramSpatialAxisOrder.RVP,
+                num_rings=4, tof_params=None, views=None):
+    scanner = _small_scanner(xp, dev, num_rings=num_rings)
+    lor_desc = ppl.RegularPolygonPETLORDescriptor(
+        scanner,
+        ppl.Michelogram(num_rings, max_ring_difference=num_rings - 1, span=span),
+        radial_trim=1,
+        sinogram_order=sinogram_order,
+        lor_endpoint_order=order,
+        view0_shift=3,
+    )
+    proj = pp_proj.RegularPolygonPETProjector(
+        lor_desc, img_shape=(4, 4, 4), voxel_size=(4.0, 4.0, 4.0), views=views
+    )
+    if tof_params is not None:
+        proj.tof_parameters = tof_params
+    return proj
+
+
+@pytest.mark.parametrize("order", list(ppl.LOREndpointOrder))
+@pytest.mark.parametrize("tof", [False, True])
+def test_sinogram_events_sinogram_identity(xp: ModuleType, dev: str, order, tof) -> None:
+    """sinogram -> crystal-index events -> sinogram is the identity (every
+    count returns to its own bin, not just to *a* bin), for both endpoint
+    orders, all sinogram orders, non-TOF and TOF."""
+    tof_params = (
+        ppt.TOFParameters(num_tofbins=5, tofbin_width=40.0, sigma_tof=5.0)
+        if tof else None
+    )
+    rng = np.random.default_rng(0)
+    for sinogram_order in ppl.SinogramSpatialAxisOrder:
+        proj = _order_proj(xp, dev, order, sinogram_order=sinogram_order,
+                           tof_params=tof_params)
+        desc = proj.lor_descriptor
+        sino = rng.integers(0, 3, size=proj.out_shape).astype(np.int32)
+        # self-pair bins are skipped by the conversion
+        valid_vr = to_numpy_array(desc.start_in_ring_index) != to_numpy_array(
+            desc.end_in_ring_index
+        )
+        vr = np.moveaxis(sino, (desc.view_axis_num, desc.radial_axis_num), (0, 1))
+        vr[~valid_vr] = 0
+        events = proj.convert_sinogram_to_crystal_index_events(
+            xp.asarray(sino, device=dev)
+        )
+        assert events.shape[0] == int(sino.sum())
+        back = _unlist(proj, events)
+        assert np.array_equal(back, sino)
+
+
+@pytest.mark.parametrize("order", list(ppl.LOREndpointOrder))
+@pytest.mark.parametrize("span", [1, 3])
+def test_unlisted_bin_connects_the_event_crystals(xp: ModuleType, dev: str, order, span) -> None:
+    """Every event lands in a bin whose LOR (span 1) / one of whose ring
+    pairs (span 3) connects the two hit crystals, in either orientation."""
+    proj = _order_proj(xp, dev, order, span=span, num_rings=5)
+    desc = proj.lor_descriptor
+    scanner = desc.scanner
+    n = scanner.num_lor_endpoints_per_ring
+    rng = np.random.default_rng(1)
+    events = np.stack(
+        [rng.integers(0, n, 400), rng.integers(0, 5, 400),
+         rng.integers(0, n, 400), rng.integers(0, 5, 400)], axis=1
+    ).astype(np.int32)
+
+    sc = to_numpy_array(desc.start_in_ring_index)
+    ec = to_numpy_array(desc.end_in_ring_index)
+    m = desc.michelogram
+    # (start ring, end ring) pairs of every plane in the *descriptor's* order
+    pairs = [
+        {(int(m.plane_start_rings[p, k]), int(m.plane_end_rings[p, k]))
+         for k in range(int(m.plane_multiplicity[p]))}
+        for p in range(desc.num_planes)
+    ]
+    if order is ppl.LOREndpointOrder.END_START:
+        pairs = [{(e, s) for s, e in pp} for pp in pairs]
+
+    n_binned = 0
+    for d1, r1, d2, r2 in events:
+        sino = _unlist(proj, np.asarray([[d1, r1, d2, r2]], dtype=np.int32))
+        hit = np.argwhere(sino > 0)
+        if hit.shape[0] == 0:
+            continue  # outside the michelogram / trimmed / self-pair
+        n_binned += 1
+        idx = dict(zip((desc.radial_axis_num, desc.view_axis_num, desc.plane_axis_num), hit[0]))
+        r, v, p = idx[desc.radial_axis_num], idx[desc.view_axis_num], idx[desc.plane_axis_num]
+        s_c, e_c = int(sc[v, r]), int(ec[v, r])
+        if (s_c, e_c) == (d1, d2):
+            assert (int(r1), int(r2)) in pairs[p]
+        else:
+            assert (s_c, e_c) == (d2, d1)
+            assert (int(r2), int(r1)) in pairs[p]
+    assert n_binned > 100
+
+
+def test_convert_sinogram_with_views_subset(xp: ModuleType, dev: str) -> None:
+    """Converting a sinogram of a views subset gives the events of exactly
+    those views (one event per count), for any view order."""
+    full = _order_proj(xp, dev, ppl.LOREndpointOrder.START_END)
+    rng = np.random.default_rng(2)
+    sino_full = rng.integers(0, 3, size=full.out_shape).astype(np.int32)
+    va = full.lor_descriptor.view_axis_num
+    for views in ([5], [6, 2], [0, 3, 7]):
+        sub = _order_proj(xp, dev, ppl.LOREndpointOrder.START_END,
+                          views=xp.asarray(views, device=dev))
+        sino_sub = np.take(sino_full, views, axis=va)
+        ev_sub = sub.convert_sinogram_to_crystal_index_events(xp.asarray(sino_sub, device=dev))
+        # reference: the full sinogram with all other views set to zero
+        mask = np.zeros(full.lor_descriptor.num_views, dtype=bool)
+        mask[views] = True
+        shape = [1, 1, 1]
+        shape[va] = -1
+        sino_ref = sino_full * mask.reshape(shape)
+        ev_ref = full.convert_sinogram_to_crystal_index_events(xp.asarray(sino_ref, device=dev))
+        assert ev_sub.shape == ev_ref.shape
+        key = lambda e: np.lexsort(e.T[::-1])  # noqa: E731
+        assert np.array_equal(ev_sub[key(ev_sub)], ev_ref[key(ev_ref)])
+        xs, xe, _ = sub.convert_sinogram_to_listmode(xp.asarray(sino_sub, device=dev))
+        assert xs.shape[0] == int(sino_sub.sum())
+
+
+def test_convert_sinogram_shape_mismatch(xp: ModuleType, dev: str) -> None:
+    """A sinogram that does not have the projector's out_shape raises."""
+    proj = _order_proj(xp, dev, ppl.LOREndpointOrder.START_END,
+                       views=xp.asarray([1, 2], device=dev))
+    full_shape = proj.lor_descriptor.spatial_sinogram_shape
+    with pytest.raises(ValueError, match="output shape"):
+        proj.convert_sinogram_to_crystal_index_events(
+            xp.zeros(full_shape, dtype=xp.int32, device=dev)
+        )
+    # TOF sinogram for a non-TOF projector
+    with pytest.raises(ValueError, match="output shape"):
+        proj.convert_sinogram_to_crystal_index_events(
+            xp.zeros((*proj.out_shape, 3), dtype=xp.int32, device=dev)
+        )
