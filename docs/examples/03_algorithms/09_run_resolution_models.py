@@ -499,7 +499,9 @@ show_points({m: smoothed[m] for m in MODELS}, f"post-filtered (sigma = {sigma_po
 # (x = -110 mm), without (left) and with (right) the post-filter.  They show
 # what the images above only hint at: the recovery in the disks (0.25 and 2
 # in the truth) and the overshoot at their edges and at the edge of the
-# body, which depend on the resolution model.
+# body.  After the few epochs of the documentation build the three models
+# differ mainly in the overshoot at the edge of the body, which is largest
+# for the image + sinogram model; the differences grow with more epochs.
 
 i_disk = voxel_index(-110.0)
 in_profile = np.abs(x_mm) <= 160
