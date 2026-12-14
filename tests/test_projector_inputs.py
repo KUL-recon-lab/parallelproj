@@ -275,6 +275,11 @@ def test_tof_parameters_equality_and_frozen(xp, dev) -> None:
     assert pk != ppt.TOFParameters(
         num_tofbins=5, tofbin_width=5.0, kernel=ppt.TOFKernel.gaussian(2.0), kernel_scale=2.0
     )
+    # tabulated kernel vs. Gaussian sigma_tof, and comparison with other types
+    assert pk != p4
+    assert p4 != pk
+    assert p4 != "not TOF parameters"
+    assert p4.__eq__(None) is NotImplemented
 
     with pytest.raises(dataclasses.FrozenInstanceError):
         p4.num_tofbins = 7
@@ -313,3 +318,12 @@ def test_tof_window_warning(xp, dev) -> None:
     s = xp.asarray([1.0, 20.0], dtype=xp.float32, device=dev)
     with pytest.warns(UserWarning, match="truncated and renormalized"):
         ppt.TOFParameters(num_tofbins=200, tofbin_width=1.0, sigma_tof=s)
+
+
+def test_tof_max_window_bins_without_backend(xp, dev, monkeypatch) -> None:
+    """the documented default is used if the backend cannot be imported"""
+    import sys
+
+    assert ppt.tof_max_window_bins() == 64
+    monkeypatch.setitem(sys.modules, "parallelproj_core", None)  # import fails
+    assert ppt.tof_max_window_bins() == ppt._DEFAULT_TOF_MAX_WINDOW_BINS == 64
