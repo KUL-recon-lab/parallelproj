@@ -53,10 +53,45 @@ or start from the minimal [quickstart example](https://github.com/KUL-recon-lab/
 
 ## Contributing & development
 
-Contributions are welcome! Development uses [pixi](https://pixi.sh) (`pixi shell`,
-`pixi run test`, `pixi run docs`). See **[CONTRIBUTING.md](https://github.com/KUL-recon-lab/parallelproj/blob/main/CONTRIBUTING.md)** for the
-full development setup, coding conventions, testing/coverage and the pull-request
-workflow.
+Contributions are welcome! The easiest way to work on the latest development version
+(the `main` branch) is [pixi](https://pixi.sh), which installs Python, the compiled backend
+and all test/doc dependencies from the lock file, with your clone installed in editable mode:
+
+1. [Install pixi](https://pixi.sh/latest/installation/) (single binary, no conda needed).
+2. Clone the repository (you are on `main` by default):
+
+   ```bash
+   git clone https://github.com/KUL-recon-lab/parallelproj.git
+   cd parallelproj
+   ```
+
+3. Open a shell in the environment that matches your hardware:
+
+   ```bash
+   pixi shell -e test      # CPU (numpy, array-api-strict, pytorch)
+   pixi shell -e cuda12    # NVIDIA GPU, CUDA 12 driver (adds cupy and CUDA pytorch)
+   pixi shell -e cuda13    # NVIDIA GPU, CUDA 13 driver
+   ```
+
+   Inside the shell, `import parallelproj` uses your working tree, and you can run
+   `pytest tests`, `python docs/examples/...` or `ipython`. The environment is built on
+   first use.
+
+Common tasks also work without a shell: `pixi run test`, `pixi run docs-fast`
+(`pixi run -e cuda13 test` for the GPU tests).
+
+If you prefer not to use pixi, the second option is a conda environment from conda-forge
+with the dependencies, plus an editable install of your clone (changes to the sources are used right away, no
+reinstall needed; `--no-deps` keeps pip from installing anything else):
+
+```bash
+conda create -n parallelproj-dev -c conda-forge python=3.12 "parallelproj-core>=3" numpy scipy array-api-compat matplotlib pytest array-api-strict
+conda activate parallelproj-dev
+pip install --no-deps -e .
+```
+
+See **[CONTRIBUTING.md](https://github.com/KUL-recon-lab/parallelproj/blob/main/CONTRIBUTING.md)**
+for coding conventions, testing/coverage, the git hooks and the pull-request workflow.
 
 > **Note:** this repository is the pure-Python front end. The compiled projection kernels
 > live in the separate [`libparallelproj`](https://github.com/KUL-recon-lab/libparallelproj)

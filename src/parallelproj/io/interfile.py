@@ -24,8 +24,10 @@ image plane.  To project with LORs read from STIR projection data, the image
 origin has to be expressed in the same frame as the LORs (STIR's projectors
 shift z to the gantry centre); the projection-data reader provides that.
 
-Only the keys used by STIR for single-frame 3D images are supported; anything
-else raises a ``ValueError`` instead of being guessed.
+Only single-frame 3D images are supported.  The keys parallelproj needs are
+checked, and unsupported values (e.g. a number format, byte order or number of
+dimensions it cannot read) raise a ``ValueError`` instead of being guessed;
+other keys are ignored.
 """
 
 from __future__ import annotations

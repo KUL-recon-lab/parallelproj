@@ -16,6 +16,15 @@ except ModuleNotFoundError as _err:
 
     raise install_error(f"the Python package {_err.name}") from None
 
+# import the compiled backend right away: a missing backend or one of an
+# unsupported version raises an ImportError that says how to fix it (and more
+# than one installed pip backend warns), instead of failing later in the
+# projectors.  Importing it takes only a few ms.
+from ._core import import_parallelproj_core as _import_parallelproj_core
+
+_import_parallelproj_core()
+del _import_parallelproj_core
+
 #: Human-readable citation. ``import parallelproj`` stays silent; if you use
 #: parallelproj in your research, please cite this paper (see also ``__bibtex__``).
 __citation__ = (

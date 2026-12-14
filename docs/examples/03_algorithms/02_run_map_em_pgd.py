@@ -29,7 +29,7 @@ one back projection per iteration:
   MLEM: every iteration minimises a separable surrogate of the objective in
   closed form, needs no step size and never increases the objective;
 - **preconditioned gradient descent (PGD)** takes a projected gradient step
-  with the diagonal EM-type preconditioner :math:`x / (S + c(x)\, x)` and step
+  with the diagonal EM-type preconditioner :math:`x / (S + c(x)\\, x)` and step
   size 1.  It needs only the gradient of the prior, and it is the building
   block of the subset methods (SVRG) of the later examples.
 

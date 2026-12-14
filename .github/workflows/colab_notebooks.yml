@@ -3,9 +3,13 @@ name: Colab notebooks
 # Converts the gallery examples (docs/examples) to Jupyter notebooks with a setup cell
 # (scripts/make_colab_notebooks.py, docs/colab.py) and publishes them to the branch
 # "colab-notebooks", from where the "Open in Colab" badges of the docs open them. The
-# folder and the installed version follow from [project].version (as for the docs):
-#   X.Y.Z.devN (main)  -> colab-notebooks:main/<section>/<example>.ipynb   (parallelproj from main)
-#   X.Y.Z (tag vX.Y.Z) -> colab-notebooks:vX.Y.Z/<section>/<example>.ipynb (parallelproj==X.Y.Z)
+# folder follows from what triggered the run (not from [project].version, so a push
+# to main can never overwrite the notebooks of a release, even before main is bumped
+# to the next dev version):
+#   push to main   -> colab-notebooks:main/<section>/<example>.ipynb   (parallelproj from main)
+#   tag vX.Y.Z     -> colab-notebooks:vX.Y.Z/<section>/<example>.ipynb (parallelproj==X.Y.Z;
+#                     the tag must match [project].version)
+#   manual run     -> as a push to main / a tag; on other branches only an artifact
 # Pull requests from branches of this repository, to test the notebooks before merging:
 #   colab-notebooks:pr-<number>/<section>/<example>.ipynb (parallelproj from the PR branch);
 #   the Colab links are in the summary of the workflow run; colab_notebooks_cleanup.yml
@@ -45,8 +49,9 @@ jobs:
     permissions:
       contents: write  # push to the colab-notebooks branch
     env:
-      # publish: not for pull requests from forks (no write access)
-      PUBLISH: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+      # publish: main, tags v* and pull requests from branches of this repository (not
+      # from forks: no write access; not manual runs on other branches)
+      PUBLISH: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
       HEAD_REF: ${{ github.head_ref }}  # branch of a pull request
     steps:
       - uses: actions/checkout@v6
@@ -54,12 +59,15 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
 
       # same sphinx-gallery version as the docs environment (pixi.lock); writes
-      # _notebooks/main, _notebooks/vX.Y.Z (from [project].version) or _notebooks/pr-<number>
+      # _notebooks/vX.Y.Z (tags), _notebooks/pr-<number> or _notebooks/main (all else)
       - name: Convert the examples to notebooks
         run: |
-          ARGS=()
           if [ "${{ github.event_name }}" = pull_request ]; then
             ARGS=(--ref "$HEAD_REF" --version none --name "pr-${{ github.event.pull_request.number }}")
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            ARGS=()  # vX.Y.Z and parallelproj==X.Y.Z from [project].version, checked below
+          else
+            ARGS=(--ref main --version none --name main)
           fi
           uv run --no-project --python 3.12 --with sphinx-gallery==0.21.0 \
             python scripts/make_colab_notebooks.py --out-root _notebooks "${ARGS[@]}"

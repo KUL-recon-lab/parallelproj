@@ -161,6 +161,21 @@ jobs:
           repository-url: https://test.pypi.org/legacy/
           skip-existing: true
 
+      - name: How to install this version
+        if: needs.build.outputs.testpypi_dev == 'true'
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          {
+            echo "### parallelproj $VERSION on TestPyPI"
+            echo
+            echo "Install it (the backend parallelproj-core comes from PyPI), e.g. in a Colab cell:"
+            echo
+            echo '```'
+            echo "!pip install --pre --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ \"parallelproj[cuda12]==$VERSION\""
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   # release tags only, and not for dev versions (the pypi environment is restricted to
   # tags v*, so nothing else can deploy to it)
   publish-pypi:
@@ -180,18 +195,3 @@ jobs:
           path: dist
 
       - uses: pypa/gh-action-pypi-publish@v1.14.3
-
-      - name: How to install this version
-        if: env.TESTPYPI_DEV == 'true'
-        env:
-          VERSION: ${{ needs.build.outputs.version }}
-        run: |
-          {
-            echo "### parallelproj $VERSION on TestPyPI"
-            echo
-            echo "Install it (the backend parallelproj-core comes from PyPI), e.g. in a Colab cell:"
-            echo
-            echo '```'
-            echo "!pip install --pre --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ \"parallelproj[cuda12]==$VERSION\""
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"

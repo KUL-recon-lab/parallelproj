@@ -44,21 +44,21 @@ dependencies = []
 [project.optional-dependencies]
 cpu = [
   "parallelproj-core>=3.0,<4",
-  "numpy>=1.23",
+  "numpy>=1.26",
   "scipy>=1.15",
   "array-api-compat>=1.7",
   "matplotlib",
 ]
 cuda12 = [
   "parallelproj-core-cuda12>=3.0,<4",
-  "numpy>=1.23",
+  "numpy>=1.26",
   "scipy>=1.15",
   "array-api-compat>=1.7",
   "matplotlib",
 ]
 cuda13 = [
   "parallelproj-core-cuda13>=3.0,<4",
-  "numpy>=1.23",
+  "numpy>=1.26",
   "scipy>=1.15",
   "array-api-compat>=1.7",
   "matplotlib",
@@ -185,7 +185,7 @@ hatchling = "*"
 # Runtime deps: what every consumer of the built parallelproj conda
 # package needs.  Mirrors what the conda-forge feedstock declares.
 parallelproj-core = ">=3.0"
-numpy = ">=1.23"
+numpy = ">=1.26"
 scipy = ">=1.15"
 array-api-compat = ">=1.7"
 matplotlib = "*"
@@ -279,7 +279,7 @@ sphinxext-opengraph = "*"
 furo = "*"
 sphinxcontrib-bibtex = "*"
 joblib = "*"        # used by sphinx-gallery for parallel example execution
-# pytorch (used by docs/examples/05_torch/01_run_projection_layer.py) comes
+# pytorch (used by docs/examples/06_torch/01_run_projection_layer.py) comes
 # from the ``torch-cpu`` feature on the ``docs`` env and from the ``cuda13-stack``
 # feature on the ``docs-gpu`` env -- see the note in the ``test`` feature.
 
