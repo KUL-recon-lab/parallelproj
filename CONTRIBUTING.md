@@ -34,10 +34,13 @@ Use `pixi shell` to drop into a terminal that has all dependencies (and the loca
 `parallelproj`) available, picking the environment that matches your hardware:
 
 ```bash
-pixi shell                 # default env (CPU)
-pixi shell -e cuda12       # CUDA 12 stack
+pixi shell -e test         # CPU (incl. pytest, array-api-strict, CPU pytorch)
+pixi shell -e cuda12       # CUDA 12 stack (adds cupy and CUDA pytorch)
 pixi shell -e cuda13       # CUDA 13 stack
 ```
+
+(A plain `pixi shell` uses the minimal `default` environment, which has no test
+dependencies.)
 
 Inside that shell you can run scripts, tests or the examples directly (e.g.
 `python <script>`, `ipython`, `pytest`). The environment is built automatically
