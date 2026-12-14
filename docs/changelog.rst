@@ -44,6 +44,13 @@ signature changes are new optional arguments.  The following changes of
   infinite or NaN values of ``num_tofbins``, ``tofbin_width`` and
   ``num_sigmas`` raise ``ValueError``.  Projector inputs of the wrong shape
   raise ``ValueError`` (see *Bug fixes*).
+- ``GaussianFilterOperator`` rejects keyword arguments for which it is not a
+  self-adjoint linear operator (``mode="nearest"`` / ``"mirror"``,
+  ``order != 0``, ``cval != 0``, ``output``), and
+  ``C2AffineObjective.hessian_diag`` raises ``NotImplementedError`` for a
+  non-separable inner function.  Custom separable :class:`.C2Function`
+  subclasses used inside a :class:`.C2AffineObjective` must set
+  :attr:`.C2Function.is_separable` for ``hessian_diag``.
 - **Deprecated** (still working, with a ``DeprecationWarning``):
   ``C2Function.hessian_diag_vec_prod`` (use
   :meth:`.C2Function.hessian_vec_prod`) and subclasses implementing
@@ -425,6 +432,31 @@ Bug fixes
   out) and a negative ``radial_trim`` now raise ``ValueError``; an odd number
   of polygon sides warns (the central radial bin does not pass through the
   centre and the radial sinogram symmetries do not hold).
+- **``GaussianFilterOperator`` was not self-adjoint for some keyword
+  arguments** (`#230 <https://github.com/KUL-recon-lab/parallelproj/issues/230>`_):
+  all keywords were forwarded to ``gaussian_filter`` with the adjoint equal to
+  the forward application, which is wrong for ``mode="nearest"`` /
+  ``"mirror"`` (adjointness errors of up to 3 %), derivative filters
+  (``order != 0``, also not non-negative) and ``cval != 0`` (affine).  These
+  now raise ``ValueError`` (unknown keywords ``TypeError``).
+- **``C2AffineObjective.hessian_diag`` with a non-separable inner function**
+  (#230), e.g. a :class:`.PairwisePrior` of :math:`Ax`, returned
+  :math:`|A|^{2T} \operatorname{diag}(H_g)`, which is only the diagonal for a
+  separable :math:`g`.  It now raises ``NotImplementedError``; the new
+  :attr:`.C2Function.is_separable` marks separable functions.
+- **``NeighbourDifference`` with offsets longer than the image** (#230),
+  e.g. ``"radius"`` neighbourhoods of images with few slices, failed with a
+  broadcasting error; such offsets now have no pairs (zero output channel).
+- **``NegPoissonLogL`` with integer counts** (#230) failed on PyTorch and
+  array-api-strict; integer data are now cast to the namespace's default
+  floating dtype.  With ``enable_extra_checks``, exact mode now also warns
+  for negative ``x`` at bins with zero counts.
+- **Log-cosh values in float32** (#230): ``LogCosh`` and
+  ``LogCoshPotential.phi`` lost all accuracy for small arguments
+  (cancellation, 14 % error for :math:`10^6` elements of size
+  :math:`10^{-3}`); they now use :math:`\log(1 + 2\sinh^2(z/2))` there.  The
+  values of ``LogCosh``, ``HalfSquaredL2Deviation`` and ``MixedL21Norm`` are
+  summed in float64.
 
 Changes
 ~~~~~~~

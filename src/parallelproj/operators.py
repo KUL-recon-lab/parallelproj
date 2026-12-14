@@ -731,10 +731,27 @@ class GaussianFilterOperator(LinearOperator):
     ``scipy.ndimage.gaussian_filter``.  Routing the GPU path through
     ``cupyx`` makes it independent of scipy's array-API delegation, so it
     works regardless of the ``SCIPY_ARRAY_API`` env var or import order.
-    All keyword arguments accepted by ``gaussian_filter`` (e.g. ``sigma``,
-    ``mode``, ``truncate``) are forwarded through ``**kwargs``.  Because the
-    Gaussian kernel is symmetric, the adjoint equals the forward application.
+    The keyword arguments ``sigma``, ``mode``, ``truncate``, ``radius`` and
+    ``axes`` are forwarded to ``gaussian_filter``.  Because the Gaussian
+    kernel is symmetric, the adjoint equals the forward application for the
+    boundary modes ``"reflect"`` (default, alias ``"grid-mirror"``),
+    ``"constant"`` / ``"grid-constant"`` (zero padding) and ``"wrap"`` /
+    ``"grid-wrap"`` (periodic).  The modes ``"nearest"`` and ``"mirror"``
+    (not self-adjoint), derivative filters (``order != 0``, not self-adjoint
+    and not non-negative) and ``cval != 0`` (affine, not linear) raise a
+    ``ValueError``.
     """
+
+    #: boundary modes for which the filter matrix is symmetric
+    SELF_ADJOINT_MODES = (
+        "reflect",
+        "grid-mirror",
+        "constant",
+        "grid-constant",
+        "wrap",
+        "grid-wrap",
+    )
+    _ALLOWED_KWARGS = ("sigma", "mode", "truncate", "radius", "axes", "cval", "order")
 
     def __init__(self, in_shape: tuple[int, ...], **kwargs):
         """init method
@@ -744,17 +761,59 @@ class GaussianFilterOperator(LinearOperator):
         in_shape : tuple[int, ...]
             shape of the input array
         **kwargs : dict
-            passed to scipy.ndimage.gaussian_filter; most commonly ``sigma``
-            (standard deviation in pixels), plus optional ``mode``, ``truncate``, etc.
+            passed to scipy.ndimage.gaussian_filter: ``sigma`` (required,
+            standard deviation in pixels, scalar or per axis), and optionally
+            ``mode`` (one of :attr:`SELF_ADJOINT_MODES`, scalar or per
+            axis), ``truncate``, ``radius`` and ``axes``.  ``order`` and
+            ``cval`` are accepted only with their default value ``0``.
             Array/tensor-valued arguments (e.g. a torch tensor ``sigma``) are
             coerced to native Python values so scipy builds the kernel in NumPy
             (see :func:`_to_builtin`).
+
+        Raises
+        ------
+        TypeError
+            for a missing ``sigma`` or an unsupported keyword (e.g. ``output``)
+        ValueError
+            for a mode that is not self-adjoint, ``order != 0`` or
+            ``cval != 0``
         """
         super().__init__()
         self._in_shape = in_shape
         # coerce array/tensor kwargs (most importantly ``sigma``) to native
         # Python so scipy never builds the kernel in a tensor namespace.
         self._kwargs = {k: _to_builtin(v) for k, v in kwargs.items()}
+        self._validate_kwargs(self._kwargs)
+
+    @classmethod
+    def _validate_kwargs(cls, kwargs: dict) -> None:
+        unknown = sorted(set(kwargs) - set(cls._ALLOWED_KWARGS))
+        if unknown:
+            raise TypeError(
+                f"GaussianFilterOperator does not support the keyword(s) {unknown}; "
+                f"supported: {list(cls._ALLOWED_KWARGS)}"
+            )
+        if "sigma" not in kwargs:
+            raise TypeError("GaussianFilterOperator requires the keyword 'sigma'")
+
+        def _items(v):
+            return list(v) if isinstance(v, (list, tuple)) else [v]
+
+        for m in _items(kwargs.get("mode", "reflect")):
+            if m not in cls.SELF_ADJOINT_MODES:
+                raise ValueError(
+                    f"mode={m!r} is not supported: the filter is only self-adjoint "
+                    f"for the modes {list(cls.SELF_ADJOINT_MODES)}"
+                )
+        if any(o != 0 for o in _items(kwargs.get("order", 0))):
+            raise ValueError(
+                "order != 0 (derivative of Gaussian) is not supported: the filter "
+                "is then neither self-adjoint nor non-negative"
+            )
+        if kwargs.get("cval", 0) != 0:
+            raise ValueError(
+                "cval != 0 is not supported: the filter would be affine, not linear"
+            )
 
     @property
     def in_shape(self) -> tuple[int, ...]:
@@ -1337,17 +1396,20 @@ class NeighbourDifference(LinearOperator):
         self._offset_weights = w
         self._voxel_size = tuple(float(v) for v in vs)
         self._distance_weighting = distance_weighting
-        # aligned slices: x[nb] are the neighbours of the voxels x[ce]
+        # aligned slices: x[nb] are the neighbours of the voxels x[ce]; an
+        # offset at least as large as the image along an axis has no pairs
+        # (empty slices, its output channel is 0)
         self._slices = []
         for o in self._offsets:
             ce, nb = [], []
             for n, v in zip(in_shape, o):
+                m = max(n - abs(v), 0)  # number of pairs along this axis
                 if v >= 0:
-                    ce.append(slice(0, n - v))
-                    nb.append(slice(v, n))
+                    ce.append(slice(0, m))
+                    nb.append(slice(n - m, n))
                 else:
-                    ce.append(slice(-v, n))
-                    nb.append(slice(0, n + v))
+                    ce.append(slice(n - m, n))
+                    nb.append(slice(0, m))
             self._slices.append((tuple(ce), tuple(nb)))
         super().__init__()
 

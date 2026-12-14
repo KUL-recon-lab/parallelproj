@@ -13,10 +13,20 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from types import ModuleType
 
-from array_api_compat import get_namespace
+from array_api_compat import device, get_namespace
 
 from ._backend import Array
 from .operators import LinearOperator
+
+
+def _default_float_dtype(xp: ModuleType, x: Array):
+    """default real floating dtype of the namespace (on the device of ``x``)"""
+    try:
+        return xp.__array_namespace_info__().default_dtypes(device=device(x))[
+            "real floating"
+        ]
+    except Exception:  # pragma: no cover - namespaces without the info API
+        return xp.float32
 
 
 def _sum_float64(x: Array) -> float:
@@ -35,6 +45,18 @@ def _sum_float64(x: Array) -> float:
         return float(xp.sum(x, dtype=xp.float64))
     except (TypeError, ValueError, RuntimeError):
         return float(xp.sum(x))
+
+
+def _log_cosh(xp: ModuleType, az: Array) -> Array:
+    """element-wise :math:`\\log\\cosh(z)` of ``az = |z|`` without overflow
+    (large ``az``) or cancellation (small ``az``)"""
+    small = az < 1
+    s = xp.sinh(xp.where(small, az, xp.zeros_like(az)) / 2)
+    return xp.where(
+        small,
+        xp.log1p(2 * s * s),
+        az + xp.log1p(xp.exp(-2 * az)) - math.log(2),
+    )
 
 
 def _log_ratio(x: Array, y: Array) -> Array:
@@ -458,8 +480,17 @@ class C2Function(C1Function):
     sense :math:`H_f(x)\\, v = \\operatorname{diag}(H_f(x)) \\odot v`; for
     non-separable functions (e.g. :class:`C2AffineObjective`) they do not.
     Subclasses implement the unscaled :meth:`_hessian_vec_prod` and
-    :meth:`_hessian_diag`.
+    :meth:`_hessian_diag`, and separable subclasses set
+    :attr:`is_separable`.
     """
+
+    @property
+    def is_separable(self) -> bool:
+        """``True`` if :math:`f(x) = \\sum_i f_i(x_i)`, i.e. the Hessian is
+        diagonal.  :meth:`C2AffineObjective.hessian_diag` requires a
+        separable inner function.  ``False`` by default (subclasses that are
+        separable override it)."""
+        return False
 
     def _hessian_vec_prod(self, x: Array, v: Array) -> Array:
         """Unscaled Hessian-vector product (implemented by subclasses)."""
@@ -725,7 +756,9 @@ class NegPoissonLogL(C2FunctionWithConjProx):
     Parameters
     ----------
     data : Array
-        Measured data :math:`y` (non-negative).
+        Measured data :math:`y` (non-negative).  Integer (or boolean) count
+        data are cast to the default floating dtype of their namespace
+        (float64 for NumPy, float32 for PyTorch); floating data are kept.
     beta : float, optional
         Multiplicative scale factor :math:`\\beta`.  Defaults to ``1.0``.
     exact : bool, optional
@@ -762,6 +795,11 @@ class NegPoissonLogL(C2FunctionWithConjProx):
         enable_extra_checks: bool = False,
     ):
         super().__init__(beta)
+        xp = get_namespace(data)
+        if not xp.isdtype(data.dtype, ("real floating", "complex floating")):
+            # integer counts: mean / where / mixed-dtype arithmetic fail for
+            # integer arrays in some namespaces (torch, array_api_strict)
+            data = xp.astype(data, _default_float_dtype(xp, data))
         self._data = data
         self._exact = exact
         self._enable_extra_checks = enable_extra_checks
@@ -816,6 +854,13 @@ class NegPoissonLogL(C2FunctionWithConjProx):
                     RuntimeWarning,
                     stacklevel=3,
                 )
+            elif bool(xp.min(x) < 0):
+                warnings.warn(
+                    "x contains negative values at bins with zero measured "
+                    "data: expected counts must be non-negative",
+                    RuntimeWarning,
+                    stacklevel=3,
+                )
         elif bool(xp.min(x) < 0):
             warnings.warn(
                 "x contains negative values: expected counts must be " "non-negative",
@@ -860,6 +905,11 @@ class NegPoissonLogL(C2FunctionWithConjProx):
                 self._data_is_zero, xp.ones_like(x), (x - self._data) / safe_x
             )
         return (x - self._data) / (x + self._eps)
+
+    @property
+    def is_separable(self) -> bool:
+        """Always ``True`` (the function is a sum over its elements)."""
+        return True
 
     def _hessian_diag(self, x: Array) -> Array:
         xp = get_namespace(x)
@@ -975,8 +1025,8 @@ class HalfSquaredL2Deviation(C2FunctionWithConjProx):
         xp = get_namespace(x)
         diff = x if self._data is None else x - self._data
         if self._weights is None:
-            return float(0.5 * xp.sum(diff**2))
-        return float(0.5 * xp.sum(self._weights * diff**2))
+            return 0.5 * _sum_float64(diff**2)
+        return 0.5 * _sum_float64(self._weights * diff**2)
 
     def _gradient(self, x: Array) -> Array:
         xp = get_namespace(x)
@@ -989,9 +1039,14 @@ class HalfSquaredL2Deviation(C2FunctionWithConjProx):
         xp = get_namespace(x)
         diff = xp.asarray(x, copy=True) if self._data is None else x - self._data
         if self._weights is None:
-            return float(0.5 * xp.sum(diff**2)), diff
+            return 0.5 * _sum_float64(diff**2), diff
         wdiff = self._weights * diff
-        return float(0.5 * xp.sum(self._weights * diff**2)), wdiff
+        return 0.5 * _sum_float64(wdiff * diff), wdiff
+
+    @property
+    def is_separable(self) -> bool:
+        """Always ``True`` (the function is a sum over its elements)."""
+        return True
 
     def _hessian_diag(self, x: Array) -> Array:
         if self._weights is None:
@@ -1082,15 +1137,18 @@ class LogCosh(C2Function):
         = \\frac{1}{\\delta}\\,\\operatorname{sech}^2\\!\\left(\\frac{x_i}{\\delta}\\right) v_i
         = \\frac{1 - \\tanh^2(x_i/\\delta)}{\\delta}\\, v_i
 
-    The function value is computed via the numerically stable identity
+    The function value is computed via the numerically stable identities
 
     .. math::
 
-        \\delta\\log(\\cosh(z)) = \\delta\\bigl(|z| + \\log(1 + e^{-2|z|}) - \\log 2\\bigr),
+        \\log(\\cosh(z)) = |z| + \\log(1 + e^{-2|z|}) - \\log 2
+        = \\log\\bigl(1 + 2\\sinh^2(z/2)\\bigr),
         \\quad z = x/\\delta
 
-    which avoids the overflow that :math:`\\cosh(z) = (e^z + e^{-z})/2`
-    would cause for large :math:`|z|`.
+    (the first for :math:`|z| \\geq 1`, which avoids the overflow of
+    :math:`\\cosh(z)` for large :math:`|z|`, the second for :math:`|z| < 1`,
+    which avoids the cancellation of the first near :math:`z = 0`), and summed
+    in float64 (see :func:`_sum_float64`).
 
     Parameters
     ----------
@@ -1106,13 +1164,6 @@ class LogCosh(C2Function):
         neighbour differences.  All derivatives and the majorizer curvature
         are weighted in the same way.
 
-    Notes
-    -----
-    The function value computation uses ``math.prod(x.shape)`` to subtract
-    the normalisation constant :math:`n \\log 2`.  This requires that
-    ``x.shape`` is a concrete tuple of integers at call time, which holds
-    for all supported backends (NumPy, CuPy, PyTorch) but would fail for
-    frameworks with symbolic or lazy shapes.
     """
 
     def __init__(self, delta: float | None = None, beta: float = 1.0, weights: Array | None = None):
@@ -1130,9 +1181,7 @@ class LogCosh(C2Function):
         return a if self._weights is None else self._weights * a
 
     def _raw_value(self, xp, az: Array) -> float:
-        if self._weights is None:
-            return float(xp.sum(az + xp.log(1 + xp.exp(-2 * az)))) - math.prod(az.shape) * self._log2
-        return _sum_float64(self._weights * (az + xp.log(1 + xp.exp(-2 * az)) - self._log2))
+        return _sum_float64(self._w(_log_cosh(xp, az)))
 
     @property
     def delta(self) -> float | None:
@@ -1157,6 +1206,11 @@ class LogCosh(C2Function):
         az = xp.abs(z)
         raw = self._raw_value(xp, az)
         return (raw if self._delta is None else self._delta * raw), self._w(xp.tanh(z))
+
+    @property
+    def is_separable(self) -> bool:
+        """Always ``True`` (the function is a sum over its elements)."""
+        return True
 
     def _hessian_diag(self, x: Array) -> Array:
         xp = get_namespace(x)
@@ -1300,8 +1354,7 @@ class LogCoshPotential(DifferencePotential):
         return self._delta
 
     def phi(self, xp, t):
-        az = xp.abs(t / self._delta)
-        return self._delta * (az + xp.log1p(xp.exp(-2 * az)) - self._log2)
+        return self._delta * _log_cosh(xp, xp.abs(t / self._delta))
 
     def dphi(self, xp, t):
         return xp.tanh(t / self._delta)
@@ -1915,6 +1968,11 @@ class SumC2Function(C2Function, SumC1Function):
             result = result + f.hessian_vec_prod(x, v)
         return result
 
+    @property
+    def is_separable(self) -> bool:
+        """``True`` if all terms are separable."""
+        return all(getattr(f, "is_separable", False) for f in self._functions)
+
     def _hessian_diag(self, x: Array) -> Array:
         result = self._functions[0].hessian_diag(x)
         for f in self._functions[1:]:
@@ -2212,8 +2270,14 @@ class C2AffineObjective(C2Function, C1AffineObjective):
     where :math:`|A|^{2\\,T}` applies the transpose of the element-wise squared
     absolute values of :math:`A` (:meth:`.LinearOperator.abs_sq_adjoint`).
     The diagonal is therefore only available for operators that implement it
-    (e.g. :class:`.MatrixOperator`, :class:`.FiniteForwardDifference`); the
-    Hessian-vector product is available for all operators.
+    (e.g. :class:`.MatrixOperator`, :class:`.FiniteForwardDifference`) and
+    for a separable :math:`g` (:attr:`C2Function.is_separable`, e.g.
+    :class:`NegPoissonLogL`, :class:`HalfSquaredL2Deviation`,
+    :class:`LogCosh`); otherwise :meth:`hessian_diag` raises
+    ``NotImplementedError``.  The Hessian-vector product
+    :math:`H_f(x)\\, v = A^H H_g(\\bar{y})\\, (A v)` and
+    :meth:`separable_majorizer_curvature` are available for every :math:`g`
+    and operator.
 
     where :math:`\\bar{y} = A x + s` (or :math:`\\bar{y} = A x` when
     :math:`s` is ``None``) and :math:`\\odot` denotes elementwise
@@ -2308,6 +2372,12 @@ class C2AffineObjective(C2Function, C1AffineObjective):
         )
 
     def _hessian_diag(self, x: Array) -> Array:
+        if not self._loss.is_separable:
+            raise NotImplementedError(
+                f"hessian_diag of a C2AffineObjective needs a separable loss; "
+                f"{type(self._loss).__name__} is not separable (its Hessian is not "
+                "diagonal).  Use hessian_vec_prod or separable_majorizer_curvature."
+            )
         return self._op.abs_sq_adjoint(self._loss.hessian_diag(self._pred(x)))
 
     def _separable_majorizer_curvature(self, x: Array) -> Array:
@@ -2407,7 +2477,7 @@ class MixedL21Norm(FunctionWithConjProx):
 
     def _call(self, x: Array) -> float:
         xp = get_namespace(x)
-        return float(xp.sum(xp.linalg.vector_norm(x, axis=0)))
+        return _sum_float64(xp.linalg.vector_norm(x, axis=0))
 
     def _prox_convex_conj(self, y: Array, sigma: float | Array) -> Array:
         xp = get_namespace(y)
