@@ -1,20 +1,13 @@
 :tocdepth: 2
 
-Resolution ``parallelproj.resolution``
---------------------------------------
+Resolution models ``parallelproj.resolution``
+---------------------------------------------
 
-Spatial resolution of penalised-likelihood (MAP) reconstruction: the local
-impulse response predicted from the local Fisher information and the prior
-curvature, the resolution of measured responses, the choice of
-:math:`\beta` for a target resolution, and spatially variant prior weights
-:math:`\kappa` for uniform resolution.  The resolution measure is the FWHM of
-the Gaussian with the same MTF50.  Also: radial sinogram kernels of the depth
-of interaction (parallax) blurring, for
-:class:`~parallelproj.pet_lors.SinogramResolutionOperator`.
+Helpers for shift-variant resolution models of PET scanners: the radial
+sinogram kernel of the depth of interaction (parallax) blurring of crystals
+without DOI measurement, for
+:class:`~parallelproj.pet_lors.SinogramResolutionOperator`, the radial
+positions of the sinogram bins and the mean interaction depth in a crystal.
+See :ref:`sphx_glr_auto_examples_03_algorithms_09_run_resolution_models.py`.
 
 .. automodule:: parallelproj.resolution
-
-References
-^^^^^^^^^^
-
-.. footbibliography::

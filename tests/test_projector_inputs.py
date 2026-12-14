@@ -130,6 +130,18 @@ def test_tof_toggle_updates_out_shape(xp, dev) -> None:
     assert float(xp.max(xp.abs(xp.sum(y_tof, axis=-1) - y))) < 1e-3 * float(xp.max(y))
 
 
+def test_projectors_expose_device(xp, dev) -> None:
+    """Every projector exposes the device of its arrays as ``dev`` (used by
+    the defaults of ``adjointness_test()`` / ``norm()``)."""
+    import array_api_compat
+
+    expected = array_api_compat.device(xp.zeros(1, device=dev))
+    for name, proj in _all_projectors(xp, dev).items():
+        assert hasattr(proj, "dev"), name
+        # a device string or object, usable as ``device=``
+        assert array_api_compat.device(xp.zeros(1, device=proj.dev)) == expected, name
+
+
 def test_default_adjointness_test_and_norm(xp, dev) -> None:
     """``adjointness_test()`` / ``norm()`` use float64 by default, which the
     projectors cast to float32."""

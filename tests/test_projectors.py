@@ -349,7 +349,7 @@ def test_equalblock_projector(xp, dev, verbose=True):
     proj = ppp.EqualBlockPETProjector(lor_desc, img_shape, voxel_size)
     assert proj.adjointness_test(xp, dev, verbose=verbose, dtype=xp.float32)
     assert proj.xp == xp
-    assert proj.dev == dev
+    assert proj.dev == array_api_compat.device(xp.zeros(1, device=dev))
     assert proj.in_shape == img_shape
     assert proj.out_shape == (
         lor_desc.num_block_pairs,

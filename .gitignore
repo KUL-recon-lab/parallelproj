@@ -140,6 +140,7 @@ dmypy.json
 # user defined ignores
 build_win/*
 wip/*
+!wip/map_resolution/
 *.qdrep
 .vscode/*
 compiled_libs/*

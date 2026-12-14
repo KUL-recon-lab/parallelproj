@@ -28,15 +28,10 @@ def _asarray(xp, dev, a, dtype=None):
     [
         {},
         {"mode": "reflect"},
-        {"mode": "grid-mirror"},
         {"mode": "constant"},
-        {"mode": "grid-constant"},
         {"mode": "wrap"},
-        {"mode": "grid-wrap"},
-        {"mode": ["wrap", "constant", "reflect"]},
-        {"truncate": 2.0, "order": 0, "cval": 0.0},
-        {"radius": 2},
-        {"axes": (0, 2), "sigma": (1.3, 2.1)},
+        {"truncate": 2.0},
+        {"sigma": (1.3, 0.0, 2.1), "mode": "wrap"},
     ],
 )
 def test_gaussian_filter_self_adjoint_modes(xp, dev, kwargs) -> None:
@@ -50,14 +45,16 @@ def test_gaussian_filter_self_adjoint_modes(xp, dev, kwargs) -> None:
     [
         ({"mode": "nearest"}, ValueError),
         ({"mode": "mirror"}, ValueError),
-        ({"mode": ["wrap", "nearest"]}, ValueError),
-        ({"order": 1}, ValueError),
-        ({"order": [0, 2]}, ValueError),
-        ({"cval": 1.0}, ValueError),
+        ({"mode": "grid-constant"}, ValueError),
+        ({"mode": ["wrap", "reflect"]}, ValueError),
+        ({"order": 1}, TypeError),
+        ({"cval": 1.0}, TypeError),
+        ({"radius": 2}, TypeError),
+        ({"axes": (0,)}, TypeError),
         ({"output": "float32"}, TypeError),
     ],
 )
-def test_gaussian_filter_rejects_non_self_adjoint(xp, dev, kwargs, err) -> None:
+def test_gaussian_filter_rejects_unsupported(xp, dev, kwargs, err) -> None:
     with pytest.raises(err):
         ppo.GaussianFilterOperator((7, 5), sigma=1.0, **kwargs)
 
@@ -65,6 +62,29 @@ def test_gaussian_filter_rejects_non_self_adjoint(xp, dev, kwargs, err) -> None:
 def test_gaussian_filter_requires_sigma(xp, dev) -> None:
     with pytest.raises(TypeError, match="sigma"):
         ppo.GaussianFilterOperator((7, 5))
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"sigma": 1.1},
+        {"sigma": (1.3, 0.7, 2.1)},
+        {"sigma": (1.3, 0.0, 2.1)},
+        {"sigma": 1.1, "mode": "constant"},
+        {"sigma": 1.1, "mode": "wrap"},
+        {"sigma": 1.7, "truncate": 2.0},
+    ],
+)
+def test_gaussian_filter_matches_scipy(xp, dev, kwargs) -> None:
+    # every backend (incl. CuPy / PyTorch CUDA) against scipy on the host
+    import scipy.ndimage as ndi
+
+    x_np = onp.random.default_rng(1).random((7, 5, 6))
+    op = ppo.GaussianFilterOperator(x_np.shape, **kwargs)
+    y = op(xp.asarray(x_np, device=dev))
+    onp.testing.assert_allclose(
+        to_numpy_array(y), ndi.gaussian_filter(x_np, **kwargs), rtol=1e-6, atol=1e-6
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -250,3 +270,5 @@ def test_logcosh_derivatives_accuracy(xp, dev) -> None:
         assert onp.allclose(
             to_numpy_array(pot.d2phi(xp, x)), ref_sech2 / delta, rtol=rtol, atol=0
         )
+
+

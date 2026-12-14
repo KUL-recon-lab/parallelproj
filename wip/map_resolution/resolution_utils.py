@@ -31,11 +31,11 @@ from parallelproj import to_numpy_array
 from parallelproj._examples_utils import EXAMPLE_COLORS
 from parallelproj.functions import NegPoissonLogL, diagonal_em_preconditioner
 from parallelproj.resolution import (
-    approximate_fisher_diagonal,
     doi_radial_kernel,
     mean_interaction_depth,
     sinogram_radial_positions,
 )
+from map_resolution import approximate_fisher_diagonal  # WIP module next to this file
 
 #: half width (voxels) of the box in which a probe response is measured
 LSF_BOX = 15
@@ -435,7 +435,7 @@ class ResolutionPhantom:
 
     def gaussian_filter(self, fwhm_mm):
         """Gaussian filter (FWHM in mm, scalar or per axis); its transfer function
-        is :func:`parallelproj.resolution.gaussian_filter_transfer`"""
+        is :func:`map_resolution.gaussian_filter_transfer`"""
         fwhm = [fwhm_mm] * 3 if np.isscalar(fwhm_mm) else fwhm_mm
         return parallelproj.operators.GaussianFilterOperator(
             self.img_shape,
