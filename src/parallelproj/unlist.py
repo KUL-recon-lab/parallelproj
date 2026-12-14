@@ -14,7 +14,7 @@ import numpy as np
 import array_api_compat
 
 from ._backend import Array, to_numpy_array
-from .pet_lors import RegularPolygonPETLORDescriptor
+from .pet_lors import LOREndpointOrder, RegularPolygonPETLORDescriptor
 from .tof import C_MM_PER_NS, _is_scalar, _scalar_value
 
 if TYPE_CHECKING:
@@ -202,6 +202,10 @@ def regular_polygon_events_to_sinogram(
     r_start = xp.where(is_red_start, r_red_s, r_blue_s)
     r_end = xp.where(is_red_start, r_blue_s, r_red_s)
 
+    # The michelogram keeps its original ring order even when the descriptor
+    # exchanges xstart and xend. The TOF bin already follows the descriptor.
+    if lor_descriptor.lor_endpoint_order is LOREndpointOrder.END_START:
+        r_start, r_end = r_end, r_start
     plane_idx = ring_pair_table[r_start, r_end]
     valid = valid & (plane_idx >= 0)
 

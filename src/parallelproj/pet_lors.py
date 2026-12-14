@@ -1728,7 +1728,12 @@ class RegularPolygonPETLORDescriptor(_SinogramLayoutMixin, PETLORDescriptor):
 
     @property
     def plane_segment(self) -> Array:
-        """Signed segment number for each plane (equals the ring difference ``rd`` for span=1)."""
+        """Signed segment number for each plane in the michelogram's ring order.
+
+        For span 1 this is ``end_plane_index - start_plane_index`` with
+        ``START_END``. With ``END_START`` the endpoint indices are exchanged
+        but the segment numbers keep their original sign.
+        """
         return self._plane_segment
 
     @property

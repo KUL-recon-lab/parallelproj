@@ -354,6 +354,14 @@ New features
 Bug fixes
 ~~~~~~~~~
 
+- **Sinogram and listmode conversion**
+  (`#228 <https://github.com/KUL-recon-lab/parallelproj/issues/228>`_):
+  :func:`.regular_polygon_events_to_sinogram` now bins oblique events in
+  the correct plane with ``LOREndpointOrder.END_START``.
+  ``convert_sinogram_to_crystal_index_events`` and
+  ``convert_sinogram_to_listmode`` honour the projector's selected views
+  in order and raise ``ValueError`` for a mismatched sinogram shape,
+  including the TOF axis.
 - **``SinogramMashingOperator`` put oblique planes into the mirror segment**
   (`#227 <https://github.com/KUL-recon-lab/parallelproj/issues/227>`_): the
   fine ring pair ``(s, e)`` went to the coarse plane ``(e // M, s // M)``, so

@@ -1030,9 +1030,8 @@ class RegularPolygonPETProjector(LinearOperator):
         Parameters
         ----------
         sinogram : Array
-            Integer span-1 sinogram.
-            Non-TOF shape: ``lor_descriptor.spatial_sinogram_shape``.
-            TOF shape: ``(*lor_descriptor.spatial_sinogram_shape, num_tof_bins)``.
+            Integer span-1 sinogram of shape :attr:`out_shape`, in the order
+            of :attr:`views` and with a trailing TOF axis when TOF is enabled.
         shuffle : bool, optional
             Randomly shuffle the output rows (default ``False``).
             Uses numpy's global random state; call ``numpy.random.seed``
@@ -1050,8 +1049,8 @@ class RegularPolygonPETProjector(LinearOperator):
         TypeError
             If ``sinogram`` does not have an integer dtype.
         ValueError
-            If the LOR descriptor has ``span > 1``; :attr:`start_plane_index`
-            is only defined for span-1 descriptors.
+            If the LOR descriptor has ``span > 1`` or the sinogram shape
+            does not match the projector's output shape.
         """
         lor_desc = self.lor_descriptor
         if not isinstance(lor_desc, RegularPolygonPETLORDescriptor):
@@ -1079,8 +1078,15 @@ class RegularPolygonPETProjector(LinearOperator):
                 f"sinogram must have an integer dtype, got {sinogram.dtype}"
             )
 
-        sc = to_numpy_array(lor_desc.start_in_ring_index)  # (num_views, num_rad)
-        ec = to_numpy_array(lor_desc.end_in_ring_index)
+        expected_shape = self._compute_out_shape()
+        if sinogram.shape != expected_shape:
+            raise ValueError(
+                f"sinogram must have shape {expected_shape}, got {sinogram.shape}"
+            )
+
+        views = to_numpy_array(self._views)
+        sc = to_numpy_array(lor_desc.start_in_ring_index)[views]
+        ec = to_numpy_array(lor_desc.end_in_ring_index)[views]
         sr = to_numpy_array(lor_desc.start_plane_index)  # (num_planes,)
         er = to_numpy_array(lor_desc.end_plane_index)
 
@@ -1089,14 +1095,12 @@ class RegularPolygonPETProjector(LinearOperator):
         r_ax = lor_desc.radial_axis_num
 
         sino_np = to_numpy_array(sinogram).astype(np.int32)
-        tof_mode = sino_np.ndim == 4
-
         valid_vr = sc != ec  # self-pair bins are unphysical; skip them
 
         # Reorder axes to (view, radial, plane[, tof]) so that np.where
         # yields events in the same view-first, radial-second, plane-third
         # order as the original view-by-view loop in convert_sinogram_to_listmode.
-        if tof_mode:
+        if self.tof:
             sino_vrpt = np.transpose(sino_np, (v_ax, r_ax, p_ax, 3))
             counts = sino_vrpt * valid_vr[:, :, None, None]
             v_idx, r_idx, p_idx, t_idx = np.where(counts > 0)
@@ -1134,7 +1138,8 @@ class RegularPolygonPETProjector(LinearOperator):
         Parameters
         ----------
         sinogram : Array
-            an integer (TOF or non-TOF) emission sinogram
+            Integer emission sinogram of shape :attr:`out_shape`, in the order
+            of :attr:`views` and with a trailing TOF axis when TOF is enabled.
         shuffle : bool, optional
             if True, randomly shuffle the order of the output events,
             by default False. Shuffling is implemented via

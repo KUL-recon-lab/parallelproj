@@ -145,8 +145,35 @@ def test_inring_lut_valid_pairs_covered(xp: ModuleType, dev: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Non-TOF round-trip
+# Span-1 round trips and non-TOF event handling
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("endpoint_order", list(ppl.LOREndpointOrder))
+@pytest.mark.parametrize("tof", [False, True])
+def test_oblique_event_round_trip(
+    xp: ModuleType, dev: str, endpoint_order: ppl.LOREndpointOrder, tof: bool
+) -> None:
+    """A single oblique event must return to its plane, not its mirror segment."""
+    desc = ppl.RegularPolygonPETLORDescriptor(
+        _small_scanner(xp, dev), lor_endpoint_order=endpoint_order
+    )
+    proj = pp_proj.RegularPolygonPETProjector(desc, (4, 4, 4), (4.0, 4.0, 4.0))
+    if tof:
+        proj.tof_parameters = ppt.TOFParameters(
+            num_tofbins=5, tofbin_width=40.0, sigma_tof=5.0
+        )
+
+    plane = int(desc.michelogram.plane_for_ring_pair_table[0, 1])
+    sino = xp.zeros(proj.out_shape, dtype=xp.int32, device=dev)
+    if tof:
+        sino[desc.num_rad // 2, 0, plane, 1] = 1
+    else:
+        sino[desc.num_rad // 2, 0, plane] = 1
+    events = proj.convert_sinogram_to_crystal_index_events(sino)
+    assert len(events) == 1
+    np.testing.assert_array_equal(_unlist(proj, events), to_numpy_array(sino))
+
 
 def test_non_tof_round_trip(xp: ModuleType, dev: str) -> None:
     """Non-self-pair sinogram bins each hit exactly once; self-pair bins stay 0."""

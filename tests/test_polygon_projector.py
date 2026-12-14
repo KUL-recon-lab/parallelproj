@@ -235,6 +235,64 @@ def test_polygon_projector(xp: ModuleType, dev: str) -> None:
     plt.close(fig)
 
 
+@pytest.mark.parametrize("views", [[5], [5, 1]])
+@pytest.mark.parametrize("tof", [False, True])
+def test_listmode_selected_views(
+    xp: ModuleType, dev: str, views: list[int], tof: bool
+) -> None:
+    """The events follow the selected views in projector order."""
+    scanner = pps.DemoPETScannerGeometry(
+        xp, dev, num_rings=2, num_sides=6, num_lor_endpoints_per_side=8
+    )
+    desc = ppl.RegularPolygonPETLORDescriptor(
+        scanner, sinogram_order=ppl.SinogramSpatialAxisOrder.VRP
+    )
+    proj = ppp.RegularPolygonPETProjector(
+        desc, (4, 4, 4), (2.0, 2.0, 2.0), views=xp.asarray(views, device=dev)
+    )
+    if tof:
+        proj.tof_parameters = ppt.TOFParameters(
+            num_tofbins=5, tofbin_width=40.0, sigma_tof=5.0
+        )
+
+    sino = xp.zeros(proj.out_shape, dtype=xp.int32, device=dev)
+    if tof:
+        sino[:, 0, 0, 1] = 1
+    else:
+        sino[:, 0, 0] = 1
+    start, end, bins = proj.convert_sinogram_to_listmode(sino)
+    assert start.shape == end.shape == (len(views), 3)
+    xs, xe = desc.get_lor_coordinates()
+    for i, view in enumerate(views):
+        assert xp.all(start[i, :] == xs[view, 0, 0, :])
+        assert xp.all(end[i, :] == xe[view, 0, 0, :])
+    if tof:
+        assert xp.all(bins == 1)
+    else:
+        assert bins is None
+
+
+def test_sinogram_event_shape(xp: ModuleType, dev: str) -> None:
+    scanner = pps.DemoPETScannerGeometry(xp, dev, num_rings=2, num_sides=4)
+    desc = ppl.RegularPolygonPETLORDescriptor(scanner)
+    proj = ppp.RegularPolygonPETProjector(
+        desc, (4, 4, 4), (2.0, 2.0, 2.0), views=xp.asarray([5], device=dev)
+    )
+    full = xp.zeros(desc.spatial_sinogram_shape, dtype=xp.int32, device=dev)
+    with pytest.raises(ValueError, match="sinogram must have shape"):
+        proj.convert_sinogram_to_crystal_index_events(full)
+
+    spatial = proj.out_shape
+    proj.tof_parameters = ppt.TOFParameters(
+        num_tofbins=5, tofbin_width=40.0, sigma_tof=5.0
+    )
+    for shape in (spatial, (*spatial, 4)):
+        with pytest.raises(ValueError, match="sinogram must have shape"):
+            proj.convert_sinogram_to_listmode(
+                xp.zeros(shape, dtype=xp.int32, device=dev)
+            )
+
+
 def _get_slice(r, v, p, lor_descriptor):
     sl = [slice(0), slice(0), slice(0)]
 
