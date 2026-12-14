@@ -91,9 +91,12 @@ def _c_contiguous(x: Array, xp: ModuleType) -> Array:
         if not x.flags.c_contiguous:
             return array_api_compat.array_namespace(x).ascontiguousarray(x)
         return x
-    # other namespaces: flattening copies a non-contiguous array in C order
-    # (a no-op view for contiguous arrays)
-    return xp.reshape(xp.reshape(x, (-1,)), tuple(x.shape))
+    # other namespaces: contiguity is not part of the array API standard.
+    # Flattening copies a non-contiguous multi-dimensional array in C order,
+    # but is a view for a strided 1D array; the copy of the flat array is
+    # contiguous in both cases.
+    flat = xp.asarray(xp.reshape(x, (-1,)), copy=True)
+    return xp.reshape(flat, tuple(x.shape))
 
 
 def _tof_tab_args(
@@ -333,7 +336,13 @@ class ParallelViewProjector2D(LinearOperator):
 
         tmp1 = float(self._image_origin[1] - 0.5 * self._voxel_size[1])
         tmp2 = float(self._image_origin[2] - 0.5 * self._voxel_size[2])
-        img_extent = [tmp1, -tmp1, tmp2, -tmp2]
+        # extent of the image along axes 1 and 2 (also for off-centre origins)
+        img_extent = [
+            tmp1,
+            tmp1 + self._image_shape[0] * float(self._voxel_size[1]),
+            tmp2,
+            tmp2 + self._image_shape[1] * float(self._voxel_size[2]),
+        ]
 
         for i, ip in enumerate(views_to_show):
             ax[i].plot(

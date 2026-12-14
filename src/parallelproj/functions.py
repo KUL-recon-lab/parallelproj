@@ -1474,6 +1474,8 @@ class RelativeDifferencePotential(PairPotential):
         hi = xp.maximum(a, b)
         pos = hi > 0
         r = xp.where(pos, xp.minimum(a, b) / xp.where(pos, hi, xp.ones_like(hi)), xp.ones_like(hi))
+        # inf / inf (diverged iterates) is NaN, which cannot be a table index
+        r = xp.where(r == r, r, xp.ones_like(r))
         del hi, pos
         fx = xp.clip(r, 0.0, 1.0) * (n - 1)
         del r
@@ -2168,6 +2170,9 @@ class NegPoissonLogLListmode(C2Function):
         (plus :math:`\\varepsilon` when ``eps > 0``)."""
         pred = self._lm_op(x) + self._contamination_list
         xp = get_namespace(pred)
+        if pred.shape[0] == 0:
+            # no events (e.g. an empty subset): nothing to check
+            return pred + self._eps
         if self._eps == 0.0:
             if float(xp.min(pred)) <= 0:
                 raise ValueError(
@@ -2393,11 +2398,14 @@ class C2AffineObjective(C2Function, C1AffineObjective):
         # De Pierro: (a_i^T dz)^2 <= (sum_k |a_ik|) sum_j |a_ij| dz_j^2, so the
         # separable curvature is |A|^T (c_g(Ax + s) * |A| 1)
         xp = get_namespace(x)
-        if getattr(self, "_abs_row_sums", None) is None:
-            # |A| 1 without the operator scale (cached)
-            self._abs_row_sums = self._op._abs_apply(xp.ones_like(x))
+        # |A| 1 without the operator scale, cached per namespace / device /
+        # dtype of x
+        cache = self.__dict__.setdefault("_abs_row_sums", {})
+        key = (xp.__name__, str(getattr(x, "device", None)), str(x.dtype))
+        if key not in cache:
+            cache[key] = self._op._abs_apply(xp.ones_like(x))
         c_g = self._loss.separable_majorizer_curvature(self._pred(x))
-        return self._op.abs_adjoint(c_g * (abs(self._op.scale) * self._abs_row_sums))
+        return self._op.abs_adjoint(c_g * (abs(self._op.scale) * cache[key]))
 
 
 class NonNegativeIndicator(FunctionWithProx):
@@ -2569,7 +2577,15 @@ def diagonal_em_preconditioner(
     if curvature is None:
         denom = adjoint_ones
     else:
-        c_fun = curvature.separable_majorizer_curvature if isinstance(curvature, C2Function) else curvature
+        if isinstance(curvature, C2Function):
+            c_fun = curvature.separable_majorizer_curvature
+        elif isinstance(curvature, C1Function):
+            raise TypeError(
+                "curvature must be a C2Function (its separable_majorizer_curvature "
+                f"is used) or a callable x -> c(x), got {type(curvature).__name__}"
+            )
+        else:
+            c_fun = curvature
         denom = adjoint_ones + c_fun(xf) * xf
     ok = mask & (denom > 0)
     return xp.where(ok, xf / xp.where(ok, denom, xp.ones_like(denom)), zero)

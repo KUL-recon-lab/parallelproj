@@ -79,7 +79,10 @@ class LinearOperator(abc.ABC):
     def scale(self, value: float | complex):
         if not np.isscalar(value):
             raise ValueError("scale must be a scalar value")
-        self._scale = complex(value) if isinstance(value, complex) else float(value)
+        if isinstance(value, (complex, np.complexfloating)):
+            self._scale = complex(value)
+        else:
+            self._scale = float(value)
 
     @abc.abstractmethod
     def _apply(self, x: Array) -> Array:
@@ -371,6 +374,9 @@ class LinearOperator(abc.ABC):
             the norm of the linear operator
         """
 
+        if num_iter < 1:
+            raise ValueError("num_iter must be at least 1")
+
         xp, dev = self._resolve_namespace_device(xp, dev)
 
         if dtype is None:
@@ -389,6 +395,9 @@ class LinearOperator(abc.ABC):
         for i in range(num_iter):
             x = self.adjoint(self.apply(x))
             norm_squared = xp.sqrt(xp.sum(xp.abs(x) ** 2))  # = ||A||^2 at convergence
+            if float(norm_squared) == 0.0:
+                # the iterate is in the null space of A (e.g. A = 0)
+                return 0.0
             x /= float(norm_squared)
 
             if verbose:
@@ -897,52 +906,42 @@ class VstackOperator(LinearOperator):
         """``(N,)`` — total size of all operator outputs ravelled and concatenated."""
         return self._out_shape
 
-    def _apply(self, x: Array) -> Array:
+    # The output dtype is the common type of the pieces (not the input dtype),
+    # so that e.g. a complex operator applied to a real array keeps its
+    # imaginary part.
+
+    def _stack(self, x: Array, method: str) -> Array:
         xp = array_api_compat.get_namespace(x)
-        y = xp.zeros(self._out_shape, dtype=x.dtype, device=device(x))
+        pieces = [
+            xp.reshape(getattr(op, method)(x), (-1,)) for op in self._operators
+        ]
+        dtype = xp.result_type(*pieces)
+        return xp.concat([xp.astype(p, dtype, copy=False) for p in pieces])
 
-        for i, op in enumerate(self._operators):
-            y[self._slices[i]] = xp.reshape(op(x), (-1,))
-
-        return y
-
-    def _adjoint(self, y: Array) -> Array:
+    def _sum_adjoints(self, y: Array, method: str) -> Array:
         xp = array_api_compat.get_namespace(y)
-        x = xp.zeros(self._in_shape, dtype=y.dtype, device=device(y))
-
+        x = None
         for i, op in enumerate(self._operators):
-            x += op.adjoint(xp.reshape(y[self._slices[i]], self._out_shapes[i]))
-
-        return x
-
-    def _abs_apply(self, x: Array) -> Array:
-        xp = array_api_compat.get_namespace(x)
-        y = xp.zeros(self._out_shape, dtype=x.dtype, device=device(x))
-
-        for i, op in enumerate(self._operators):
-            y[self._slices[i]] = xp.reshape(op.abs_apply(x), (-1,))
-
-        return y
-
-    def _abs_adjoint(self, y: Array) -> Array:
-        xp = array_api_compat.get_namespace(y)
-        x = xp.zeros(self._in_shape, dtype=y.dtype, device=device(y))
-
-        for i, op in enumerate(self._operators):
-            x += op.abs_adjoint(xp.reshape(y[self._slices[i]], self._out_shapes[i]))
-
-        return x
-
-    def _abs_sq_adjoint(self, y: Array) -> Array:
-        xp = array_api_compat.get_namespace(y)
-        x = xp.zeros(self._in_shape, dtype=y.dtype, device=device(y))
-
-        for i, op in enumerate(self._operators):
-            x += op.abs_sq_adjoint(
+            xi = getattr(op, method)(
                 xp.reshape(y[self._slices[i]], self._out_shapes[i])
             )
-
+            x = xi if x is None else x + xi
         return x
+
+    def _apply(self, x: Array) -> Array:
+        return self._stack(x, "__call__")
+
+    def _adjoint(self, y: Array) -> Array:
+        return self._sum_adjoints(y, "adjoint")
+
+    def _abs_apply(self, x: Array) -> Array:
+        return self._stack(x, "abs_apply")
+
+    def _abs_adjoint(self, y: Array) -> Array:
+        return self._sum_adjoints(y, "abs_adjoint")
+
+    def _abs_sq_adjoint(self, y: Array) -> Array:
+        return self._sum_adjoints(y, "abs_sq_adjoint")
 
 
 class LinearOperatorSequence(Sequence[LinearOperator]):

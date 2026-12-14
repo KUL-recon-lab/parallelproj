@@ -367,6 +367,27 @@ Examples and documentation
 Bug fixes
 ~~~~~~~~~
 
+- **Edge cases found in the pre-release review**
+  (`#244 <https://github.com/KUL-recon-lab/parallelproj/issues/244>`_):
+
+  - ``VstackOperator`` lost the imaginary part when a complex operator (or a
+    complex ``scale``) was applied to a real array; a ``np.complex64``
+    ``scale`` was stored as its real part.
+  - ``LinearOperator.norm`` returned ``nan`` for a zero operator (now ``0``).
+  - ``C2AffineObjective.separable_majorizer_curvature`` kept the dtype and
+    device of its first call.
+  - ``NegPoissonLogLListmode`` failed for an empty event list (e.g. an empty
+    subset).
+  - ``diagonal_em_preconditioner`` used the function value of a
+    ``C1Function`` passed as ``curvature`` (now ``TypeError``).
+  - The RDP majorizer raised ``IndexError`` for infinite voxel values.
+  - ``ListmodePETProjector`` failed for strided 1D arrays of array libraries
+    other than NumPy, CuPy and PyTorch.
+  - ``ParallelViewProjector2D.show_views`` drew the image at the wrong
+    position for an off-centre image origin.
+  - NumPy integers are accepted for the integer arguments of
+    ``Michelogram`` and of the compression, mashing and segment selection
+    operators (``bool`` is not).
 - **``SinogramMashingOperator`` put oblique planes into the mirror segment**
   (`#227 <https://github.com/KUL-recon-lab/parallelproj/issues/227>`_): the
   fine ring pair ``(s, e)`` went to the coarse plane ``(e // M, s // M)``, so
