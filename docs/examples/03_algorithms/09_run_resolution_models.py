@@ -4,6 +4,16 @@ Resolution models: image space and sinogram space
 
 :bdg-primary:`reconstruction` :bdg-secondary:`intermediate` :bdg-light:`CPU or GPU`
 
+.. warning::
+
+    **Fewer iterations in the documentation.**  The documentation is built on
+    CPU-only machines with a limited build time (Read the Docs), so on a CPU
+    this example runs only 5 instead of 40 epochs, and the results shown here
+    are **not converged**.  When you run it yourself, use the full number: on a
+    GPU this happens automatically; on a CPU set the environment variable
+    ``PARALLELPROJ_EXAMPLES_FULL_ITERATIONS=1`` (or increase the number in the
+    code).
+
 The spatial resolution of a PET scanner is limited by several effects.  Some
 are (nearly) the same everywhere in the field of view (FOV): the crystal
 size, the positron range, the photon acollinearity and the positioning in
@@ -45,9 +55,8 @@ model, subsets and OSEM).
 
 .. note::
 
-    To keep the documentation build short, the example is 2D (one ring)
-    and runs **fewer iterations on the CPU** than on a GPU.  The models are
-    simplified, but contain the major effects.  The sinogram kernel acts
+    To keep the documentation build short, the example is 2D (one ring).
+    The models are simplified, but contain the major effects.  The sinogram kernel acts
     within a view (DOI also moves a few counts to neighbouring views, see
     :class:`.SinogramResolutionOperator`).
 """
@@ -367,7 +376,7 @@ del trues
 # frequencies are recovered slowly), so they need more iterations.
 
 num_subsets = 34
-num_epochs = iterations_for_device(dev, cpu=10, gpu=40, what="epochs")
+num_epochs = iterations_for_device(dev, cpu=5, gpu=40, what="epochs")
 views, slices = lor_desc.get_distributed_views_and_slices(num_subsets, 4)
 _, slices_non_tof = lor_desc.get_distributed_views_and_slices(num_subsets, 3)
 fov_mask = proj.fov_mask()
