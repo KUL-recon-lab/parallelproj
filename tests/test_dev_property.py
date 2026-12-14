@@ -50,3 +50,8 @@ def test_dev_is_device_object(xp, dev) -> None:
         # the device object itself (not a string such as "cuda"), usable as device=
         assert obj.dev == expected, name
         assert array_api_compat.device(xp.zeros(1, device=obj.dev)) == expected, name
+        # objects that expose their namespace: xp and dev together create arrays
+        # on the object's device
+        if hasattr(obj, "xp"):
+            z = obj.xp.zeros(1, device=obj.dev)
+            assert array_api_compat.device(z) == expected, name
