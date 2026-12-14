@@ -465,8 +465,10 @@ fig.show()
 # per-plane multiplicities and the segment *numbering* are unchanged; only the
 # plane *index* assigned to each ``(segment, axial midpoint)`` group differs.
 # It applies to both the ``STANDARD`` and ``GE`` layouts and is set on the
-# :class:`.Michelogram` (and forwarded by :meth:`.Michelogram.ge` and by the
-# ``target_segment_order`` argument of ``SinogramAxialCompressionOperator``).
+# :class:`.Michelogram` (and forwarded by :meth:`.Michelogram.ge`).
+# ``SinogramAxialCompressionOperator`` and ``SinogramMashingOperator`` keep
+# the segment order of their input; the compression operator can change it
+# with its ``target_segment_order`` argument.
 #
 # Below we build the same Michelogram under both orderings, once for a
 # Siemens-style span-3 layout and once for the GE layout.  The helper draws
