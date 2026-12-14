@@ -44,10 +44,14 @@ signature changes are new optional arguments.  The following changes of
   infinite or NaN values of ``num_tofbins``, ``tofbin_width`` and
   ``num_sigmas`` raise ``ValueError``.  Projector inputs of the wrong shape
   raise ``ValueError`` (see *Bug fixes*).
-- ``GaussianFilterOperator`` rejects keyword arguments for which it is not a
-  self-adjoint linear operator (``mode="nearest"`` / ``"mirror"``,
-  ``order != 0``, ``cval != 0``, ``output``), and
-  ``C2AffineObjective.hessian_diag`` raises ``NotImplementedError`` for a
+- ``GaussianFilterOperator(in_shape, sigma, *, truncate=4.0,
+  mode="reflect")`` has explicit arguments instead of forwarding
+  ``**kwargs`` to ``gaussian_filter``: ``mode`` must be ``"reflect"``,
+  ``"constant"`` or ``"wrap"`` (``ValueError`` otherwise), and other scipy
+  keywords (``order``, ``cval``, ``radius``, ``axes``, ``output``, ...) raise
+  ``TypeError`` (see *Bug fixes*).  The same arguments work on all backends,
+  including CuPy < 14.
+- ``C2AffineObjective.hessian_diag`` raises ``NotImplementedError`` for a
   non-separable inner function.  Custom separable :class:`.C2Function`
   subclasses used inside a :class:`.C2AffineObjective` must set
   :attr:`.C2Function.is_separable` for ``hessian_diag``.
@@ -418,8 +422,10 @@ Bug fixes
   all keywords were forwarded to ``gaussian_filter`` with the adjoint equal to
   the forward application, which is wrong for ``mode="nearest"`` /
   ``"mirror"`` (adjointness errors of up to 3 %), derivative filters
-  (``order != 0``, also not non-negative) and ``cval != 0`` (affine).  These
-  now raise ``ValueError`` (unknown keywords ``TypeError``).
+  (``order != 0``, also not non-negative) and ``cval != 0`` (affine).  The
+  operator now only takes ``sigma``, ``truncate`` and ``mode``
+  (``"reflect"``, ``"constant"`` or ``"wrap"``), for which it is
+  self-adjoint.
 - **``C2AffineObjective.hessian_diag`` with a non-separable inner function**
   (#230), e.g. a :class:`.PairwisePrior` of :math:`Ax`, returned
   :math:`|A|^{2T} \operatorname{diag}(H_g)`, which is only the diagonal for a
