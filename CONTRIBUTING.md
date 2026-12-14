@@ -109,12 +109,23 @@ version/tag consistency check). They are activated automatically on the first
 
 ## Releases (maintainers)
 
-Releases are tag-driven. Bump `[project].version` in `pyproject.toml`, then:
+Releases are tag-driven. `main` is protected, so version changes go through pull
+requests:
 
-```bash
-pixi run release-dry-run   # validate version, print what would happen
-pixi run release           # tag HEAD and push (refuses if the tag already exists)
-```
+1. Open a pull request that sets `[project].version` in `pyproject.toml` to the release
+   version (e.g. `3.0.0`) and finalizes `docs/changelog.rst`; merge it.
+2. On the up-to-date `main`, tag the release:
+
+   ```bash
+   pixi run release-dry-run   # validate version, print what would happen
+   pixi run release           # tag HEAD, push the tag (refuses if the tag already exists)
+   ```
+
+3. **Right away**, open and merge a pull request that sets `[project].version` to the
+   next dev version, `X.(Y+1).0.dev0` (e.g. `3.1.0.dev0`; `release.py` prints it). Until
+   then the "latest" docs and their Colab links of `main` present themselves as the
+   release. (The Colab notebooks of the release are safe either way: pushes to `main`
+   only ever write `main/`.)
 
 A release reaches users through two channels:
 
@@ -136,8 +147,10 @@ The pip extras `[cpu]`, `[cuda12]`, `[cuda13]` in `[project.optional-dependencie
 the same runtime dependencies as `[tool.pixi.package.run-dependencies]`
 (`tests/test_packaging.py` checks this): change both together.
 
-After a release, the "Colab notebooks" workflow publishes the notebooks of that version
-to the `colab-notebooks` branch (`vX.Y.Z/`; `main/` for the main branch). For a pull
+The "Colab notebooks" workflow publishes the notebooks to the `colab-notebooks` branch.
+The folder follows from what triggered the run: a release tag `vX.Y.Z` writes `vX.Y.Z/`
+(installing `parallelproj==X.Y.Z`; the tag must match `[project].version`), a push to
+`main` always writes `main/` (installing parallelproj from `main`). For a pull
 request that changes the examples or the Colab setup, it publishes them to `pr-<number>/`,
 installing parallelproj from the pull-request branch; the Colab links are in the summary
 of the workflow run. When the pull request is closed or merged, the "Colab notebooks

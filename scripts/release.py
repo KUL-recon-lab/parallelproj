@@ -5,8 +5,12 @@ Invoked via ``pixi run release`` (or ``pixi run release-dry-run``).
 Reads ``[project].version`` from pyproject.toml, validates that it
 looks like a release-grade version string, refuses to proceed if the
 corresponding ``v<version>`` tag already exists, and otherwise creates
-an annotated tag at HEAD and pushes it (along with the current branch)
-to ``origin``.
+an annotated tag at HEAD and pushes the tag to ``origin`` (only the tag:
+main is protected, the release version reaches main through a pull request).
+
+After a final release, main must be bumped to the next dev version right
+away (in a pull request): the docs ("latest") and the Colab notebook links of
+main follow from ``[project].version``.  The script prints a reminder.
 
 Use ``--dry-run`` to run all the checks and print what *would* happen,
 without creating any tag or pushing anything.
@@ -57,6 +61,29 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def next_dev_version(version: str) -> str | None:
+    """Next dev version of main after a final release X.Y.Z: X.(Y+1).0.dev0.
+    None for dev and pre-release versions (no bump needed)."""
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", version)
+    if m is None:
+        return None
+    return f"{m.group(1)}.{int(m.group(2)) + 1}.0.dev0"
+
+
+def bump_reminder(version: str) -> list[str]:
+    """Lines reminding to bump main after the release of ``version``."""
+    nxt = next_dev_version(version)
+    if nxt is None:
+        return []
+    return [
+        "",
+        f"NEXT STEP: open a pull request that sets [project].version to {nxt}",
+        "           (pyproject.toml) and merge it right away, so that the docs and",
+        "           notebooks of main no longer show themselves as the release",
+        "           (unless main already has a newer dev version).",
+    ]
+
+
 def main() -> int:
     args = parse_args()
 
@@ -95,13 +122,17 @@ def main() -> int:
         print("[DRY RUN] Checks passed:     version format OK, tag does not exist")
         print("[DRY RUN] Would execute:")
         print(f"[DRY RUN]   git tag -a {tag} -m {tag}")
-        print("[DRY RUN]   git push --follow-tags")
+        print(f"[DRY RUN]   git push origin {tag}")
         print("[DRY RUN] No changes made.  Re-run without --dry-run to actually release.")
+        for line in bump_reminder(version):
+            print(f"[DRY RUN] {line}" if line else "")
         return 0
 
-    print(f"Tagging HEAD as {tag} and pushing...")
+    print(f"Tagging HEAD as {tag} and pushing the tag...")
     subprocess.run(["git", "tag", "-a", tag, "-m", tag], check=True)
-    subprocess.run(["git", "push", "--follow-tags"], check=True)
+    subprocess.run(["git", "push", "origin", tag], check=True)
+    for line in bump_reminder(version):
+        print(line)
     return 0
 
 

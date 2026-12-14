@@ -103,3 +103,64 @@ def test_import_parallelproj_without_dependencies(monkeypatch, missing, error, m
                 importlib.reload(parallelproj)
     finally:
         importlib.reload(parallelproj)  # restore the package
+
+
+@pytest.mark.skipif(not PYPROJECT.exists(), reason="needs the source tree")
+def test_backend_requirement_matches_extras():
+    """the version range checked at import = the one of the pip extras"""
+    extras = tomllib.loads(PYPROJECT.read_text())["project"]["optional-dependencies"]
+    for extra, requirements in extras.items():
+        reqs = dict(_split(r) for r in requirements)
+        backend = "parallelproj-core" if extra == "cpu" else f"parallelproj-core-{extra}"
+        assert reqs[backend] == core.BACKEND_REQUIREMENT, extra
+    assert core.BACKEND_REQUIREMENT.startswith(f">={core.BACKEND_MAJOR}.0,<")
+
+
+@pytest.mark.parametrize(
+    "attrs, ok",
+    [
+        ({"__version__": "3.1.0", "version_major": 3}, True),
+        ({"__version__": "3.0.0"}, True),  # no version_major: parse __version__
+        ({"__version__": "2.1.0", "version_major": 2}, False),
+        ({"__version__": "2.0.3"}, False),
+        ({"__version__": "4.0.0", "version_major": 4}, False),
+        ({}, False),  # no version information at all (very old backend)
+    ],
+)
+def test_backend_version_check(attrs, ok):
+    import types
+
+    fake = types.SimpleNamespace(**attrs)
+    if ok:
+        core.check_backend_version(fake)
+    else:
+        with pytest.raises(ImportError, match=r"(?s)parallelproj_core >=3\.0,<4.*pip install -U"):
+            core.check_backend_version(fake)
+
+
+def _reload_parallelproj_with(monkeypatch, core_module):
+    """reload parallelproj with ``sys.modules["parallelproj_core"] = core_module``"""
+    import importlib
+
+    import parallelproj
+
+    try:
+        with monkeypatch.context() as m:
+            m.setitem(sys.modules, "parallelproj_core", core_module)
+            importlib.reload(parallelproj)
+    finally:
+        importlib.reload(parallelproj)  # restore the package
+
+
+def test_import_parallelproj_without_backend(monkeypatch):
+    """``import parallelproj`` itself (not only the projectors) needs the backend"""
+    with pytest.raises(ImportError, match=r"(?s)compiled projector backend.*pip install"):
+        _reload_parallelproj_with(monkeypatch, None)  # "not installed"
+
+
+def test_import_parallelproj_with_old_backend(monkeypatch):
+    import types
+
+    old = types.SimpleNamespace(__version__="2.1.0", version_major=2)
+    with pytest.raises(ImportError, match="version 2.1.0 is installed"):
+        _reload_parallelproj_with(monkeypatch, old)
