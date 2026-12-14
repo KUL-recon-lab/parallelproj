@@ -139,6 +139,21 @@ def test_listmode_objective_without_events(xp: ModuleType, dev, eps) -> None:
     assert np.allclose(to_numpy_array(f.hessian_vec_prod(x, x)), 0.0)
 
 
+def test_listmode_projector_without_events(xp: ModuleType, dev) -> None:
+    """zero events: empty forward projection, zero back projection (also TOF)"""
+    empty = xp.zeros((0, 3), dtype=xp.float32, device=dev)
+    proj = ppp.ListmodePETProjector(empty, empty, (4, 4, 4), (5.0, 5.0, 5.0))
+    x = xp.ones((4, 4, 4), dtype=xp.float32, device=dev)
+    for tof in (False, True):
+        if tof:
+            proj.tof_parameters = pptof.TOFParameters(9, 25.0, 24.0)
+            proj.event_tofbins = xp.zeros((0,), dtype=xp.int16, device=dev)
+            proj.tof = True
+        y = proj(x)
+        assert tuple(y.shape) == (0,)
+        assert float(xp.max(xp.abs(proj.adjoint(y)))) == 0.0
+
+
 def test_affine_majorizer_cache_follows_dtype(xp: ModuleType, dev) -> None:
     """the cached |A| 1 does not pin the dtype of the first call"""
     rng = np.random.default_rng(0)

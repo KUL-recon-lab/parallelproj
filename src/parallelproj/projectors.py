@@ -1463,6 +1463,10 @@ class ListmodePETProjector(LinearOperator):
 
         x_fwd = self.xp.zeros(self.out_shape, dtype=self.xp.float32, device=dev)
 
+        if self.num_events == 0:
+            # nothing to project (the CUDA backend cannot launch an empty kernel)
+            return x_fwd
+
         if not self.tof:
             parallelproj_core.joseph3d_fwd(
                 self._xstart,
@@ -1504,6 +1508,9 @@ class ListmodePETProjector(LinearOperator):
         y = _backend_array(y, self.xp, self.out_shape, "listmode values")
         dev = array_api_compat.device(y)
         y_back = self.xp.zeros(self.in_shape, dtype=self.xp.float32, device=dev)
+
+        if self.num_events == 0:
+            return y_back
 
         if not self.tof:
             parallelproj_core.joseph3d_back(
