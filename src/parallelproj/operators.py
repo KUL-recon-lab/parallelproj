@@ -722,14 +722,96 @@ def _to_builtin(value):
     return to_numpy_array(value).tolist()
 
 
+#: for filters, scipy treats the ``grid-*`` modes as synonyms of these
+_GAUSS_MODE_SYNONYMS = {
+    "grid-mirror": "reflect",
+    "grid-constant": "constant",
+    "grid-wrap": "wrap",
+}
+
+
+def _separable_gaussian_filter(x, kwargs: dict, correlate1d, asarray):
+    """Separable order-0 Gaussian filter built from 1-D correlations.
+
+    Reproduces ``scipy.ndimage.gaussian_filter(x, **kwargs)`` for the
+    keywords accepted by :class:`GaussianFilterOperator` (``sigma``,
+    ``mode``, ``truncate``, ``radius``, ``axes``; ``order`` and ``cval`` are
+    0).  The kernel is built in NumPy as in scipy and applied axis by axis
+    with ``correlate1d``.  Used for CuPy arrays: ``cupyx.scipy.ndimage``
+    < 14 does not support ``radius`` / ``axes`` and no version supports the
+    mode ``"grid-constant"``, whereas ``correlate1d`` with the modes
+    ``"reflect"``, ``"constant"`` and ``"wrap"`` is available in all versions.
+
+    Parameters
+    ----------
+    x : Array
+        input array
+    kwargs : dict
+        validated keyword arguments of :class:`GaussianFilterOperator`
+    correlate1d : callable
+        ``correlate1d(input, weights, axis=, output=, mode=)`` of the array
+        library of ``x`` (``cupyx.scipy.ndimage`` or ``scipy.ndimage``)
+    asarray : callable
+        converts the NumPy kernel to the array library of ``x``
+    """
+    ndim = x.ndim
+    axes = kwargs.get("axes")
+    if axes is None:
+        axes = tuple(range(ndim))
+    else:
+        axes = (axes,) if isinstance(axes, int) else tuple(axes)
+        if any(not -ndim <= a < ndim for a in axes):
+            raise ValueError(f"axes {axes} out of range for a {ndim}-d input")
+        axes = tuple(a % ndim for a in axes)
+        if len(set(axes)) != len(axes):
+            raise ValueError(f"axes {axes} contain duplicates")
+    n = len(axes)
+
+    def _per_axis(name, default):
+        v = kwargs.get(name, default)
+        if isinstance(v, (list, tuple)):
+            if len(v) != n:
+                raise RuntimeError(
+                    f"sequence argument {name!r} must have length {n} (number of "
+                    "filtered axes)"
+                )
+            return list(v)
+        return [v] * n
+
+    sigmas = [float(s) for s in _per_axis("sigma", None)]
+    modes = [_GAUSS_MODE_SYNONYMS.get(m, m) for m in _per_axis("mode", "reflect")]
+    truncates = [float(t) for t in _per_axis("truncate", 4.0)]
+    radii = _per_axis("radius", None)
+
+    # scipy uses float32 weights for float32 input, float64 otherwise
+    w_dtype = np.float32 if x.dtype == np.float32 else np.float64
+
+    y = x
+    for axis, sigma, mode, truncate, radius in zip(
+        axes, sigmas, modes, truncates, radii
+    ):
+        if sigma <= 1e-15:  # scipy skips axes with (numerically) zero sigma
+            continue
+        r = int(truncate * sigma + 0.5) if radius is None else int(radius)
+        k = np.arange(-r, r + 1, dtype=np.float64)
+        w = np.exp(-0.5 / (sigma * sigma) * k * k)
+        w /= w.sum()
+        y = correlate1d(y, asarray(w.astype(w_dtype)), axis=axis, mode=mode)
+    if y is x:
+        y = x.copy()
+    return y
+
+
 class GaussianFilterOperator(LinearOperator):
     """Isotropic Gaussian smoothing operator (self-adjoint).
 
     Works with NumPy, CuPy, and PyTorch (CPU and CUDA) arrays.  GPU arrays
     (CuPy, and PyTorch CUDA round-tripped through CuPy via DLPack) are
-    filtered with ``cupyx.scipy.ndimage.gaussian_filter``; CPU arrays use
-    ``scipy.ndimage.gaussian_filter``.  Routing the GPU path through
-    ``cupyx`` makes it independent of scipy's array-API delegation, so it
+    filtered on the GPU with a separable filter built from
+    ``cupyx.scipy.ndimage.correlate1d`` (identical to scipy's kernel, and
+    independent of the CuPy version, see :func:`_separable_gaussian_filter`);
+    CPU arrays use ``scipy.ndimage.gaussian_filter``.  Routing the GPU path
+    through ``cupyx`` makes it independent of scipy's array-API delegation, so it
     works regardless of the ``SCIPY_ARRAY_API`` env var or import order.
     The keyword arguments ``sigma``, ``mode``, ``truncate``, ``radius`` and
     ``axes`` are forwarded to ``gaussian_filter``.  Because the Gaussian
@@ -838,20 +920,14 @@ class GaussianFilterOperator(LinearOperator):
         # not depend on scipy's array-API delegation (and hence neither on the
         # SCIPY_ARRAY_API env var nor on the scipy/parallelproj import order).
         if array_api_compat.is_cupy_array(x):
-            from cupyx.scipy import ndimage as cupy_ndimage
-
-            return cupy_ndimage.gaussian_filter(x, **self._kwargs)
+            return self._apply_cupy(x)
 
         # PyTorch CUDA: round-trip to CuPy via DLPack and filter with cupyx.
         if array_api_compat.is_torch_array(x) and x.device.type != "cpu":
             assert (
                 cp is not None
             ), "cupy must be installed to use GaussianFilterOperator with PyTorch CUDA tensors"
-            from cupyx.scipy import ndimage as cupy_ndimage
-
-            y_cp = cupy_ndimage.gaussian_filter(
-                cp.from_dlpack(x.detach()), **self._kwargs
-            )
+            y_cp = self._apply_cupy(cp.from_dlpack(x.detach()))
             return xp.asarray(xp.from_dlpack(y_cp))
 
         # CPU arrays (NumPy, PyTorch CPU, array-api-strict): filter on a NumPy
@@ -864,6 +940,15 @@ class GaussianFilterOperator(LinearOperator):
         x_np = np.asarray(to_numpy_array(x))
         result = ndimage.gaussian_filter(x_np, **self._kwargs)
         return xp.asarray(result, device=dev, dtype=x.dtype)
+
+    def _apply_cupy(self, x):
+        # not cupyx's gaussian_filter: it lacks ``radius`` / ``axes`` before
+        # CuPy 14 and the mode "grid-constant" in all versions
+        from cupyx.scipy import ndimage as cupy_ndimage
+
+        return _separable_gaussian_filter(
+            x, self._kwargs, cupy_ndimage.correlate1d, cp.asarray
+        )
 
     def _adjoint(self, y: Array) -> Array:
         # A Gaussian filter with a symmetric kernel is self-adjoint, so the

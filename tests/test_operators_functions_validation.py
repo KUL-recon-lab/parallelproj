@@ -250,3 +250,53 @@ def test_logcosh_derivatives_accuracy(xp, dev) -> None:
         assert onp.allclose(
             to_numpy_array(pot.d2phi(xp, x)), ref_sech2 / delta, rtol=rtol, atol=0
         )
+
+
+
+_GAUSS_SCIPY_CASES = [
+    {"sigma": (1.3, 0.7, 2.1)},
+    {"sigma": 1.1, "mode": "grid-mirror"},
+    {"sigma": 1.1, "mode": "constant"},
+    {"sigma": 1.1, "mode": "grid-constant"},
+    {"sigma": 1.1, "mode": "wrap"},
+    {"sigma": 1.1, "mode": "grid-wrap"},
+    {"sigma": (1.3, 0.7, 2.1), "mode": ["wrap", "grid-constant", "reflect"]},
+    {"sigma": 1.7, "truncate": 2.0},
+    {"sigma": 1.7, "radius": 2},
+    {"sigma": (1.7, 0.9), "radius": (1, 3), "axes": (0, 1)},
+    {"sigma": (1.3, 2.1), "axes": (0, 2)},
+    {"sigma": 1.3, "axes": (-1,), "mode": "grid-constant"},
+    {"sigma": (1.3, 0.0, 2.1)},
+    {"sigma": 0.0},
+]
+
+
+@pytest.mark.parametrize("kwargs", _GAUSS_SCIPY_CASES)
+@pytest.mark.parametrize("dtype", [onp.float32, onp.float64])
+def test_separable_gaussian_filter_matches_scipy(xp, dev, kwargs, dtype) -> None:
+    # the CuPy code path of GaussianFilterOperator, run on CPU with scipy's
+    # correlate1d plugged in (backend independent, so only run once)
+    import scipy.ndimage as ndi
+
+    if xp.__name__ != "array_api_compat.numpy":
+        pytest.skip("backend-independent check, run for numpy only")
+    x = onp.random.default_rng(0).random((7, 5, 6)).astype(dtype)
+    ref = ndi.gaussian_filter(x, **kwargs)
+    y = ppo._separable_gaussian_filter(x, kwargs, ndi.correlate1d, onp.asarray)
+    assert y.dtype == x.dtype
+    assert y is not x
+    tol = 1e-6 if dtype == onp.float32 else 1e-12
+    onp.testing.assert_allclose(y, ref, rtol=tol, atol=tol)
+
+
+@pytest.mark.parametrize("kwargs", _GAUSS_SCIPY_CASES)
+def test_gaussian_filter_matches_scipy(xp, dev, kwargs) -> None:
+    # every backend (incl. CuPy / PyTorch CUDA) against scipy on the host
+    import scipy.ndimage as ndi
+
+    x_np = onp.random.default_rng(1).random((7, 5, 6))
+    op = ppo.GaussianFilterOperator(x_np.shape, **kwargs)
+    y = op(xp.asarray(x_np, device=dev))
+    onp.testing.assert_allclose(
+        to_numpy_array(y), ndi.gaussian_filter(x_np, **kwargs), rtol=1e-6, atol=1e-6
+    )
