@@ -500,7 +500,9 @@ class Michelogram:
         IndexError
             If either ``s`` or ``e`` is outside ``[0, num_rings)``.
         ValueError
-            If :math:`|e - s| > \\text{max\\_ring\\_difference}`.
+            If :math:`|e - s| > \\text{max\\_ring\\_difference}`, or if the
+            ring pair is in a segment that was not selected
+            (:meth:`select_segments`).
         """
         if not (0 <= s < self._num_rings) or not (0 <= e < self._num_rings):
             raise IndexError(
@@ -509,6 +511,11 @@ class Michelogram:
             )
         pi = int(self._plane_for_ring_pair_table[s, e])
         if pi < 0:
+            if abs(e - s) <= self._max_ring_difference:
+                raise ValueError(
+                    f"ring pair ({s}, {e}) is in a segment that is not part of "
+                    "this segment-restricted Michelogram (select_segments)"
+                )
             raise ValueError(
                 f"ring pair ({s}, {e}) has |rd|={abs(e - s)} > "
                 f"max_ring_difference={self._max_ring_difference}"
@@ -707,7 +714,9 @@ class Michelogram:
             If ``target.num_rings`` differs from ``self.num_rings``;
             if ``target.span < self.span``;
             if ``self.span`` does not divide ``target.span``;
-            or if ``target.max_ring_difference < self.max_ring_difference``.
+            if ``target.max_ring_difference < self.max_ring_difference``;
+            or if ``target`` is segment-restricted (:meth:`select_segments`)
+            and does not contain all ring pairs of this Michelogram.
         """
         if not isinstance(target, Michelogram):
             raise TypeError("target must be a Michelogram instance")
@@ -1153,6 +1162,9 @@ class Michelogram:
             extra = f"span={self._span}"
         if self._segment_order is not SegmentOrder.POSITIVE_FIRST:
             extra += f", segment_order={self._segment_order.name}"
+        if self._parent_plane_indices is not None:
+            segs = np.unique(np.asarray(self.plane_segment)).tolist()
+            extra += f", segments={segs}"
         return (
             f"{self.__class__.__name__}("
             f"num_rings={self._num_rings}, "
@@ -2507,13 +2519,13 @@ class SinogramAxialCompressionOperator(LinearOperator):
     is the plane multiplicity, and :math:`\\tau(p_1)` is the output plane
     index for input plane :math:`p_1`.
 
-    Output plane ordering matches that of
-    :class:`RegularPolygonPETLORDescriptor` constructed with the same scanner,
-    ``radial_trim``, ``max_ring_difference``, and ``sinogram_order`` but with
-    ``span=target_span``.  That companion descriptor is exposed as
-    :attr:`out_lor_descriptor` for visualization (e.g. ``show_michelogram``,
-    ``show_segment_lors``) or for composing the operator with a span-:math:`S`
-    projector.
+    Output plane ordering is that of a :class:`RegularPolygonPETLORDescriptor`
+    with the same scanner and sinogram layout as the input, but with a
+    :class:`Michelogram` of span ``target_span`` (same ``max_ring_difference``
+    and, by default, the same segment order as the input).  That companion
+    descriptor is exposed as :attr:`out_lor_descriptor` for visualization
+    (e.g. ``show_michelogram``, ``show_segment_lors``) or for composing the
+    operator with a span-:math:`S` projector.
 
     The closed-form operator 2-norms are
 
@@ -2538,8 +2550,9 @@ class SinogramAxialCompressionOperator(LinearOperator):
         layout, including ``lor_endpoint_order`` and ``view0_shift``.
     target_span : int or None
         Odd integer ``>= 1`` giving the target axial compression (STANDARD
-        layout).  ``1`` is accepted and yields an identity-like operator (each
-        input plane maps to a single output plane in the same span-1 order).
+        layout).  ``1`` is accepted and yields the identity (unless
+        ``target_segment_order`` differs from the input's segment order, in
+        which case it is a permutation of the planes).
         Ignored (and may be ``None``) when ``target_layout`` is
         :attr:`MichelogramLayout.GE`.
     mode : {"sum", "average"}, optional
@@ -2558,9 +2571,13 @@ class SinogramAxialCompressionOperator(LinearOperator):
         Axial layout of the output sinogram.  ``STANDARD`` (default) uses
         ``target_span``; ``GE`` compresses the span-1 input to the GE layout
         (``target_span`` is ignored).  The GE target requires a span-1 input.
-    target_segment_order : SegmentOrder, optional
-        Segment ordering of the output sinogram, by default
-        ``SegmentOrder.POSITIVE_FIRST``.  See :class:`SegmentOrder`.
+    target_segment_order : SegmentOrder or None, optional
+        Segment ordering of the output sinogram.  ``None`` (default) uses the
+        segment order of the input Michelogram.  See :class:`SegmentOrder`.
+
+        .. versionchanged:: 3.0
+           The default is the segment order of the input instead of
+           ``SegmentOrder.POSITIVE_FIRST``.
 
     Examples
     --------
@@ -2589,7 +2606,7 @@ class SinogramAxialCompressionOperator(LinearOperator):
         mode: str = "sum",
         num_tof_bins: int | None = None,
         target_layout: MichelogramLayout = MichelogramLayout.STANDARD,
-        target_segment_order: SegmentOrder = SegmentOrder.POSITIVE_FIRST,
+        target_segment_order: SegmentOrder | None = None,
     ) -> None:
         if not isinstance(lor_descriptor, RegularPolygonPETLORDescriptor):
             raise TypeError("lor_descriptor must be a RegularPolygonPETLORDescriptor")
@@ -2597,8 +2614,10 @@ class SinogramAxialCompressionOperator(LinearOperator):
             raise ValueError("input lor_descriptor must have span=1")
         if not isinstance(target_layout, MichelogramLayout):
             raise TypeError("target_layout must be a MichelogramLayout")
-        if not isinstance(target_segment_order, SegmentOrder):
-            raise TypeError("target_segment_order must be a SegmentOrder")
+        if target_segment_order is None:
+            target_segment_order = lor_descriptor.michelogram.segment_order
+        elif not isinstance(target_segment_order, SegmentOrder):
+            raise TypeError("target_segment_order must be a SegmentOrder or None")
         if mode not in ("sum", "average"):
             raise ValueError(f"mode must be 'sum' or 'average', got {mode!r}")
         if num_tof_bins is not None and (
@@ -3782,8 +3801,14 @@ class SinogramMashingOperator(LinearOperator):
 
     The coarse descriptor inherits the fine descriptor's sinogram layout
     (axis order, zig-zag order, view and radial direction,
-    ``lor_endpoint_order``); its ``view0_shift`` is the coarse detector that
-    contains the fine anchor crystal ``view0_shift``.
+    ``lor_endpoint_order``) and the segment order of its Michelogram; its
+    ``view0_shift`` is the coarse detector that contains the fine anchor
+    crystal ``view0_shift``.  With ``transaxial_factor = axial_factor = 1``
+    the operator is the identity.
+
+    A segment-restricted input (:meth:`Michelogram.select_segments`) is not
+    supported: mash the full sinogram first and select the segments of the
+    coarse sinogram afterwards (:class:`SinogramSegmentSelectionOperator`).
     """
 
     def __init__(
@@ -3804,6 +3829,12 @@ class SinogramMashingOperator(LinearOperator):
                 "input lor_descriptor must have span=1; GE-layout sinograms are "
                 "mashed by composing a span-1 <-> GE SinogramAxialCompressionOperator "
                 "with this operator (see the detector-mashing example)"
+            )
+        if lor_descriptor.michelogram.parent_plane_indices is not None:
+            raise ValueError(
+                "a segment-restricted lor_descriptor (Michelogram.select_segments) "
+                "is not supported; mash the full sinogram first and select the "
+                "segments of the coarse sinogram afterwards"
             )
         if not isinstance(transaxial_factor, int) or transaxial_factor < 1:
             raise ValueError("transaxial_factor must be a positive integer")
@@ -3835,6 +3866,12 @@ class SinogramMashingOperator(LinearOperator):
         if scanner.num_rings % M != 0:
             raise ValueError(
                 f"axial_factor ({M}) must divide num_rings ({scanner.num_rings})"
+            )
+        if (scanner.num_sides * (per_side // N)) % 2 != 0:
+            raise ValueError(
+                f"transaxial_factor ({N}) leaves an odd number of coarse LOR "
+                f"endpoints per ring ({scanner.num_sides * (per_side // N)}); the "
+                "sinogram layout needs an even number"
             )
 
         super().__init__()
@@ -3875,6 +3912,7 @@ class SinogramMashingOperator(LinearOperator):
             num_sides=scanner.num_sides,
             ring_positions=xp.asarray(coarse_rings, dtype=xp.float32, device=dev),
             symmetry_axis=scanner.symmetry_axis,
+            phi0=scanner.phi0,
             lor_endpoint_positions=xp.asarray(coarse_pos, dtype=xp.float32, device=dev),
             phis=xp.asarray(fine_phis, dtype=xp.float32, device=dev),
             ring_endpoint_ordering=scanner.ring_endpoint_ordering,
@@ -3891,7 +3929,12 @@ class SinogramMashingOperator(LinearOperator):
         ce_ring = e_ring // M
         coarse_max_rd = int(np.max(np.abs(cs_ring - ce_ring))) if s_ring.size else 0
         coarse_max_rd = min(coarse_max_rd, nrings_c - 1)
-        coarse_mich = Michelogram(nrings_c, coarse_max_rd, span=1)
+        coarse_mich = Michelogram(
+            nrings_c,
+            coarse_max_rd,
+            span=1,
+            segment_order=lor_descriptor.michelogram.segment_order,
+        )
 
         if auto_coarse_radial_trim:
             # Derive the coarse radial trim directly from the fine->coarse map:

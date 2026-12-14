@@ -2598,3 +2598,157 @@ def test_distributed_views_all_subset_counts(xp: ModuleType, dev: str) -> None:
     for bad in (0, -2, 1.5, True, nv + 1):
         with pytest.raises(ValueError, match="num_subsets"):
             lor_desc.get_distributed_views_and_slices(bad, 3)
+
+
+def _plane_permutation(mich_from: ppl.Michelogram, mich_to: ppl.Michelogram):
+    """perm such that plane ``p`` of ``mich_from`` is plane ``perm[p]`` of
+    ``mich_to`` (span 1: one ring pair per plane)."""
+    import numpy as _np
+
+    t_from = _np.asarray(mich_from.plane_for_ring_pair_table)
+    t_to = _np.asarray(mich_to.plane_for_ring_pair_table)
+    perm = _np.empty(mich_from.num_planes, dtype=_np.int64)
+    perm[t_from[t_from >= 0]] = t_to[t_from >= 0]
+    return perm
+
+
+@pytest.mark.parametrize("factors", [(1, 1), (2, 1), (1, 2), (2, 2)])
+@pytest.mark.parametrize("num_tof_bins", [None, 3])
+def test_sinogram_mashing_keeps_segment_order(
+    xp: ModuleType, dev: str, factors, num_tof_bins
+) -> None:
+    """The coarse sinogram has the segment order of the input (#243)."""
+    import numpy as _np
+
+    scanner = pps.RegularPolygonPETScannerGeometry(
+        xp, dev, radius=100.0, num_sides=6, num_lor_endpoints_per_side=4,
+        lor_spacing=4.0,
+        ring_positions=xp.asarray([0.0, 10.0, 20.0, 30.0], dtype=xp.float32, device=dev),
+        symmetry_axis=2,
+    )
+    ops = {}
+    for order in ppl.SegmentOrder:
+        mich = ppl.Michelogram(4, 3, span=1, segment_order=order)
+        fine = ppl.RegularPolygonPETLORDescriptor(scanner, mich, radial_trim=0)
+        ops[order] = ppl.SinogramMashingOperator(
+            fine, *factors, num_tof_bins=num_tof_bins
+        )
+        assert ops[order].coarse_lor_descriptor.michelogram.segment_order is order
+
+    pos = ops[ppl.SegmentOrder.POSITIVE_FIRST]
+    neg = ops[ppl.SegmentOrder.NEGATIVE_FIRST]
+    assert neg.out_shape == pos.out_shape
+    pa = pos.lor_descriptor.plane_axis_num
+
+    rng = _np.random.default_rng(0)
+    x_pos = rng.uniform(size=pos.in_shape).astype(_np.float32)
+    # the same data in NEGATIVE_FIRST order
+    perm_f = _plane_permutation(
+        pos.lor_descriptor.michelogram, neg.lor_descriptor.michelogram
+    )
+    x_neg = _np.empty_like(x_pos)
+    _np.moveaxis(x_neg, pa, 0)[perm_f] = _np.moveaxis(x_pos, pa, 0)
+
+    y_pos = to_numpy_array(pos(xp.asarray(x_pos, device=dev)))
+    y_neg = to_numpy_array(neg(xp.asarray(x_neg, device=dev)))
+
+    perm_c = _plane_permutation(
+        pos.coarse_lor_descriptor.michelogram, neg.coarse_lor_descriptor.michelogram
+    )
+    y_expected = _np.empty_like(y_pos)
+    _np.moveaxis(y_expected, pa, 0)[perm_c] = _np.moveaxis(y_pos, pa, 0)
+    assert _np.allclose(y_neg, y_expected, rtol=1e-6, atol=1e-6)
+
+    if factors == (1, 1):
+        assert _np.array_equal(y_neg, x_neg)
+    assert neg.adjointness_test(xp, dev)
+
+
+def test_sinogram_mashing_coarse_scanner_and_restrictions(
+    xp: ModuleType, dev: str
+) -> None:
+    """phi0 is kept; segment-restricted input and odd coarse rings are rejected."""
+    scanner = pps.RegularPolygonPETScannerGeometry(
+        xp, dev, radius=100.0, num_sides=6, num_lor_endpoints_per_side=4,
+        lor_spacing=4.0,
+        ring_positions=xp.asarray([0.0, 10.0, 20.0, 30.0], dtype=xp.float32, device=dev),
+        symmetry_axis=2, phi0=0.4,
+    )
+    mich = ppl.Michelogram(4, 3, span=1)
+    fine = ppl.RegularPolygonPETLORDescriptor(scanner, mich, radial_trim=0)
+    op = ppl.SinogramMashingOperator(fine, 2, 2)
+    assert op.coarse_scanner.phi0 == 0.4
+
+    for segments in ([0, 1], [1], [1, -1]):
+        restricted = ppl.RegularPolygonPETLORDescriptor(
+            scanner, mich.select_segments(segments), radial_trim=0
+        )
+        for n in (1, 2):
+            with pytest.raises(ValueError, match="segment-restricted"):
+                ppl.SinogramMashingOperator(restricted, n, 1)
+
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # odd number of sides
+        odd = pps.RegularPolygonPETScannerGeometry(
+            xp, dev, radius=100.0, num_sides=5, num_lor_endpoints_per_side=4,
+            lor_spacing=4.0,
+            ring_positions=xp.asarray([0.0, 10.0], dtype=xp.float32, device=dev),
+            symmetry_axis=2,
+        )
+        odd_fine = ppl.RegularPolygonPETLORDescriptor(odd, radial_trim=0)
+        with pytest.raises(ValueError, match="odd number of coarse LOR endpoints"):
+            ppl.SinogramMashingOperator(odd_fine, 4, 1)
+
+
+def test_sinogram_axial_compression_inherits_segment_order(
+    xp: ModuleType, dev: str
+) -> None:
+    """target_segment_order=None uses the segment order of the input (#243)."""
+    import numpy as _np
+
+    scanner = pps.RegularPolygonPETScannerGeometry(
+        xp, dev, radius=100.0, num_sides=6, num_lor_endpoints_per_side=4,
+        lor_spacing=4.0,
+        ring_positions=xp.asarray([0.0, 10.0, 20.0, 30.0], dtype=xp.float32, device=dev),
+        symmetry_axis=2,
+    )
+    rng = _np.random.default_rng(0)
+    for order in ppl.SegmentOrder:
+        other = [o for o in ppl.SegmentOrder if o is not order][0]
+        mich = ppl.Michelogram(4, 3, span=1, segment_order=order)
+        fine = ppl.RegularPolygonPETLORDescriptor(scanner, mich, radial_trim=0)
+
+        # span 1 -> span 1 is the identity
+        ident = ppl.SinogramAxialCompressionOperator(fine, 1)
+        assert ident.out_lor_descriptor.michelogram.segment_order is order
+        x = xp.asarray(rng.uniform(size=ident.in_shape).astype(_np.float32), device=dev)
+        assert float(xp.max(xp.abs(ident(x) - x))) == 0.0
+
+        for kwargs in (
+            dict(target_span=3),
+            dict(target_layout=ppl.MichelogramLayout.GE),
+        ):
+            comp = ppl.SinogramAxialCompressionOperator(fine, **kwargs)
+            assert comp.out_lor_descriptor.michelogram.segment_order is order
+            # an explicit order still wins
+            comp_o = ppl.SinogramAxialCompressionOperator(
+                fine, target_segment_order=other, **kwargs
+            )
+            assert comp_o.out_lor_descriptor.michelogram.segment_order is other
+            assert comp_o.adjointness_test(xp, dev)
+
+
+def test_michelogram_restricted_repr_and_lookup(xp: ModuleType, dev: str) -> None:
+    """A segment-restricted Michelogram says so in repr and in lookup errors."""
+    mich = ppl.Michelogram(4, 3, span=1)
+    sub = mich.select_segments([0, 1])
+    assert "segments=[0, 1]" in repr(sub)
+    assert "segments" not in repr(mich)
+    with pytest.raises(ValueError, match="segment-restricted"):
+        sub.plane_for_ring_pair(1, 0)
+    with pytest.raises(ValueError, match="max_ring_difference"):
+        ppl.Michelogram(4, 2, span=1).plane_for_ring_pair(0, 3)
+    with pytest.raises(ValueError, match="segment-restricted"):
+        mich.compression_index_maps_to(ppl.Michelogram(4, 3, span=3).select_segments([0]))

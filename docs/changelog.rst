@@ -66,6 +66,18 @@ changes can break code written for 2.x:
   longer hashable.  ``num_tofbins`` is stored as ``int``; non-integer,
   infinite or NaN ``num_tofbins``, ``tofbin_width`` and ``num_sigmas`` raise
   ``ValueError``.  ``sigma_tof`` is optional when ``kernel`` is given.
+- **Mashing and axial compression keep the segment order of the input**
+  (`#243 <https://github.com/KUL-recon-lab/parallelproj/issues/243>`_).
+  ``SinogramAxialCompressionOperator(target_segment_order=None)`` (new
+  default) and ``SinogramMashingOperator`` give an output with the
+  :class:`.SegmentOrder` of the input Michelogram; before, the output was
+  always ``POSITIVE_FIRST``.  Only ``NEGATIVE_FIRST`` inputs are affected:
+  pass ``target_segment_order=SegmentOrder.POSITIVE_FIRST`` for the previous
+  behaviour of the compression operator.  ``SinogramMashingOperator`` raises
+  ``ValueError`` for a segment-restricted input
+  (:meth:`.Michelogram.select_segments`), which gave an output with planes
+  that could not receive data or failed with an internal error: mash first,
+  then select segments.
 - **``GaussianFilterOperator(in_shape, sigma, *, truncate=4.0,
   mode="reflect")``** has explicit arguments instead of forwarding
   ``**kwargs`` to ``gaussian_filter``: ``mode`` must be ``"reflect"``,
@@ -361,7 +373,9 @@ Bug fixes
   even ``transaxial_factor = axial_factor = 1`` was not the identity.  The
   coarse plane now follows the orientation of the coarse LOR, and for the few
   bins whose coarse LOR runs the other way the TOF axis is reversed.  Mashed
-  sinograms of axially non-uniform objects change.
+  sinograms of axially non-uniform objects change.  ``coarse_scanner`` keeps
+  ``phi0`` of the fine scanner, and a ``transaxial_factor`` that leaves an odd
+  number of coarse LOR endpoints per ring raises a clear ``ValueError``.
 - **Companion descriptors keep the sinogram layout** (#227):
   ``SinogramAxialCompressionOperator.out_lor_descriptor`` and
   ``SinogramMashingOperator.coarse_lor_descriptor`` dropped
