@@ -480,8 +480,9 @@ fig.show()
 # All three algorithms minimise the same objective :math:`\Phi`.  OS-MLTR
 # decreases it fastest in the first data passes, but then levels off: like OSEM,
 # it does not converge to the minimiser (it approaches a subset-dependent
-# limit cycle).  SVRG overtakes it after a few data passes and ends closer
-# to the L-BFGS-B value.  The differences are tiny compared with the total
+# limit cycle).  SVRG starts more slowly (its first epoch from
+# :math:`\mu = 0` costs two data passes), overtakes OS-MLTR after about
+# eight data passes and ends closer to the L-BFGS-B value.  The differences are tiny compared with the total
 # objective (note the offset of the y axis), and the three profiles are
 # almost identical: they follow the jumps at the inserts (edges of up to
 # 4 :math:`\delta`) and fluctuate only mildly in the uniform water

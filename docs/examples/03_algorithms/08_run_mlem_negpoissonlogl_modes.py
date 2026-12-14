@@ -293,12 +293,12 @@ fig.show()
 # %%
 # All voxels stay finite and the total activity is preserved.  The peak
 # reaches the true amplitude to about 1 %: MLEM needs many updates to
-# concentrate a uniform image in one voxel, and a little activity
-# (:math:`10^4` to :math:`10^6` next to :math:`3 \cdot 10^8`) remains in the
-# neighbouring voxels.  Part of it is needed to explain the counts in the
-# problem bins, which the truncated reconstruction model cannot describe with
-# the central voxel alone -- a consequence of the model mismatch, not of the
-# epsilon.
+# concentrate a uniform image in one voxel, and about :math:`10^6` (of
+# :math:`3 \cdot 10^8`) is still left in each of its two neighbours.  In
+# addition, about :math:`10^4` appears in two voxels 7 pixels from the
+# centre.  They explain the counts in the problem bins, which the truncated
+# reconstruction model cannot describe with the central voxel -- a
+# consequence of the model mismatch, not of the epsilon.
 
 # %%
 # Summary
