@@ -47,6 +47,15 @@ def _sum_float64(x: Array) -> float:
         return float(xp.sum(x))
 
 
+def _sech2(xp: ModuleType, z: Array) -> Array:
+    """element-wise :math:`\\operatorname{sech}^2(z) = 1 - \\tanh^2(z)`,
+    computed as :math:`4 e^{-2|z|} / (1 + e^{-2|z|})^2`: ``1 - tanh(z)**2``
+    loses all digits once ``tanh(z)`` rounds to 1 (float32: :math:`|z|
+    \\gtrsim 9`) and is exactly 0 there"""
+    e = xp.exp(-2 * xp.abs(z))
+    return 4 * e / (1 + e) ** 2
+
+
 def _log_cosh(xp: ModuleType, az: Array) -> Array:
     """element-wise :math:`\\log\\cosh(z)` of ``az = |z|`` without overflow
     (large ``az``) or cancellation (small ``az``)"""
@@ -1215,7 +1224,7 @@ class LogCosh(C2Function):
     def _hessian_diag(self, x: Array) -> Array:
         xp = get_namespace(x)
         z = x if self._delta is None else x / self._delta
-        h = self._w(1 - xp.tanh(z) ** 2)
+        h = self._w(_sech2(xp, z))
         return h if self._delta is None else h / self._delta
 
     def _hessian_vec_prod(self, x: Array, v: Array) -> Array:
@@ -1360,7 +1369,7 @@ class LogCoshPotential(DifferencePotential):
         return xp.tanh(t / self._delta)
 
     def d2phi(self, xp, t):
-        return (1 - xp.tanh(t / self._delta) ** 2) / self._delta
+        return _sech2(xp, t / self._delta) / self._delta
 
     def omega(self, xp, t):
         u = t / self._delta

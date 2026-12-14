@@ -222,3 +222,31 @@ def test_logcosh_value_range(xp, dev) -> None:
     ref = 2.0 * onp.log(onp.cosh(onp.array([-1e-3, 0.0, 1.5, 0.0]) / 2.0))
     ref[3] = 2.0 * (150.0 - math.log(2.0))
     assert onp.allclose(phi, ref, rtol=1e-6, atol=0)
+
+
+def test_logcosh_derivatives_accuracy(xp, dev) -> None:
+    """gradient tanh(z), Hessian sech^2(z) and majorizer curvature tanh(z)/z
+    keep their relative accuracy for large |z| (1 - tanh^2 is 0 in float32
+    from |z| ~ 9)"""
+    z = onp.array([-25.0, -9.0, -3.0, -1e-6, 0.0, 1e-3, 0.5, 2.0, 9.0, 12.0, 30.0])
+    ref_sech2 = 1.0 / onp.cosh(z) ** 2  # accurate in float64 for these z
+    ref_tanh = onp.tanh(z)
+    ref_omega = onp.where(z == 0, 1.0, onp.tanh(z) / onp.where(z == 0, 1.0, z))
+    delta = 2.0
+    for dtype, rtol in ((xp.float32, 2e-5), (xp.float64, 1e-12)):
+        x = _asarray(xp, dev, delta * z, dtype=dtype)
+        f = ppf.LogCosh(delta=delta)
+        assert onp.allclose(to_numpy_array(f.gradient(x)), ref_tanh, rtol=rtol, atol=0)
+        hd = to_numpy_array(f.hessian_diag(x))
+        assert onp.all(hd > 0)
+        assert onp.allclose(hd, ref_sech2 / delta, rtol=rtol, atol=0)
+        assert onp.allclose(
+            to_numpy_array(f.separable_majorizer_curvature(x)),
+            ref_omega / delta,
+            rtol=rtol,
+            atol=0,
+        )
+        pot = ppf.LogCoshPotential(delta=delta)
+        assert onp.allclose(
+            to_numpy_array(pot.d2phi(xp, x)), ref_sech2 / delta, rtol=rtol, atol=0
+        )

@@ -455,8 +455,12 @@ Bug fixes
   ``LogCoshPotential.phi`` lost all accuracy for small arguments
   (cancellation, 14 % error for :math:`10^6` elements of size
   :math:`10^{-3}`); they now use :math:`\log(1 + 2\sinh^2(z/2))` there.  The
-  values of ``LogCosh``, ``HalfSquaredL2Deviation`` and ``MixedL21Norm`` are
-  summed in float64.
+  log-cosh Hessians (``LogCosh.hessian_diag`` / ``hessian_vec_prod``,
+  ``LogCoshPotential.d2phi``) used :math:`1 - \tanh^2(z)`, which loses its
+  relative accuracy for :math:`|z| \gtrsim 3` and is exactly 0 from
+  :math:`|z| \approx 9` in float32; they now use
+  :math:`4 e^{-2|z|} / (1 + e^{-2|z|})^2`.  The values of ``LogCosh``,
+  ``HalfSquaredL2Deviation`` and ``MixedL21Norm`` are summed in float64.
 
 Changes
 ~~~~~~~
