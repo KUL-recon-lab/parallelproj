@@ -4,6 +4,16 @@ Subset methods that converge: SVRG and SAGA-EM
 
 :bdg-primary:`reconstruction` :bdg-secondary:`advanced` :bdg-light:`CPU or GPU`
 
+.. warning::
+
+    **Fewer iterations in the documentation.**  The documentation is built on
+    CPU-only machines with a limited build time (Read the Docs), so on a CPU
+    this example runs only 5 instead of 30 epochs, and the results shown here
+    are **not converged**.  When you run it yourself, use the full number: on a
+    GPU this happens automatically; on a CPU set the environment variable
+    ``PARALLELPROJ_EXAMPLES_FULL_ITERATIONS=1`` (or increase the number in the
+    code).
+
 Ordered subsets make the first iterations of MLEM and MAP-EM almost
 :math:`m` times faster (:math:`m` subsets), but with a fixed number of
 subsets they do not converge: they end in a limit cycle around the solution.
@@ -33,13 +43,6 @@ The theory is in :doc:`/theory/subset_algorithms`.
 preconditioned gradient descent with :class:`.PairwisePrior`) and
 :ref:`sphx_glr_auto_examples_03_algorithms_03_run_majorizer_curvature.py` (the
 curvature of the prior and the preconditioner floor).
-
-.. note::
-
-    To keep the documentation build short, this example runs **fewer
-    epochs on the CPU** than on a GPU (see the printed notes below).  Run it
-    on a GPU, or set the environment variable
-    ``PARALLELPROJ_EXAMPLES_FULL_ITERATIONS=1``, for converged results.
 """
 
 # %%

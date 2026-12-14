@@ -879,7 +879,8 @@ class RadonObject(abc.ABC):
 
     def __init__(self, xp: ModuleType, dev: str) -> None:
         self._xp = xp
-        self._dev = dev
+        # device object (array_api_compat.device), as the ``dev`` of parallelproj
+        self._dev = array_api_compat.device(xp.zeros(0, device=dev))
 
         self._x0_offset: float = 0.0
         self._x1_offset: float = 0.0
@@ -901,7 +902,8 @@ class RadonObject(abc.ABC):
         return self._xp
 
     @property
-    def dev(self) -> str:
+    def dev(self):
+        """device (``array_api_compat.device``)"""
         return self._dev
 
     @property

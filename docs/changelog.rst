@@ -44,16 +44,18 @@ signature changes are new optional arguments.  The following changes of
   infinite or NaN values of ``num_tofbins``, ``tofbin_width`` and
   ``num_sigmas`` raise ``ValueError``.  Projector inputs of the wrong shape
   raise ``ValueError`` (see *Bug fixes*).
-- All projectors (``ParallelViewProjector2D`` / ``3D``,
-  ``RegularPolygonPETProjector``, ``EqualBlockPETProjector``,
-  ``ListmodePETProjector``) have a ``dev`` property that returns the device
-  object of their arrays (``array_api_compat.device``, e.g.
-  ``torch.device("cuda:0")``).  ``RegularPolygonPETProjector.dev`` and
-  ``EqualBlockPETProjector.dev`` used to return the device string passed to
-  the scanner (e.g. ``"cuda"``); ``ParallelViewProjector3D`` and
-  ``ListmodePETProjector`` had no ``dev``.  The value can be used as
-  ``device=`` argument as before; compare devices with
-  ``array_api_compat.device`` instead of strings.
+- ``dev`` is the device object of the arrays (``array_api_compat.device``,
+  e.g. ``torch.device("cuda:0")``) for every object that has one: scanner
+  modules and geometries, LOR descriptors (incl.
+  :class:`.TabulatedSinogramLORDescriptor`), projectors, sinogram operators
+  (axial compression, segment selection, mashing, resolution) and
+  ``MatrixOperator`` / ``ElementwiseMultiplicationOperator``.  Before, scanners,
+  LOR descriptors and the operators built from them returned the device as
+  passed by the user (e.g. the string ``"cuda"``, or ``None`` for
+  array-api-strict); ``ParallelViewProjector3D``, ``ListmodePETProjector``,
+  the matrix / elementwise operators and the axial compression / segment
+  selection / mashing operators (which now also have ``xp``) had no ``dev``.  The value can be used as ``device=`` argument as before; compare
+  devices with ``array_api_compat.device`` instead of strings.
 - ``GaussianFilterOperator(in_shape, sigma, *, truncate=4.0,
   mode="reflect")`` has explicit arguments instead of forwarding
   ``**kwargs`` to ``gaussian_filter``: ``mode`` must be ``"reflect"``,

@@ -4,6 +4,17 @@ PDHG and SPDHG with a directional total variation prior
 
 :bdg-primary:`reconstruction` :bdg-secondary:`advanced` :bdg-light:`CPU or GPU`
 
+.. warning::
+
+    **Fewer iterations in the documentation.**  The documentation is built on
+    CPU-only machines with a limited build time (Read the Docs), so on a CPU
+    this example runs only 10 instead of 20 SPDHG epochs and 10 instead of 560
+    PDHG iterations, and the results shown here are **not converged**.  When
+    you run it yourself, use the full number: on a GPU this happens
+    automatically; on a CPU set the environment variable
+    ``PARALLELPROJ_EXAMPLES_FULL_ITERATIONS=1`` (or increase the number in the
+    code).
+
 Edge-preserving priors such as total variation (TV) are not differentiable, so
 they cannot be used with MLEM-type or gradient-based algorithms.  The
 primal-dual hybrid gradient algorithm (PDHG) and its stochastic variant (SPDHG)
@@ -27,15 +38,6 @@ image where the structural image has edges.
 (TOF sinogram forward model) and
 :ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py`
 (MLEM, subsets and epochs).
-
-.. note::
-
-    To keep the documentation build short, this example runs **fewer
-    iterations on the CPU** than on a GPU (see the printed note below).
-    The results shown on CPU-only builds (e.g. on Read the Docs) are
-    therefore less converged.  Run the example on a GPU, or set the environment
-    variable ``PARALLELPROJ_EXAMPLES_FULL_ITERATIONS=1``, for converged
-    results.
 """
 
 # %%

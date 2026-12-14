@@ -4,6 +4,16 @@ Penalised transmission reconstruction (MAPTR) with an edge-preserving prior
 
 :bdg-primary:`transmission` :bdg-secondary:`advanced` :bdg-light:`CPU or GPU`
 
+.. warning::
+
+    **Fewer iterations in the documentation.**  The documentation is built on
+    CPU-only machines with a limited build time (Read the Docs), so on a CPU
+    this example runs only 10 instead of 30 epochs, and the results shown here
+    are **not converged**.  When you run it yourself, use the full number: on a
+    GPU this happens automatically; on a CPU set the environment variable
+    ``PARALLELPROJ_EXAMPLES_FULL_ITERATIONS=1`` (or increase the number in the
+    code).
+
 Maximum-likelihood transmission reconstruction amplifies the noise of the
 data as the iterations proceed.  This example adds an edge-preserving
 log-cosh prior to the ordered-subset transmission reconstruction of the
@@ -30,15 +40,6 @@ separable majorizer of the prior to the MLTR curvature of the data.
 (OS-MLTR and SVRG for transmission data) and
 :ref:`sphx_glr_auto_examples_05_transmission_00_mltr_sps.py` (the MLTR
 update).
-
-.. note::
-
-    To keep the documentation build short, this example runs **fewer
-    iterations on the CPU** than on a GPU (see the printed note below).
-    The results shown on CPU-only builds (e.g. on Read the Docs) are
-    therefore less converged.  Run the example on a GPU, or set the environment
-    variable ``PARALLELPROJ_EXAMPLES_FULL_ITERATIONS=1``, for converged
-    results.
 """
 
 # %%

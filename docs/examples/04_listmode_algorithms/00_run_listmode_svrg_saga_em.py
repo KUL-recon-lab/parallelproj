@@ -4,6 +4,16 @@ Listmode SVRG and SAGA-EM with the relative difference prior
 
 :bdg-primary:`reconstruction` :bdg-secondary:`advanced` :bdg-light:`CPU or GPU`
 
+.. warning::
+
+    **Fewer iterations in the documentation.**  The documentation is built on
+    CPU-only machines with a limited build time (Read the Docs), so on a CPU
+    this example runs only 4 instead of 30 epochs, and the results shown here
+    are **not converged**.  When you run it yourself, use the full number: on a
+    GPU this happens automatically; on a CPU set the environment variable
+    ``PARALLELPROJ_EXAMPLES_FULL_ITERATIONS=1`` (or increase the number in the
+    code).
+
 The subset methods of
 :ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py` -- OS-MAP-EM,
 SVRG and SAGA-EM -- reconstruct **TOF listmode data** with the relative
@@ -36,13 +46,6 @@ the (sinogram) forward model of all possible LORs.
 (the algorithms, for sinograms) and
 :ref:`sphx_glr_auto_examples_02_pet_sinogram_projections_04_run_pet_listmode_projector.py`
 (the listmode projector).
-
-.. note::
-
-    To keep the documentation build short, this example runs **fewer
-    epochs on the CPU** than on a GPU (see the printed notes below).  Run it
-    on a GPU, or set the environment variable
-    ``PARALLELPROJ_EXAMPLES_FULL_ITERATIONS=1``, for converged results.
 """
 
 # %%

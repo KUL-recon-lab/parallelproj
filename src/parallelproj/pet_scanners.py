@@ -17,6 +17,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING
 
 import numpy as np
+import array_api_compat
 
 from ._backend import Array, to_numpy_array
 
@@ -87,9 +88,11 @@ class PETScannerModule(abc.ABC):
         """
 
         self._xp = xp
-        self._dev = dev
         self._num_lor_endpoints = num_lor_endpoints
-        self._lor_endpoint_numbers = self.xp.arange(num_lor_endpoints, device=self.dev)
+        self._lor_endpoint_numbers = self.xp.arange(num_lor_endpoints, device=dev)
+        # store the device object of the arrays (array_api_compat.device), not
+        # the string / object given by the user
+        self._dev = array_api_compat.device(self._lor_endpoint_numbers)
 
         if affine_transformation_matrix is None:
             self._affine_transformation_matrix = self.xp.eye(4, device=self.dev)
@@ -104,8 +107,8 @@ class PETScannerModule(abc.ABC):
         return self._xp
 
     @property
-    def dev(self) -> str:
-        """device to use for storing the LOR endpoints"""
+    def dev(self):
+        """device of the LOR endpoints (``array_api_compat.device``)"""
         return self._dev
 
     @property
@@ -757,8 +760,8 @@ class ModularizedPETScannerGeometry:
         return self._modules[0].xp
 
     @property
-    def dev(self) -> str:
-        """Device of the first module.
+    def dev(self):
+        """Device of the first module (``array_api_compat.device``).
 
         All modules in the scanner must reside on the same device;
         this property returns the device of the first one as representative.
