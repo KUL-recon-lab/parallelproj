@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import functools
 import math
+import numbers
+import warnings
 from dataclasses import dataclass
 from typing import Any
 
@@ -19,6 +21,21 @@ from ._backend import to_numpy_array
 
 #: Speed of light in mm per nanosecond.
 C_MM_PER_NS: float = 299.792458
+
+#: Fallback for ``parallelproj_core.tof_max_window_bins`` (the largest TOF
+#: window, in TOF bins, that the backend projects exactly).
+_DEFAULT_TOF_MAX_WINDOW_BINS = 64
+
+
+def tof_max_window_bins() -> int:
+    """Largest TOF window (in TOF bins) that the projector backend projects
+    exactly.  Larger windows are truncated around the centre of the kernel
+    support and renormalized (see :attr:`TOFParameters.tof_window_bins`)."""
+    try:
+        import parallelproj_core
+    except ImportError:
+        return _DEFAULT_TOF_MAX_WINDOW_BINS
+    return int(getattr(parallelproj_core, "tof_max_window_bins", _DEFAULT_TOF_MAX_WINDOW_BINS))
 
 
 class TOFKernel:
@@ -196,6 +213,17 @@ def _scalar_value(v) -> float:
     return float(v)
 
 
+def _values_equal(a, b) -> bool:
+    """equality of two optional scalars / arrays of any namespace"""
+    if a is None or b is None:
+        return a is b
+    if _is_scalar(a) and _is_scalar(b):
+        return _scalar_value(a) == _scalar_value(b)
+    if _is_scalar(a) or _is_scalar(b):
+        return False
+    return bool(np.array_equal(to_numpy_array(a), to_numpy_array(b)))
+
+
 def _check_values(name: str, v, positive: bool) -> None:
     """finite (and > 0) check for scalars and arrays of any namespace"""
     if _is_scalar(v):
@@ -209,7 +237,7 @@ def _check_values(name: str, v, positive: bool) -> None:
         raise ValueError(f"{name} must be {cond} (mm), got {v!r}")
 
 
-@dataclass
+@dataclass(frozen=True, eq=False)
 class TOFParameters:
     """TOF kernel parameters for a PET scanner.
 
@@ -279,6 +307,21 @@ class TOFParameters:
     unlisting helpers and ``show_tof_bins`` only support a scalar
     ``tofcenter_offset``.
 
+    **TOF window limit.**  For every image plane, the projectors evaluate the
+    TOF bins inside the kernel support, at most :attr:`tof_window_bins` bins.
+    The backend projects windows of up to :func:`tof_max_window_bins` (64)
+    bins exactly.  Larger windows (kernel support much wider than the TOF
+    bins, e.g. a large ``num_sigmas``, a wide measured kernel or very narrow
+    TOF bins) are truncated to that many bins around the centre of the
+    support and renormalized, which is an approximation.  A
+    ``UserWarning`` is issued when such parameters are created.  Use wider
+    TOF bins (TOF-bin mashing), a smaller ``num_sigmas`` or trim the empty
+    tails of a measured kernel to stay within the limit.
+
+    Instances are immutable (frozen dataclass); use
+    :func:`dataclasses.replace` to derive modified parameters.  Two instances
+    are equal if all fields are equal (arrays are compared element-wise).
+
     Raises
     ------
     ValueError
@@ -317,16 +360,29 @@ class TOFParameters:
     kernel_scale: Any = 1.0
 
     def __post_init__(self) -> None:
-        if int(self.num_tofbins) != self.num_tofbins or self.num_tofbins < 1:
+        if (
+            isinstance(self.num_tofbins, bool)
+            or not isinstance(self.num_tofbins, numbers.Real)
+            or not math.isfinite(self.num_tofbins)
+            or int(self.num_tofbins) != self.num_tofbins
+            or self.num_tofbins < 1
+        ):
             raise ValueError(
                 f"num_tofbins must be a positive integer, got {self.num_tofbins!r}"
             )
-        if not (self.tofbin_width > 0):
-            raise ValueError(
-                f"tofbin_width must be > 0 (mm), got {self.tofbin_width!r}"
+        # store a Python int (e.g. 27.0 or np.int64(27) -> 27)
+        object.__setattr__(self, "num_tofbins", int(self.num_tofbins))
+        for name in ("tofbin_width", "num_sigmas"):
+            v = getattr(self, name)
+            x = (
+                _scalar_value(v)
+                if (_is_scalar(v) and not isinstance(v, bool))
+                else math.nan
             )
-        if not (self.num_sigmas > 0):
-            raise ValueError(f"num_sigmas must be > 0, got {self.num_sigmas!r}")
+            if not (math.isfinite(x) and x > 0):
+                unit = " (mm)" if name == "tofbin_width" else ""
+                raise ValueError(f"{name} must be a scalar > 0 and finite{unit}, got {v!r}")
+            object.__setattr__(self, name, x)
         if self.kernel is None:
             if self.sigma_tof is None:
                 raise ValueError("either sigma_tof or kernel must be given")
@@ -341,6 +397,59 @@ class TOFParameters:
                 )
             _check_values("kernel_scale", self.kernel_scale, positive=True)
         _check_values("tofcenter_offset", self.tofcenter_offset, positive=False)
+
+        nmax = tof_max_window_bins()
+        if self.tof_window_bins > nmax:
+            warnings.warn(
+                f"the TOF kernel support ({self._max_scale() * (self.tof_kernel.u_max - self.tof_kernel.u_min):.4g} mm) "
+                f"covers up to {self.tof_window_bins} TOF bins of {self.tofbin_width:.4g} mm, "
+                f"more than the {nmax} bins the projectors evaluate exactly: the TOF "
+                "kernel will be truncated and renormalized (approximation). Use wider "
+                "TOF bins, a smaller num_sigmas or trim the tails of the TOF kernel.",
+                stacklevel=3,
+            )
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, TOFParameters):
+            return NotImplemented
+        if (self.kernel is None) != (other.kernel is None):
+            return False
+        if self.kernel is not None and not (
+            self.kernel is other.kernel
+            or (
+                self.kernel.u_min == other.kernel.u_min
+                and self.kernel.u_max == other.kernel.u_max
+                and np.array_equal(self.kernel.cdf, other.kernel.cdf)
+            )
+        ):
+            return False
+        return (
+            self.num_tofbins == other.num_tofbins
+            and self.tofbin_width == other.tofbin_width
+            and self.num_sigmas == other.num_sigmas
+            and _values_equal(self.sigma_tof, other.sigma_tof)
+            and _values_equal(self.tofcenter_offset, other.tofcenter_offset)
+            and _values_equal(self.kernel_scale, other.kernel_scale)
+        )
+
+    __hash__ = None  # type: ignore[assignment]  # may hold (mutable) arrays
+
+    def _max_scale(self) -> float:
+        s = self.scale
+        if _is_scalar(s):
+            return _scalar_value(s)
+        return float(np.max(to_numpy_array(s)))
+
+    @property
+    def tof_window_bins(self) -> int:
+        """Largest number of TOF bins the kernel support covers for one image
+        plane: ``min(floor(s_max * (u_max - u_min) / tofbin_width) + 2,
+        num_tofbins)`` with the largest :attr:`scale` ``s_max``.  Windows of
+        more than :func:`tof_max_window_bins` bins are truncated by the
+        projectors (see Notes)."""
+        k = self.tof_kernel
+        n = math.floor(self._max_scale() * (k.u_max - k.u_min) / self.tofbin_width) + 2
+        return min(n, self.num_tofbins)
 
     @property
     def tof_kernel(self) -> TOFKernel:
@@ -369,12 +478,14 @@ def get_tof_parameters_G1(**kwargs) -> TOFParameters:
     ``x = t * C_MM_PER_NS / 2``.  Pair it with
     :func:`parallelproj.pet_lors.get_lor_descriptor_G1`.  Any
     :class:`TOFParameters` field (``num_tofbins``, ``tofbin_width``,
-    ``sigma_tof``, ``num_sigmas``, ``tofcenter_offset``) can be overridden via
-    keyword.
+    ``sigma_tof``, ``num_sigmas``, ``tofcenter_offset``, ``kernel``,
+    ``kernel_scale``) can be overridden via keyword; with ``kernel`` the
+    default ``sigma_tof`` is not used.
     """
     kwargs.setdefault("num_tofbins", 27)
     kwargs.setdefault("tofbin_width", 0.169 * 0.5 * C_MM_PER_NS)
-    kwargs.setdefault("sigma_tof", 0.385 * 0.5 * C_MM_PER_NS / 2.3548)
+    if kwargs.get("kernel") is None:
+        kwargs.setdefault("sigma_tof", 0.385 * 0.5 * C_MM_PER_NS / 2.3548)
     return TOFParameters(**kwargs)
 
 
@@ -387,5 +498,6 @@ def get_tof_parameters_G2(**kwargs) -> TOFParameters:
     """
     kwargs.setdefault("num_tofbins", 29)
     kwargs.setdefault("tofbin_width", 0.169 * 0.5 * C_MM_PER_NS)
-    kwargs.setdefault("sigma_tof", 0.385 * 0.5 * C_MM_PER_NS / 2.3548)
+    if kwargs.get("kernel") is None:
+        kwargs.setdefault("sigma_tof", 0.385 * 0.5 * C_MM_PER_NS / 2.3548)
     return TOFParameters(**kwargs)

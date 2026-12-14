@@ -62,6 +62,40 @@ def _tof_lor_values(v, xp, dev, name, select) -> Array:
     return fn(a)
 
 
+def _backend_array(x: Array, xp: ModuleType, shape: tuple[int, ...], name: str) -> Array:
+    """``x`` as a C-contiguous float32 array of shape ``shape`` for the
+    backend (no copy if it is one already).
+
+    The compiled backend only accepts C-contiguous float32 arrays: other real
+    dtypes (e.g. float64 images) are cast and non-contiguous arrays (views,
+    transposes) are copied.  Raises ``ValueError`` for a wrong shape and
+    ``TypeError`` for complex or boolean input.
+    """
+    if tuple(x.shape) != tuple(shape):
+        raise ValueError(f"{name} must have shape {tuple(shape)}, got {tuple(x.shape)}")
+    if xp.isdtype(x.dtype, ("complex floating", "bool")):
+        raise TypeError(
+            f"{name} must be real, got dtype {x.dtype} (project the real and "
+            "imaginary parts of complex arrays separately)"
+        )
+    if x.dtype != xp.float32:
+        x = xp.astype(x, xp.float32)
+    return _c_contiguous(x, xp)
+
+
+def _c_contiguous(x: Array, xp: ModuleType) -> Array:
+    """C-contiguous version of ``x`` (no copy if it is one already)"""
+    if array_api_compat.is_torch_array(x):
+        return x.contiguous()
+    if array_api_compat.is_numpy_array(x) or array_api_compat.is_cupy_array(x):
+        if not x.flags.c_contiguous:
+            return array_api_compat.array_namespace(x).ascontiguousarray(x)
+        return x
+    # other namespaces: flattening copies a non-contiguous array in C order
+    # (a no-op view for contiguous arrays)
+    return xp.reshape(xp.reshape(x, (-1,)), tuple(x.shape))
+
+
 def _tof_tab_args(
     tof_parameters: TOFParameters, xp: ModuleType, dev: Any, select
 ) -> tuple[Array, float, float, Array, Array]:
@@ -235,6 +269,7 @@ class ParallelViewProjector2D(LinearOperator):
         return True
 
     def _apply(self, x: Array) -> Array:
+        x = _backend_array(x, self.xp, self.in_shape, "image")
         y = self.xp.zeros(self.out_shape, dtype=self.xp.float32, device=self._device)
         parallelproj_core.joseph3d_fwd(
             self._xstart,
@@ -248,6 +283,7 @@ class ParallelViewProjector2D(LinearOperator):
         return y
 
     def _adjoint(self, y: Array) -> Array:
+        y = _backend_array(y, self.xp, self.out_shape, "projection")
         x = self.xp.zeros(
             (1,) + self._image_shape, dtype=self.xp.float32, device=self._device
         )
@@ -543,6 +579,7 @@ class ParallelViewProjector3D(LinearOperator):
         return True
 
     def _apply(self, x: Array) -> Array:
+        x = _backend_array(x, self.xp, self.in_shape, "image")
         y = self.xp.zeros(self.out_shape, dtype=self.xp.float32, device=self._device)
         parallelproj_core.joseph3d_fwd(
             self._xstart,
@@ -556,6 +593,7 @@ class ParallelViewProjector3D(LinearOperator):
         return y
 
     def _adjoint(self, y: Array) -> Array:
+        y = _backend_array(y, self.xp, self.out_shape, "projection")
         x = self.xp.zeros(self._image_shape, dtype=self.xp.float32, device=self._device)
         parallelproj_core.joseph3d_back(
             self._xstart,
@@ -684,7 +722,8 @@ class RegularPolygonPETProjector(LinearOperator):
     def tof(self, value: bool) -> None:
         if value and self.tof_parameters is None:
             raise ValueError("tof_parameters must not be None")
-        self._tof = value
+        self._tof = bool(value)
+        self._out_shape = self._compute_out_shape()
 
     @property
     def tof_parameters(self) -> TOFParameters | None:
@@ -840,8 +879,9 @@ class RegularPolygonPETProjector(LinearOperator):
         return True
 
     def _apply(self, x: Array) -> Array:
-        """Forward projection of input image x (non-TOF and TOF), including image-based resolution model."""
+        """Forward projection of input image x (non-TOF and TOF)."""
 
+        x = _backend_array(x, self.xp, self.in_shape, "image")
         dev = array_api_compat.device(x)
 
         # calculate LOR endpoints if not done yet
@@ -898,6 +938,7 @@ class RegularPolygonPETProjector(LinearOperator):
 
     def _adjoint(self, y: Array) -> Array:
         """Back projection of sinogram y (non-TOF and TOF)."""
+        y = _backend_array(y, self.xp, self.out_shape, "sinogram")
         dev = array_api_compat.device(y)
 
         # calculate LOR endpoints if not done yet
@@ -1211,9 +1252,11 @@ class ListmodePETProjector(LinearOperator):
         Parameters
         ----------
         event_start_coordinates : Array
-            float world coordinates of event LOR start points, shape (num_events, 3)
+            float world coordinates of event LOR start points, shape (num_events, 3);
+            stored as C-contiguous float32 (cast / copied if needed)
         event_end_coordinates : Array
-            float world coordinates of event LOR end points, shape (num_events, 3)
+            float world coordinates of event LOR end points, shape (num_events, 3);
+            stored as C-contiguous float32 (cast / copied if needed)
         img_shape : tuple[int, int, int]
             shape of the image to be projected
         voxel_size : tuple[float, float, float]
@@ -1225,12 +1268,30 @@ class ListmodePETProjector(LinearOperator):
 
         super().__init__()
 
-        self._xstart = event_start_coordinates
-        self._xend = event_end_coordinates
-
-        self._xp = get_namespace(self._xstart)
-
+        self._xp = get_namespace(event_start_coordinates)
         self._dev = device(event_start_coordinates)
+
+        if (
+            event_start_coordinates.ndim != 2
+            or event_start_coordinates.shape[1] != 3
+        ):
+            raise ValueError(
+                "event_start_coordinates must have shape (num_events, 3), got "
+                f"{tuple(event_start_coordinates.shape)}"
+            )
+        # the backend needs C-contiguous float32 coordinates (cast once here)
+        self._xstart = _backend_array(
+            event_start_coordinates,
+            self._xp,
+            tuple(event_start_coordinates.shape),
+            "event_start_coordinates",
+        )
+        self._xend = _backend_array(
+            event_end_coordinates,
+            self._xp,
+            tuple(event_start_coordinates.shape),
+            "event_end_coordinates",
+        )
 
         self._img_shape = img_shape
         self._voxel_size = self.xp.asarray(
@@ -1314,11 +1375,13 @@ class ListmodePETProjector(LinearOperator):
 
     @property
     def event_tofbins(self) -> None | Array:
-        """Integer TOF bin index for each event, or ``None`` for non-TOF mode.
+        """Integer TOF bin index (``0 .. num_tofbins - 1``) of each event, or
+        ``None`` for non-TOF mode.
 
-        Assigning an array enables per-event TOF binning; its length must
-        match ``num_events``.  Assigning ``None`` clears the TOF bins and
-        disables TOF.
+        Assign an integer array of shape ``(num_events,)``; it is stored as a
+        C-contiguous ``int16`` array (the type of the backend), values must
+        be in the ``int16`` range.  Assigning ``None`` clears the TOF bins
+        and disables TOF.
         """
         return self._tofbin
 
@@ -1327,12 +1390,24 @@ class ListmodePETProjector(LinearOperator):
         if value is None:
             self._tofbin = None
             self._tof = False
-        else:
-            if value.shape[0] != self.num_events:
-                raise ValueError(
-                    "tofbin must have the same number of elements as events"
-                )
-            self._tofbin = value
+            return
+        xp = self.xp
+        if tuple(value.shape) != (self.num_events,):
+            raise ValueError(
+                f"event_tofbins must have shape ({self.num_events},) (one TOF bin "
+                f"per event), got {tuple(value.shape)}"
+            )
+        if not xp.isdtype(value.dtype, "integral"):
+            raise TypeError(
+                f"event_tofbins must have an integer dtype, got {value.dtype}"
+            )
+        if value.dtype != xp.int16:
+            if value.shape[0] > 0 and (
+                int(xp.min(value)) < -(2**15) or int(xp.max(value)) >= 2**15
+            ):
+                raise ValueError("event_tofbins values must fit into int16")
+            value = xp.astype(value, xp.int16)
+        self._tofbin = _c_contiguous(value, xp)
 
     @property
     def event_start_coordinates(self) -> Array:
@@ -1359,6 +1434,7 @@ class ListmodePETProjector(LinearOperator):
         return True
 
     def _apply(self, x: Array) -> Array:
+        x = _backend_array(x, self.xp, self.in_shape, "image")
         dev = array_api_compat.device(x)
 
         x_fwd = self.xp.zeros(self.out_shape, dtype=self.xp.float32, device=dev)
@@ -1401,6 +1477,7 @@ class ListmodePETProjector(LinearOperator):
         return x_fwd
 
     def _adjoint(self, y: Array) -> Array:
+        y = _backend_array(y, self.xp, self.out_shape, "listmode values")
         dev = array_api_compat.device(y)
         y_back = self.xp.zeros(self.in_shape, dtype=self.xp.float32, device=dev)
 
@@ -1497,7 +1574,7 @@ class EqualBlockPETProjector(LinearOperator):
 
         self._tof_parameters = None
         self._tof = False
-        self._num_chunks = num_chunks
+        self.num_chunks = num_chunks
 
     @property
     def xp(self) -> ModuleType:
@@ -1589,7 +1666,9 @@ class EqualBlockPETProjector(LinearOperator):
 
     @num_chunks.setter
     def num_chunks(self, value: int) -> None:
-        self._num_chunks = value
+        if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1:
+            raise ValueError(f"num_chunks must be an integer >= 1, got {value!r}")
+        self._num_chunks = int(value)
 
     def _tof_lor_select(self, chunk_start: int, chunk_end: int):
         """(expected shape, selection) of per-LOR TOF values for a chunk of
@@ -1610,6 +1689,7 @@ class EqualBlockPETProjector(LinearOperator):
     def _apply(self, x: Array) -> Array:
         """forward projection of input image x"""
 
+        x = _backend_array(x, self.xp, self.in_shape, "image")
         dev = array_api_compat.device(x)
 
         x_fwd = self.xp.zeros(self.out_shape, dtype=self.xp.float32, device=dev)
@@ -1661,6 +1741,7 @@ class EqualBlockPETProjector(LinearOperator):
 
     def _adjoint(self, y: Array) -> Array:
         """back projection of sinogram y"""
+        y = _backend_array(y, self.xp, self.out_shape, "projection")
         dev = array_api_compat.device(y)
 
         y_back = self.xp.zeros(self.in_shape, dtype=self.xp.float32, device=dev)
