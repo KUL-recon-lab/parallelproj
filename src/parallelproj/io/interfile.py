@@ -31,6 +31,7 @@ else raises a ``ValueError`` instead of being guessed.
 from __future__ import annotations
 
 import dataclasses
+import math
 import os
 import re
 from pathlib import Path
@@ -136,6 +137,32 @@ class ImageGeometry:
     voxel_size: tuple[float, float, float]
     first_pixel_offset: tuple[float, float, float]
 
+    def __post_init__(self) -> None:
+        # store Python numbers (numpy / torch / cupy scalars would end up as
+        # e.g. "np.float64(2.0)" in written headers)
+        def _three(name, values, conv):
+            values = tuple(values)
+            if len(values) != 3:
+                raise ValueError(f"{name} must have 3 elements (x, y, z), got {values!r}")
+            return tuple(conv(v) for v in values)
+
+        shape = _three(
+            "shape", self.shape, lambda v: int(float(v)) if float(v).is_integer() else None
+        )
+        if not all(isinstance(n, int) and n >= 1 for n in shape):
+            raise ValueError(f"shape must contain positive integers, got {self.shape!r}")
+        voxel_size = _three("voxel_size", self.voxel_size, float)
+        if not all(math.isfinite(v) and v > 0 for v in voxel_size):
+            raise ValueError(f"voxel_size must be finite and > 0, got {self.voxel_size!r}")
+        offset = _three("first_pixel_offset", self.first_pixel_offset, float)
+        if not all(math.isfinite(v) for v in offset):
+            raise ValueError(
+                f"first_pixel_offset must be finite, got {self.first_pixel_offset!r}"
+            )
+        object.__setattr__(self, "shape", shape)
+        object.__setattr__(self, "voxel_size", voxel_size)
+        object.__setattr__(self, "first_pixel_offset", offset)
+
     @property
     def origin(self) -> tuple[float, float, float]:
         """coordinates of voxel ``[0, 0, 0]`` -- the ``img_origin`` of the
@@ -226,7 +253,8 @@ def write_image(path: str | os.PathLike, image: Array, geometry: ImageGeometry) 
     ----------
     path : str or os.PathLike
         the header file to write (``.hv``); the data are written next to it
-        with the suffix ``.v``
+        with the suffix ``.v``, so ``path`` must not end in ``.v``
+        (``ValueError``)
     image : Array
         image with axes ``(x, y, z)`` and shape ``geometry.shape``
     geometry : ImageGeometry
@@ -238,6 +266,11 @@ def write_image(path: str | os.PathLike, image: Array, geometry: ImageGeometry) 
         the header file
     """
     path = Path(path)
+    if path.suffix.lower() == ".v":
+        raise ValueError(
+            f"{path} would be both the header and the data file: write the "
+            "header to a '.hv' file (the data go to the '.v' file next to it)"
+        )
     img = np.asarray(to_numpy_array(image), dtype="<f4")
     if tuple(img.shape) != tuple(geometry.shape):
         raise ValueError(f"image shape {img.shape} does not match geometry.shape {geometry.shape}")
@@ -262,10 +295,10 @@ def write_image(path: str | os.PathLike, image: Array, geometry: ImageGeometry) 
     for i, label in enumerate("xyz"):
         lines += [
             f"matrix axis label [{i + 1}] := {label}",
-            f"!matrix size [{i + 1}] := {geometry.shape[i]}",
-            f"scaling factor (mm/pixel) [{i + 1}] := {geometry.voxel_size[i]!r}",
+            f"!matrix size [{i + 1}] := {int(geometry.shape[i])}",
+            f"scaling factor (mm/pixel) [{i + 1}] := {float(geometry.voxel_size[i])!r}",
         ]
-    lines += [f"first pixel offset (mm) [{i + 1}] := {geometry.first_pixel_offset[i]!r}" for i in range(3)]
+    lines += [f"first pixel offset (mm) [{i + 1}] := {float(geometry.first_pixel_offset[i])!r}" for i in range(3)]
     lines += ["number of time frames := 1", "!END OF INTERFILE :="]
     path.write_text("\n".join(lines) + "\n")
     return path

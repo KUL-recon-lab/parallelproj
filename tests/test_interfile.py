@@ -577,3 +577,47 @@ def test_read_projdata_blocks_invalid(tmp_path: Path, xp: ModuleType, dev: str, 
     (tmp_path / "p.hs").write_text(text)
     with pytest.raises(error, match=match):
         interfile.read_projdata(tmp_path / "p.hs", read_data=False)
+
+
+def test_write_image_array_scalars(tmp_path: Path, xp: ModuleType, dev: str) -> None:
+    """geometry given as array scalars (e.g. ``tuple(np.asarray(...))``) gives
+    a readable header with plain numbers (#231)"""
+    v = xp.asarray([2.0, 2.5, 3.0], dtype=xp.float64, device=dev)
+    o = xp.asarray([-4.0, -7.5, 0.0], dtype=xp.float64, device=dev)
+    shape = (np.int64(5), np.int32(7), 3.0)
+    geom = interfile.ImageGeometry(shape, tuple(v[i] for i in range(3)), tuple(o[i] for i in range(3)))
+    assert geom.shape == (5, 7, 3) and all(type(n) is int for n in geom.shape)
+    assert all(type(x) is float for x in geom.voxel_size + geom.first_pixel_offset)
+    assert geom == interfile.ImageGeometry((5, 7, 3), (2.0, 2.5, 3.0), (-4.0, -7.5, 0.0))
+
+    img = xp.ones(geom.shape, dtype=xp.float32, device=dev)
+    hv = interfile.write_image(tmp_path / "s.hv", img, geom)
+    text = hv.read_text()
+    assert "np." not in text and "tensor" not in text and "Array" not in text
+    assert "scaling factor (mm/pixel) [2] := 2.5" in text
+    assert "first pixel offset (mm) [1] := -4.0" in text
+    _, geom2 = interfile.read_image(hv)
+    assert geom2 == geom
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(shape=(5, 7), voxel_size=(1.0, 1.0, 1.0), first_pixel_offset=(0.0, 0.0, 0.0)),
+        dict(shape=(5, 7, 2.5), voxel_size=(1.0, 1.0, 1.0), first_pixel_offset=(0.0, 0.0, 0.0)),
+        dict(shape=(5, 0, 3), voxel_size=(1.0, 1.0, 1.0), first_pixel_offset=(0.0, 0.0, 0.0)),
+        dict(shape=(5, 7, 3), voxel_size=(1.0, -1.0, 1.0), first_pixel_offset=(0.0, 0.0, 0.0)),
+        dict(shape=(5, 7, 3), voxel_size=(1.0, 1.0, 1.0), first_pixel_offset=(0.0, float("nan"), 0.0)),
+    ],
+)
+def test_image_geometry_validation(xp: ModuleType, dev: str, kwargs) -> None:
+    with pytest.raises(ValueError):
+        interfile.ImageGeometry(**kwargs)
+
+
+@pytest.mark.parametrize("name", ["img.v", "img.V"])
+def test_write_image_rejects_data_suffix(tmp_path: Path, xp: ModuleType, dev: str, name) -> None:
+    geom = interfile.ImageGeometry((2, 2, 2), (1.0, 1.0, 1.0), (0.0, 0.0, 0.0))
+    with pytest.raises(ValueError, match=r"\.hv"):
+        interfile.write_image(tmp_path / name, xp.ones((2, 2, 2), device=dev), geom)
+    assert not (tmp_path / name).exists()

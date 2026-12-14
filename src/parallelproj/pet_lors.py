@@ -1431,7 +1431,11 @@ class _SinogramLayoutMixin:
         Parameters
         ----------
         num_subsets : int
-            number of subsets
+            number of subsets, ``1 <= num_subsets <= num_views``; subset
+            ``k`` holds every ``num_subsets``-th view starting at a view
+            ``i`` (the subsets are ordered such that consecutive subsets are
+            far apart).  All subsets have the same number of views if
+            ``num_views`` is divisible by ``num_subsets``.
         num_dim : int
             number of dimensions of the sinogram
             to setup the subset slices
@@ -1442,10 +1446,21 @@ class _SinogramLayoutMixin:
         tuple[list[Array], list[tuple[slice, ...]]]
             subset views numbers and subset slices
         """
+        if (
+            isinstance(num_subsets, bool)
+            or int(num_subsets) != num_subsets
+            or not 1 <= num_subsets <= self.num_views
+        ):
+            raise ValueError(
+                f"num_subsets must be an integer in [1, num_views = {self.num_views}], "
+                f"got {num_subsets!r}"
+            )
+        num_subsets = int(num_subsets)
+        step = max(num_subsets // 2, 1)
         subset_nums = []
 
-        for i in range(num_subsets // 2):
-            subset_nums += [x for x in range(i, num_subsets, num_subsets // 2)]
+        for i in range(step):
+            subset_nums += [x for x in range(i, num_subsets, step)]
 
         subset_slices = []
         subset_views = []

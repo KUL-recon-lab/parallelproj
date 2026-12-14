@@ -2570,3 +2570,30 @@ def test_regular_polygon_lor_descriptor_validation(xp: ModuleType, dev: str) -> 
     # odd number of sides: allowed, but warns
     with pytest.warns(UserWarning, match="odd number of sides"):
         ppl.RegularPolygonPETLORDescriptor(scanner(5, 4), radial_trim=0)
+
+
+def test_distributed_views_all_subset_counts(xp: ModuleType, dev: str) -> None:
+    """every subset count 1 .. num_views gives num_subsets subsets that
+    partition the views (1 subset gave none, #231)"""
+    scanner = pps.DemoPETScannerGeometry(
+        xp, dev, num_rings=2, num_sides=16, radius=180, symmetry_axis=2
+    )
+    lor_desc = ppl.RegularPolygonPETLORDescriptor(
+        scanner, ppl.Michelogram(2, 1, span=1), radial_trim=51
+    )
+    nv = lor_desc.num_views
+    for num_subsets in list(range(1, 13)) + [nv - 1, nv]:
+        views, slices = lor_desc.get_distributed_views_and_slices(num_subsets, 3)
+        assert len(views) == len(slices) == num_subsets
+        allv = sorted(int(v) for sv in views for v in to_numpy_array(sv))
+        assert allv == list(range(nv))
+        for sv, sl in zip(views, slices):
+            vs = sl[lor_desc.view_axis_num]
+            assert list(to_numpy_array(sv)) == list(range(nv))[vs]
+
+    views, slices = lor_desc.get_distributed_views_and_slices(1, 4)
+    assert slices == [(slice(None),) * lor_desc.view_axis_num + (slice(0, None, 1),) + (slice(None),) * (3 - lor_desc.view_axis_num)]
+
+    for bad in (0, -2, 1.5, True, nv + 1):
+        with pytest.raises(ValueError, match="num_subsets"):
+            lor_desc.get_distributed_views_and_slices(bad, 3)
