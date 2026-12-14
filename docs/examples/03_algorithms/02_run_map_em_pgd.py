@@ -4,6 +4,16 @@ MAP-EM and preconditioned gradient descent with a smooth prior
 
 :bdg-primary:`reconstruction` :bdg-secondary:`intermediate` :bdg-light:`CPU or GPU`
 
+.. warning::
+
+    **Fewer iterations in the documentation.**  The documentation is built on
+    CPU-only machines with a limited build time (Read the Docs), so on a CPU
+    this example runs only 15 instead of 200 iterations, and the results shown
+    here are **not converged**.  When you run it yourself, use the full number:
+    on a GPU this happens automatically; on a CPU set the environment variable
+    ``PARALLELPROJ_EXAMPLES_FULL_ITERATIONS=1`` (or increase the number in the
+    code).
+
 MLEM images become noisier with every iteration.  A prior :math:`R` turns
 the reconstruction into a well-posed MAP problem,
 

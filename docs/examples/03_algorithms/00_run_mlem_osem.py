@@ -4,6 +4,16 @@ MLEM and OSEM
 
 :bdg-primary:`reconstruction` :bdg-secondary:`intermediate` :bdg-light:`CPU or GPU`
 
+.. warning::
+
+    **Fewer iterations in the documentation.**  The documentation is built on
+    CPU-only machines with a limited build time (Read the Docs), so on a CPU
+    this example runs only 4 instead of 50 data passes, and the results shown
+    here are **not converged**.  When you run it yourself, use the full number:
+    on a GPU this happens automatically; on a CPU set the environment variable
+    ``PARALLELPROJ_EXAMPLES_FULL_ITERATIONS=1`` (or increase the number in the
+    code).
+
 Maximum-likelihood PET reconstruction minimises the negative Poisson
 log-likelihood of the measured data.  This example reconstructs simulated TOF
 data with the two classic algorithms: **MLEM** (monotone and convergent, but
@@ -24,15 +34,6 @@ one back projection of all data), the main cost of every algorithm.
 (projector, resolution model and attenuation) and
 :ref:`sphx_glr_auto_examples_02_pet_sinogram_projections_02_run_pet_tof_sinogram_projector.py`
 (TOF projector).
-
-.. note::
-
-    To keep the documentation build short, this example runs **fewer
-    iterations on the CPU** than on a GPU (see the printed note below).
-    The results shown on CPU-only builds (e.g. on Read the Docs) are
-    therefore less converged.  Run the example on a GPU, or set the environment
-    variable ``PARALLELPROJ_EXAMPLES_FULL_ITERATIONS=1``, for converged
-    results.
 """
 
 # %%

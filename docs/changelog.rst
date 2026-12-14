@@ -48,14 +48,19 @@ changes can break code written for 2.x:
   reading a result waits for it, but hand-written timing code must synchronise
   (``torch.cuda.synchronize()``, ``cupy.cuda.Device().synchronize()``) before
   reading the clock.
-- **``dev`` of the projectors** is the device object of their arrays
-  (``array_api_compat.device``, e.g. ``torch.device("cuda:0")``) for all
-  projectors.  ``RegularPolygonPETProjector.dev`` and
-  ``EqualBlockPETProjector.dev`` returned the device string passed to the
-  scanner (e.g. ``"cuda"``); ``ParallelViewProjector3D`` and
-  ``ListmodePETProjector`` had no ``dev``.  The value works as ``device=``
-  argument as before; compare devices with ``array_api_compat.device`` instead
-  of strings.
+- **``dev``** is the device object of the arrays (``array_api_compat.device``,
+  e.g. ``torch.device("cuda:0")``) for every object that has one: scanner
+  modules and geometries, LOR descriptors (incl.
+  :class:`.TabulatedSinogramLORDescriptor`), projectors, sinogram operators
+  (axial compression, segment selection, mashing, resolution) and
+  ``MatrixOperator`` / ``ElementwiseMultiplicationOperator``.  Scanners, LOR
+  descriptors and the operators built from them returned the device as passed
+  by the user (e.g. the string ``"cuda"``, or ``None`` for array-api-strict);
+  ``ParallelViewProjector3D``, ``ListmodePETProjector``, the matrix /
+  elementwise operators and the axial compression / segment selection /
+  mashing operators (which now also have ``xp``) had no ``dev``.  The value
+  works as ``device=`` argument as before; compare devices with
+  ``array_api_compat.device`` instead of strings.
 - **:class:`.TOFParameters`** is immutable (frozen dataclass; use
   :func:`dataclasses.replace`), compares array fields element-wise and is no
   longer hashable.  ``num_tofbins`` is stored as ``int``; non-integer,

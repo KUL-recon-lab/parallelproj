@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import array_api_compat
 import pytest
 import parallelproj.pet_scanners as pps
 import parallelproj.pet_lors as ppl
@@ -583,7 +584,7 @@ def test_regular_equal_block_scanner(xp: ModuleType, dev: str) -> None:
     assert lor_desc.num_lorendpoints_per_block == 8
     assert lor_desc.num_lors_per_block_pair == 64
     assert lor_desc.xp == xp
-    assert lor_desc.dev == dev
+    assert lor_desc.dev == array_api_compat.device(xp.zeros(1, device=dev))
 
     scanner2 = pps.ModularizedPETScannerGeometry([block1, block2, block3])
     with pytest.raises(Exception):

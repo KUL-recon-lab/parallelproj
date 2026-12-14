@@ -547,6 +547,11 @@ class MatrixOperator(LinearOperator):
         return array_api_compat.get_namespace(self._A)
 
     @property
+    def dev(self):
+        """device of the operator's arrays (``array_api_compat.device``)"""
+        return array_api_compat.device(self._A)
+
+    @property
     def iscomplex(self) -> bool:
         """bool whether the operator is complex"""
         return self.xp.isdtype(self._A.dtype, self.xp.complex64) or self.xp.isdtype(
@@ -666,6 +671,11 @@ class ElementwiseMultiplicationOperator(LinearOperator):
     def xp(self) -> ModuleType:
         """array module of the operator"""
         return array_api_compat.get_namespace(self._values)
+
+    @property
+    def dev(self):
+        """device of the operator's arrays (``array_api_compat.device``)"""
+        return array_api_compat.device(self._values)
 
     @property
     def values(self) -> Array:
@@ -1555,8 +1565,8 @@ class GradientFieldProjectionOperator(LinearOperator):
         return self._xp
 
     @property
-    def dev(self) -> str:
-        """device of the operator"""
+    def dev(self):
+        """device of the operator's arrays (``array_api_compat.device``)"""
         return self._dev
 
     @property

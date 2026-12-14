@@ -1207,8 +1207,8 @@ class PETLORDescriptor(abc.ABC):
         return self.scanner.xp
 
     @property
-    def dev(self) -> str:
-        """device to use for storing the LOR endpoints"""
+    def dev(self):
+        """device of the LOR endpoints (``array_api_compat.device``)"""
         return self.scanner.dev
 
 
@@ -1281,8 +1281,8 @@ class EqualBlockPETLORDescriptor(PETLORDescriptor):
         return self.scanner.xp
 
     @property
-    def dev(self) -> str:
-        """device to use for storing the LOR endpoints"""
+    def dev(self):
+        """device of the LOR endpoints (``array_api_compat.device``)"""
         return self.scanner.dev
 
     def get_lor_coordinates(
@@ -2265,7 +2265,8 @@ class TabulatedSinogramLORDescriptor(_SinogramLayoutMixin, PETLORDescriptor):
             raise ValueError("plane_start_z and plane_end_z must have the same shape (num_planes,)")
 
         self._xp = xp
-        self._dev = dev
+        # device object of the tables (array_api_compat.device)
+        self._dev = array_api_compat.device(ts)
         self._transaxial_start = ts
         self._transaxial_end = te
         self._plane_start_z = zs
@@ -2318,8 +2319,9 @@ class TabulatedSinogramLORDescriptor(_SinogramLayoutMixin, PETLORDescriptor):
         return self._xp
 
     @property
-    def dev(self) -> str:
-        """device of the tables and of the returned LOR coordinates"""
+    def dev(self):
+        """device of the tables and of the returned LOR coordinates
+        (``array_api_compat.device``)"""
         return self._dev
 
     @property
@@ -2780,6 +2782,16 @@ class SinogramAxialCompressionOperator(LinearOperator):
     # ------------------------------------------------------------------
 
     @property
+    def xp(self) -> ModuleType:
+        """array module of the operator"""
+        return self._xp
+
+    @property
+    def dev(self):
+        """device of the operator's arrays (``array_api_compat.device``)"""
+        return self._dev
+
+    @property
     def in_shape(self) -> tuple[int, ...]:
         """Spatial sinogram shape of the span-1 input, optionally with a trailing TOF axis."""
         return self._in_shape
@@ -3161,6 +3173,16 @@ class SinogramSegmentSelectionOperator(LinearOperator):
     # ------------------------------------------------------------------
     # LinearOperator interface
     # ------------------------------------------------------------------
+
+    @property
+    def xp(self) -> ModuleType:
+        """array module of the operator"""
+        return self._xp
+
+    @property
+    def dev(self):
+        """device of the operator's arrays (``array_api_compat.device``)"""
+        return self._dev
 
     @property
     def in_shape(self) -> tuple[int, ...]:
@@ -3629,8 +3651,8 @@ class SinogramResolutionOperator(LinearOperator):
         return self._xp
 
     @property
-    def dev(self) -> str:
-        """device"""
+    def dev(self):
+        """device of the operator's arrays (``array_api_compat.device``)"""
         return self._dev
 
     @property
@@ -4108,6 +4130,16 @@ class SinogramMashingOperator(LinearOperator):
         self._min_mult = int(nz_t.min() * nz_a.min()) if nz_t.size and nz_a.size else 0
 
     # ------------------------------------------------------------------
+    @property
+    def xp(self) -> ModuleType:
+        """array module of the operator"""
+        return self._xp
+
+    @property
+    def dev(self):
+        """device of the operator's arrays (``array_api_compat.device``)"""
+        return self._dev
+
     @property
     def in_shape(self) -> tuple[int, ...]:
         """fine spatial sinogram shape (optionally with a trailing TOF axis)."""
