@@ -247,9 +247,12 @@ class Michelogram:
         layout: MichelogramLayout = MichelogramLayout.STANDARD,
         segment_order: SegmentOrder = SegmentOrder.POSITIVE_FIRST,
     ) -> None:
-        if not isinstance(num_rings, int) or num_rings < 1:
+        num_rings = _int_arg(num_rings)
+        max_ring_difference = _int_arg(max_ring_difference)
+        span = _int_arg(span)
+        if not _is_int(num_rings) or num_rings < 1:
             raise ValueError("num_rings must be a positive integer")
-        if not isinstance(max_ring_difference, int) or max_ring_difference < 0:
+        if not _is_int(max_ring_difference) or max_ring_difference < 0:
             raise ValueError("max_ring_difference must be a non-negative integer")
         if not isinstance(layout, MichelogramLayout):
             raise TypeError("layout must be a MichelogramLayout")
@@ -272,7 +275,7 @@ class Michelogram:
             self._span: int | None = None
             self._half_span: int | None = None
         else:
-            if not isinstance(span, int) or span < 1 or span % 2 == 0:
+            if not _is_int(span) or span < 1 or span % 2 == 0:
                 raise ValueError("span must be an odd positive integer")
             self._span = int(span)
             self._half_span = (self._span - 1) // 2
@@ -814,7 +817,8 @@ class Michelogram:
             validation errors are raised by
             :meth:`compression_index_maps_to`.
         """
-        if not isinstance(target_span, int) or target_span < 1 or target_span % 2 == 0:
+        target_span = _int_arg(target_span)
+        if not _is_int(target_span) or target_span < 1 or target_span % 2 == 0:
             raise ValueError("target_span must be an odd positive integer")
         target = Michelogram(
             self._num_rings,
@@ -1567,7 +1571,7 @@ class RegularPolygonPETLORDescriptor(_SinogramLayoutMixin, PETLORDescriptor):
 
         if (
             isinstance(radial_trim, bool)
-            or not isinstance(radial_trim, (int, np.integer))
+            or not _is_int(radial_trim)
             or radial_trim < 0
         ):
             raise ValueError(
@@ -1614,7 +1618,7 @@ class RegularPolygonPETLORDescriptor(_SinogramLayoutMixin, PETLORDescriptor):
         if not isinstance(lor_endpoint_order, LOREndpointOrder):
             raise TypeError("lor_endpoint_order must be a LOREndpointOrder")
 
-        if not isinstance(view0_shift, (int, np.integer)) or view0_shift < 0:
+        if not _is_int(view0_shift) or view0_shift < 0:
             raise ValueError("view0_shift must be a non-negative integer")
 
         self._sinogram_order = sinogram_order
@@ -2620,8 +2624,10 @@ class SinogramAxialCompressionOperator(LinearOperator):
             raise TypeError("target_segment_order must be a SegmentOrder or None")
         if mode not in ("sum", "average"):
             raise ValueError(f"mode must be 'sum' or 'average', got {mode!r}")
+        target_span = _int_arg(target_span)
+        num_tof_bins = _int_arg(num_tof_bins)
         if num_tof_bins is not None and (
-            not isinstance(num_tof_bins, int) or num_tof_bins < 1
+            not _is_int(num_tof_bins) or num_tof_bins < 1
         ):
             raise ValueError("num_tof_bins must be a positive integer or None")
 
@@ -2650,7 +2656,7 @@ class SinogramAxialCompressionOperator(LinearOperator):
             )
         else:
             if (
-                not isinstance(target_span, int)
+                not _is_int(target_span)
                 or target_span < 1
                 or target_span % 2 == 0
             ):
@@ -2987,6 +2993,18 @@ class SinogramAxialCompressionOperator(LinearOperator):
         )
 
 
+def _is_int(value) -> bool:
+    """True for Python and numpy integers (not for bool)"""
+    return isinstance(value, (int, np.integer)) and not isinstance(
+        value, (bool, np.bool_)
+    )
+
+
+def _int_arg(value):
+    """``value`` as Python int if it is a (numpy) integer, else unchanged"""
+    return int(value) if _is_int(value) else value
+
+
 def _grouped_gather_index(
     target: np.ndarray, n_out: int
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
@@ -3124,8 +3142,9 @@ class SinogramSegmentSelectionOperator(LinearOperator):
     ) -> None:
         if not isinstance(lor_descriptor, RegularPolygonPETLORDescriptor):
             raise TypeError("lor_descriptor must be a RegularPolygonPETLORDescriptor")
+        num_tof_bins = _int_arg(num_tof_bins)
         if num_tof_bins is not None and (
-            not isinstance(num_tof_bins, int) or num_tof_bins < 1
+            not _is_int(num_tof_bins) or num_tof_bins < 1
         ):
             raise ValueError("num_tof_bins must be a positive integer or None")
 
@@ -3420,8 +3439,9 @@ class SinogramResolutionOperator(LinearOperator):
                 "lor_descriptor must be a sinogram LOR descriptor "
                 "(RegularPolygonPETLORDescriptor or TabulatedSinogramLORDescriptor)"
             )
+        num_tof_bins = _int_arg(num_tof_bins)
         if num_tof_bins is not None and (
-            not isinstance(num_tof_bins, int) or num_tof_bins < 1
+            not _is_int(num_tof_bins) or num_tof_bins < 1
         ):
             raise ValueError("num_tof_bins must be a positive integer or None")
 
@@ -3836,21 +3856,25 @@ class SinogramMashingOperator(LinearOperator):
                 "is not supported; mash the full sinogram first and select the "
                 "segments of the coarse sinogram afterwards"
             )
-        if not isinstance(transaxial_factor, int) or transaxial_factor < 1:
+        transaxial_factor = _int_arg(transaxial_factor)
+        axial_factor = _int_arg(axial_factor)
+        coarse_radial_trim = _int_arg(coarse_radial_trim)
+        num_tof_bins = _int_arg(num_tof_bins)
+        if not _is_int(transaxial_factor) or transaxial_factor < 1:
             raise ValueError("transaxial_factor must be a positive integer")
-        if not isinstance(axial_factor, int) or axial_factor < 1:
+        if not _is_int(axial_factor) or axial_factor < 1:
             raise ValueError("axial_factor must be a positive integer")
         if mode not in ("sum", "average"):
             raise ValueError(f"mode must be 'sum' or 'average', got {mode!r}")
         auto_coarse_radial_trim = coarse_radial_trim is None
         if not auto_coarse_radial_trim and (
-            not isinstance(coarse_radial_trim, int) or coarse_radial_trim < 0
+            not _is_int(coarse_radial_trim) or coarse_radial_trim < 0
         ):
             raise ValueError(
                 "coarse_radial_trim must be a non-negative integer or None"
             )
         if num_tof_bins is not None and (
-            not isinstance(num_tof_bins, int) or num_tof_bins < 1
+            not _is_int(num_tof_bins) or num_tof_bins < 1
         ):
             raise ValueError("num_tof_bins must be a positive integer or None")
 
@@ -4439,7 +4463,8 @@ class TOFBinMashingOperator(LinearOperator):
             ) from exc
         if any(s < 1 for s in non_tof_data_shape):
             raise ValueError("non_tof_data_shape entries must be positive integers")
-        if not isinstance(mashing_factor, int) or mashing_factor < 1:
+        mashing_factor = _int_arg(mashing_factor)
+        if not _is_int(mashing_factor) or mashing_factor < 1:
             raise ValueError("mashing_factor must be a positive integer")
         num_tofbins = int(tof_parameters.num_tofbins)
         if num_tofbins % mashing_factor != 0:
