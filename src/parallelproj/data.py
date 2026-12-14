@@ -141,10 +141,12 @@ def to_subset_mmap(
         Full data array.  Any axis order is accepted; the subset shape is
         inferred from ``full_array[subset_slices[0]]``.
     subset_slices : list of tuple
-        Index tuples that select each subset from ``full_array``.  For PET
-        sinograms these are returned by
+        Index tuples that select each subset from ``full_array`` (at least
+        one).  For PET sinograms these are returned by
         :meth:`.RegularPolygonPETLORDescriptor.get_distributed_views_and_slices`.
-        All slices must select the same number of elements.
+        All subsets must have the **same shape** (``ValueError`` otherwise,
+        e.g. if the number of views is not divisible by the number of
+        subsets).
     path : str or Path
         Destination binary file (created or overwritten).
     dtype : numpy dtype, optional
@@ -167,6 +169,8 @@ def to_subset_mmap(
     """
     path = Path(path)
     num_subsets = len(subset_slices)
+    if num_subsets == 0:
+        raise ValueError("subset_slices must contain at least one subset")
     subset_shape = tuple(full_array[subset_slices[0]].shape)
 
     mmap = np.memmap(
@@ -175,8 +179,20 @@ def to_subset_mmap(
         mode="w+",
         shape=(num_subsets,) + subset_shape,
     )
-    for k, sl in enumerate(subset_slices):
-        mmap[k] = full_array[sl].astype(dtype)
+    try:
+        for k, sl in enumerate(subset_slices):
+            sub = full_array[sl]
+            if tuple(sub.shape) != subset_shape:
+                raise ValueError(
+                    f"all subsets must have the same shape: subset 0 has shape "
+                    f"{subset_shape}, subset {k} has shape {tuple(sub.shape)} "
+                    "(is the number of views divisible by the number of subsets?)"
+                )
+            mmap[k] = sub.astype(dtype)
+    except BaseException:
+        del mmap
+        path.unlink(missing_ok=True)  # do not leave a half-written file
+        raise
     mmap.flush()
     del mmap  # closes the write handle and flushes OS buffers
 

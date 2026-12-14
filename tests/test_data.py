@@ -166,3 +166,35 @@ def test_count_event_multiplicity_1d_raises(xp, dev):
     events_1d = xp.asarray([1, 2, 3], device=dev)
     with pytest.raises(ValueError, match="events must be a 2D array"):
         count_event_multiplicity(events_1d)
+
+
+# ---------------------------------------------------------------------------
+# subsets of different shapes (#231)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "slices",
+    [
+        [(slice(0, 2),), (slice(2, 3),)],  # silently broadcast before
+        [(slice(0, None, 2),), (slice(1, None, 2),)],  # 2 and 1 rows
+        [(slice(0, 2),), (slice(0, 2), slice(0, 1))],
+    ],
+)
+def test_to_subset_mmap_unequal_subsets_raise(tmp_path, slices):
+    full = np.arange(6, dtype=np.float32).reshape(3, 2)
+    path = tmp_path / "y.bin"
+    with pytest.raises(ValueError, match="same shape"):
+        to_subset_mmap(full, slices, path)
+    assert not path.exists()
+
+
+def test_to_subset_mmap_no_subsets(tmp_path):
+    with pytest.raises(ValueError, match="at least one"):
+        to_subset_mmap(np.zeros((3, 2), np.float32), [], tmp_path / "y.bin")
+
+
+def test_to_subset_mmap_single_subset(arr, tmp_path):
+    mmap = to_subset_mmap(arr, [(slice(None),) * 3], tmp_path / "y.bin")
+    assert len(mmap) == 1
+    np.testing.assert_array_equal(np.asarray(mmap[0]), arr)

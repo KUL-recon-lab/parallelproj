@@ -461,6 +461,22 @@ Bug fixes
   :math:`|z| \approx 9` in float32; they now use
   :math:`4 e^{-2|z|} / (1 + e^{-2|z|})^2`.  The values of ``LogCosh``,
   ``HalfSquaredL2Deviation`` and ``MixedL21Norm`` are summed in float64.
+- **``write_image`` with array-scalar geometry**
+  (`#231 <https://github.com/KUL-recon-lab/parallelproj/issues/231>`_): a
+  voxel size or offset given as NumPy / torch / CuPy scalars was written as
+  e.g. ``np.float64(2.0)``, which neither ``read_image`` nor STIR can read.
+  ``ImageGeometry`` now stores plain ``int`` / ``float`` values and checks
+  them (3 values each, positive integer shape, positive voxel size, finite
+  offset; ``ValueError`` otherwise).
+- **``write_image("x.v", ...)``** (#231) wrote the header over the data
+  file; a ``.v`` header path now raises ``ValueError``.
+- **``to_subset_mmap`` with subsets of different shapes** (#231), e.g. when
+  the number of views is not divisible by the number of subsets, silently
+  broadcast the smaller subsets or failed with a confusing error.  It now
+  raises a ``ValueError`` (no file is left behind), also for an empty list
+  of subsets.
+- **``get_distributed_views_and_slices(1, ...)``** (#231) returned no
+  subsets; ``num_subsets`` must now be an integer in ``[1, num_views]``.
 
 Changes
 ~~~~~~~
