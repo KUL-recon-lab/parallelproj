@@ -24,7 +24,9 @@ reconstructions to be run long enough.
 
 **Prerequisites:**
 :ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py`
-(OSEM and SVRG) and
+(OSEM),
+:ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py`
+(SVRG) and
 :ref:`sphx_glr_auto_examples_02_pet_sinogram_projections_02_run_pet_tof_sinogram_projector.py`
 (TOF sinogram projector).
 
@@ -282,8 +284,13 @@ del cyl_mask
 # ----------------------
 #
 # These functions implement the OSEM update (written as EM-preconditioned
-# gradient descent) and SVRG exactly as in
-# :ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py`.
+# gradient descent) as in
+# :ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py` and a
+# simplified SVRG (see
+# :ref:`sphx_glr_auto_examples_03_algorithms_04_run_svrg_saga_em.py` for the
+# recommended form): the preconditioner is :math:`x / A^T 1` without a floor
+# and is frozen after the first epochs, the subset steps use ``step_size``
+# and the subsets are visited in a fixed order.
 # ``svrg_calc_snapshot_gradients`` computes and stores all subset gradients at
 # the current anchor point; ``svrg_update`` performs a single
 # variance-reduced subset step.

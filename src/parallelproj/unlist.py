@@ -87,16 +87,16 @@ def regular_polygon_events_to_sinogram(
         For TOF mode (``unsigned_sinogram_tof_bin`` provided),
         ``projector.tof_parameters`` must be set and its ``num_tofbins``
         determines the TOF axis size.
-    d_red : array-like, shape (N,), dtype int32
+    d_red : Array, shape (N,), dtype int32
         In-ring crystal indices for the **red** detector
         (0 ... num_lor_endpoints_per_ring - 1).
-    r_red : array-like, shape (N,), dtype int32
+    r_red : Array, shape (N,), dtype int32
         Ring indices for the **red** detector (0 ... num_rings - 1).
-    d_blue : array-like, shape (N,), dtype int32
+    d_blue : Array, shape (N,), dtype int32
         In-ring crystal indices for the **blue** detector.
-    r_blue : array-like, shape (N,), dtype int32
+    r_blue : Array, shape (N,), dtype int32
         Ring indices for the **blue** detector.
-    unsigned_sinogram_tof_bin : array-like, shape (N,), dtype int32, or None
+    unsigned_sinogram_tof_bin : Array, shape (N,), dtype int32, or None
         Unsigned TOF bin numbers in the **projector convention**
         (bin 0 = closest to xstart).  Use :func:`detection_times_to_tof_bin`
         to convert raw detection-time differences to this convention.
@@ -270,11 +270,11 @@ def detection_times_to_tof_bin(
 
     Parameters
     ----------
-    d_red : array-like, shape (N,), dtype int32
+    d_red : Array, shape (N,), dtype int32
         In-ring crystal indices for the **red** detector.
-    d_blue : array-like, shape (N,), dtype int32
+    d_blue : Array, shape (N,), dtype int32
         In-ring crystal indices for the **blue** detector.
-    dt_blue_minus_red : array-like, shape (N,), dtype float
+    dt_blue_minus_red : Array, shape (N,), dtype float
         ``t_blue - t_red`` in **nanoseconds**.
         Positive = blue photon arrived later = emission closer to the red side.
         Internally cast to ``float32``.

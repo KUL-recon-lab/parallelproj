@@ -171,7 +171,7 @@ x_true = elliptic_cylinder_phantom(
     xp, dev, image_shape=img_shape, voxel_size=voxel_size
 )
 
-# scale image to get more counts
+# scale the image to set the number of counts
 x_true *= img_scale
 
 fig_true, _, _ = show_vol_cuts(
@@ -197,7 +197,7 @@ x_att = 0.01 * xp.astype(x_true > 0, xp.float32)
 # calculate the (non-TOF) attenuation sinogram
 att_sino = xp.exp(-proj(x_att))
 
-# enable TOF - remove these lines to run non-TOF reconstructions
+# enable TOF (the rest of this example assumes TOF listmode data)
 proj.tof_parameters = parallelproj.tof.TOFParameters(
     num_tofbins=17, tofbin_width=12.0, sigma_tof=12.0
 )
@@ -512,7 +512,7 @@ mu = count_event_multiplicity(events)
 #   | **Initialize** :math:`x,(S_i)_i,S_G,T,(p_i)_i`
 #   | **Initialize list** :math:`y_{N} = 1 - (\mu_N /(A^{LM}_{N} x + s_{N}))`
 #   | **Preprocessing**
-#     :math:`\overline{z} = z = {A^T} 1 - {A^{LM}_N}^T (y_N-1)/\mu_N`
+#     :math:`\overline{z} = z = {A^T} 1 + {A^{LM}_N}^T (y_N-1)/\mu_N`
 #   | **Split lists** :math:`N`, :math:`s_N` and :math:`y_N` into :math:`n`
 #     sublists :math:`N_i`, :math:`y_{N_i}` and :math:`s_{N_i}`
 #   | **Repeat**, until stopping criterion fulfilled

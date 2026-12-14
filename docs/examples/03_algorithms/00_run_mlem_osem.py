@@ -250,7 +250,10 @@ def subset_operators(m: int) -> tuple[list, list]:
 # .. math::
 #     f(x) = \sum_i \bar{y}_i - y_i \log \bar{y}_i, \qquad \bar{y}(x) = A x + s
 #
-# subject to :math:`x \geq 0`.  The EM update used in MLEM and OSEM is
+# subject to :math:`x \geq 0`.  (The values of :class:`.NegPoissonLogL`
+# plotted below are the Poisson deviance, which differs from :math:`f` by a
+# constant that depends only on the data.)  The EM update used in MLEM and
+# OSEM is
 # :footcite:p:`Dempster1977` :footcite:p:`Shepp1982` :footcite:p:`Lange1984`
 # :footcite:p:`Hudson1994`
 #

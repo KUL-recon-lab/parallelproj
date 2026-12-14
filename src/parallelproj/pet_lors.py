@@ -69,11 +69,13 @@ class SinogramZigZagOrder(enum.Enum):
 
     ``END_FIRST``
         The *end* detector steps first for each new radial pair.
-        Pairs (start, end) at view 0: (0,n-1), (0,n-2), (1,n-2), (1,n-3), ...
+        Pairs (start, end) at view 0, from the central LOR outwards:
+        (0,n/2), (0,n/2-1), (1,n/2-1), (1,n/2-2), ...
 
     ``START_FIRST``
         The *start* detector steps first for each new radial pair.
-        Pairs (start, end) at view 0: (0,n-1), (1,n-1), (1,n-2), (2,n-2), ...
+        Pairs (start, end) at view 0, from the central LOR outwards:
+        (0,n/2), (1,n/2), (1,n/2-1), (2,n/2-1), ...
     """
 
     END_FIRST = enum.auto()
@@ -488,7 +490,8 @@ class Michelogram:
     def plane_for_ring_pair_table(self) -> np.ndarray:
         """``(num_rings, num_rings)`` lookup table whose entry ``[s, e]``
         is the plane index for ring pair ``(s, e)``, or ``-1`` if
-        :math:`|e - s| > \\text{max\\_ring\\_difference}`."""
+        :math:`|e - s| > \\text{max\\_ring\\_difference}` or if the ring pair
+        is in a segment that was not selected (:meth:`select_segments`)."""
         return self._plane_for_ring_pair_table
 
     # ------------------------------------------------------------------
@@ -907,6 +910,8 @@ class Michelogram:
             Style overrides for the uncompressed LOR lines.
         compressed_lor_kwargs : dict, optional
             Style overrides for the compressed LOR lines.
+        inset_plane_index_fontsize : float, optional
+            Font size of the plane indices in the Michelogram inset.
 
         Returns
         -------

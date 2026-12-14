@@ -54,6 +54,10 @@ xp, dev = suggest_array_backend_and_device()
 #    .. math::
 #        f(\bar{y}) = \sum_i \bar{y}_i - y_i \log \bar{y}_i .
 #
+#    (:class:`.NegPoissonLogL` returns the Poisson deviance, which differs
+#    from this by a constant that depends only on the data :math:`y`, not on
+#    :math:`\bar{y}`; the same holds for the surrogate below.)
+#
 #    Bins with :math:`y_i = 0` (virtual bins without geometric sensitivity, or
 #    active bins that measured zero counts) are handled exactly via their
 #    analytic values, so this mode requires :math:`\bar{y}_i > 0` only **in
@@ -262,7 +266,7 @@ print(f"eps mode: recon peak {float(xp.max(x)):.5g} (true amplitude {amp:.5g})")
 #
 # .. seealso::
 #
-#    **Next:** :ref:`sphx_glr_auto_examples_04_listmode_algorithms_00_run_listmode_svrg_saga_em.py`
-#    -- listmode SVRG and SAGA-EM with the relative difference prior.
+#    **Next:** :ref:`sphx_glr_auto_examples_03_algorithms_09_run_resolution_models.py`
+#    -- resolution models in the image and in the sinogram.
 
 # sphinx_gallery_thumbnail_number = 1

@@ -146,11 +146,11 @@ def step_size(t: int) -> float:
 # The views are distributed over the subsets (views :math:`k, k + n_s,
 # \dots`).  The number of subsets :math:`n_s` is the divisor of the number
 # of views closest to "9 unmashed views per subset" (2.5 times as many for
-# strongly mashed views; ``utils.petric_num_subsets``): 28 subsets for the
+# strongly mashed views; ``petric_utils.petric_num_subsets``): 28 subsets for the
 # mMR.  The winning submission of PETRIC 2 used 16 unmashed views per
 # subset, for the low-count PETRIC 2 data.  Set ``num_subsets`` above to
 # override the rule.  Every
-# subset model :math:`A_k x = m_k \odot (P_k x)` (``utils.subset_models``)
+# subset model :math:`A_k x = m_k \odot (P_k x)` (``petric_utils.subset_models``)
 # projects only the views of the subset; :math:`s_k = m_k \odot a_k` is the
 # contamination of the subset.
 

@@ -331,7 +331,8 @@ def build_view_class_indices(num_views: int, view_period: int) -> list[np.ndarra
     list of np.ndarray, length *view_period*
         Element ``c`` is a 1-D int64 array of the view indices in class ``c``.
         There are ``view_period`` distinct classes, each containing
-        ``num_views // view_period`` views.
+        ``num_views // view_period`` views if ``view_period`` divides
+        ``num_views`` (otherwise the first classes have one view more).
     """
     return [
         np.arange(v, num_views, view_period, dtype=np.int64) for v in range(view_period)
@@ -524,7 +525,8 @@ def expand_sinogram_by_symmetry_class(
 ):
     """Expand a reduced sinogram back to the full bin count along one axis.
 
-    This is the inverse of :func:`reduce_sinogram_by_symmetry_class`.  Each
+    This is the counterpart of :func:`reduce_sinogram_by_symmetry_class` (its
+    exact inverse only for sinograms that are constant within every class).  Each
     bin in the full sinogram is assigned the value of the equivalence class it
     belongs to, using :func:`build_bin_to_class` to build the mapping and
     ``xp.take`` to broadcast.

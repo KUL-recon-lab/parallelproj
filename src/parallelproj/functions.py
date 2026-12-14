@@ -719,7 +719,9 @@ class NegPoissonLogL(C2FunctionWithConjProx):
         Hessian diagonal :math:`(y + \\varepsilon)/(\\bar{y} + \\varepsilon)^2`,
         corresponding to a tiny known contamination :math:`\\varepsilon`
         added to both the data and the expectation.  It is smooth and finite
-        for all :math:`\\bar{y} \\geq 0` (never ``nan`` / ``inf``), and the
+        for all :math:`\\bar{y} \\geq 0` (never ``nan`` / ``inf``; its domain
+        is :math:`\\bar{y} > -\\varepsilon`, so :meth:`prox` can return values
+        down to :math:`-\\varepsilon`), and the
         per-bin minimiser remains exactly at :math:`\\bar{y}_i = y_i`: the
         gradient error w.r.t. the unshifted log-likelihood is
         :math:`\\varepsilon (y - \\bar{y}) / (\\bar{y} (\\bar{y} +
@@ -1122,7 +1124,8 @@ class LogCosh(C2Function):
     The function satisfies :math:`f(0) = 0` and has two limiting regimes:
 
     * **Quadratic** for :math:`|x_i| \\ll \\delta`:
-      :math:`\\delta\\log(\\cosh(u)) \\approx u^2/2`, so
+      :math:`\\delta\\log(\\cosh(u)) \\approx \\delta\\,u^2/2` with
+      :math:`u = x_i/\\delta`, so
       :math:`f(x) \\approx \\tfrac{1}{2\\delta}\\sum_i x_i^2`.
     * **Linear** for :math:`|x_i| \\gg \\delta`:
       :math:`f(x) \\approx \\sum_i |x_i| - n\\,\\delta\\log 2 \\approx \\sum_i |x_i|`.
@@ -2091,10 +2094,10 @@ class NegPoissonLogLListmode(C2Function):
     .. math::
 
         f_\\varepsilon(x) = \\langle \\text{sens},\\, x \\rangle
-            + c_{\\text{sino}}
+            + c_{\\text{sino}} - N_{\\text{ev}}
             - \\sum_e \\log\\bigl(\\bar{y}_e + \\varepsilon\\bigr),
 
-    which in sinogram space equals :math:`\\sum_i \\bar{y}_i - y_i
+    which in sinogram space equals :math:`\\sum_i \\bar{y}_i - y_i - y_i
     \\log(\\bar{y}_i + \\varepsilon)` -- the epsilon shift applied to the
     *expectation only*.  This is finite for all :math:`\\bar{y}_e \\geq 0`
     and self-consistent (value, gradient, and Hessian derive from one

@@ -259,8 +259,9 @@ Some values of :math:`H`:
      - :math:`H`
    * - equal neighbours, :math:`\gamma = 0`, :math:`t \to 0`
      - :math:`2(1 + \sqrt{2}) \approx 4.83`
-   * - equal neighbours, :math:`\gamma > 0`
-     - :math:`4`
+   * - equal neighbours, :math:`\gamma \ge 1/4`
+     - :math:`4` (slightly larger for smaller :math:`\gamma` and small
+       :math:`t`, e.g. 4.4 for :math:`\gamma = 0.1`)
    * - one voxel 0, :math:`t \to 0`
      - :math:`8` (:math:`\gamma = 0`), :math:`8/9` (:math:`\gamma = 2`),
        :math:`\approx 0.062` (:math:`\gamma = 32`)

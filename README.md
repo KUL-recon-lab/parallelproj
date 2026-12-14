@@ -77,8 +77,9 @@ and all test/doc dependencies from the lock file, with your clone installed in e
    `pytest tests`, `python docs/examples/...` or `ipython`. The environment is built on
    first use.
 
-Common tasks also work without a shell: `pixi run test`, `pixi run docs-fast`
-(`pixi run -e cuda13 test` for the GPU tests).
+Common tasks also work without a shell: `pixi run -e test test` (`pixi run -e cuda13 test`
+for the GPU tests), `pixi run -e docs docs-fast`. The environment has to be named because
+several environments provide these tasks.
 
 If you prefer not to use pixi, the second option is a conda environment from conda-forge
 with the dependencies, plus an editable install of your clone (changes to the sources are used right away, no

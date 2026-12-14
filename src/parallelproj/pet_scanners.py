@@ -557,7 +557,7 @@ class RegularPolygonPETScannerModule(PETScannerModule):
 
     @property
     def lor_endpoint_positions(self) -> Array:
-        """1-D float32 Array of crystal positions along each polygon side (mm),
+        """1-D Array of crystal positions along each polygon side (mm),
         on the same device as the scanner.
 
         Anti-symmetric about 0 for standard scanners (uniform or gap layout).
@@ -1006,7 +1006,7 @@ class RegularPolygonPETScannerGeometry(ModularizedPETScannerGeometry):
 
     @property
     def lor_endpoint_positions(self) -> Array:
-        """1-D float32 Array of crystal positions along each polygon side (mm),
+        """1-D Array of crystal positions along each polygon side (mm),
         on the same device as the scanner."""
         return self.modules[0].lor_endpoint_positions
 

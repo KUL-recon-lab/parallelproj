@@ -47,7 +47,7 @@ file with the tables and their metadata (see :func:`write_shipped_tables`).
 Other values of :math:`\\gamma` are computed on first use (about 20 s) and
 cached on disk.
 
-Special values: :math:`H(1, 0; 0) = 2(1 + \\sqrt 2)`, :math:`H(1, t; \\gamma > 0) = 4`,
+Special values: :math:`H(1, 0; 0) = 2(1 + \\sqrt 2)`, :math:`H(1, t; \\gamma \\ge 1/4) = 4`,
 :math:`H(0, 0; 0) = 8`, :math:`H(0, 0; 2) = 8/9`, :math:`H \\to 4` for
 :math:`t \\to \\infty`.
 """

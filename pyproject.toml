@@ -111,7 +111,7 @@ omit = ["*/parallelproj/_examples_utils.py"]
 #   pixi run ipython-examples    # IPython for interactive example exploration
 #   pixi run -e cuda12 ipython-examples
 #                                # same, but with the CUDA 12 stack
-#   pixi run test                # run the test suite (Python 3.12)
+#   pixi run -e test test        # run the test suite (Python 3.12)
 #   pixi run -e test-py-latest test
 #                                # run the test suite (newest Python)
 #   pixi run -e docs docs        # build the documentation locally
@@ -259,7 +259,7 @@ array-api-strict = "*"
 [tool.pixi.feature.test.tasks]
 # ``depends-on = ["setup-hooks"]`` is the contributor-friendly workaround
 # for git's refusal to auto-activate hooks on clone: the first time
-# anyone runs ``pixi run test`` on a fresh clone, ``setup-hooks`` runs
+# anyone runs ``pixi run -e test test`` on a fresh clone, ``setup-hooks`` runs
 # first and points ``core.hooksPath`` at ``.githooks/``.  Subsequent
 # runs are no-ops -- ``git config`` is idempotent.  In CI this is also
 # harmless (it just touches the runner's disposable local git config).
@@ -433,10 +433,9 @@ CUDA_PATH = "$CONDA_PREFIX/Library"
 #                    with a GPU (``pixi run docs-gpu``); the gallery
 #                    examples auto-select the CUDA backend.
 #
-# Order matters when tasks are shared across envs: ``pixi run <task>``
-# picks the first env that has the task.  Putting ``test`` before
-# ``test-py-latest`` makes ``pixi run test`` default to the Python 3.12
-# env, which is what we want for local development.
+# Tasks that are shared across envs (``test``, ``docs`` ...) need the
+# environment on the command line: ``pixi run -e test test``.  A bare
+# ``pixi run test`` stops with "the task 'test' is ambiguous".
 
 [tool.pixi.environments]
 default = { features = ["cpu-platforms", "py312", "examples"] }

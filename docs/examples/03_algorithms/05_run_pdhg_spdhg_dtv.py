@@ -100,7 +100,7 @@ xp, dev = suggest_array_backend_and_device()
 # All three functions have simple proximal operators (or proximal operators of
 # their convex conjugates), which is all PDHG and SPDHG need.
 #
-# Both algorithms are implemented through the single :func:`spdhg_update`
+# Both algorithms are implemented through the single ``spdhg_update``
 # function below.  Passing ``probs=None`` performs a **full PDHG** update: all
 # dual blocks are updated every epoch and the over-relaxed variable is scaled
 # by 1.  Passing per-block selection probabilities activates **SPDHG**: only
@@ -109,7 +109,8 @@ xp, dev = suggest_array_backend_and_device()
 # selection probability of that block.
 #
 # SPDHG splits the forward operator :math:`A` into :math:`n` sinogram subsets
-# :math:`A = A^1 + \ldots + A^n` and updates the image after every subset.
+# :math:`A^1, \ldots, A^n` (the rows of :math:`A` that belong to each subset)
+# and updates the image after every subset.
 # One epoch (one pass over all data) is about as expensive as a PDHG
 # iteration, but contains many more image updates, so SPDHG usually needs
 # fewer epochs to converge.
@@ -139,14 +140,15 @@ xp, dev = suggest_array_backend_and_device()
 #   |         update all
 #     :math:`y_i^+ \gets \mathrm{prox}_{S_i f_i^*}(y_i + S_i (K_i x + c_i))`
 #   |         :math:`\Delta z \gets \sum_i K_i^T(y_i^+ - y_i)`,
-#     :math:`\quad \bar{z} \gets z + \Delta z`
+#     :math:`\quad p \gets 1`
 #   |     **else (SPDHG)**:
 #   |         Select :math:`i \in \{1,\ldots,n{+}1\}` with probabilities
 #     :math:`(p_i)`
 #   |         :math:`y_i^+ \gets \mathrm{prox}_{S_i f_i^*}(y_i + S_i (K_i x + c_i))`
 #   |         :math:`\Delta z \gets K_i^T(y_i^+ - y_i)`,
-#     :math:`\quad \bar{z} \gets z + \Delta z / p_i`
+#     :math:`\quad p \gets p_i`
 #   |     :math:`z \gets z + \Delta z`
+#   |     :math:`\bar{z} \gets z + \Delta z / p` (with the updated :math:`z`)
 #   | **Return** :math:`x`
 #
 # Passing ``probs=None`` performs a full PDHG update (all blocks updated every
@@ -224,8 +226,8 @@ def spdhg_update(
     Parameters
     ----------
     x :
-        Current primal variable.  A new array is returned for the updated
-        primal variable; the original is not mutated.
+        Current primal variable.  The array is overwritten (the gradient
+        step is done in place); use the returned array as the new iterate.
     dual_vars :
         List of current dual variables ``y_i``.  In PDHG mode all entries are
         updated in-place; in SPDHG mode only the selected entry is updated.
@@ -326,7 +328,8 @@ num_epochs_spdhg_full = 20
 num_epochs_spdhg = iterations_for_device(
     dev, cpu=10, gpu=num_epochs_spdhg_full, what="SPDHG epochs"
 )
-# number of PDHG iterations (full number: as many image updates as SPDHG)
+# number of PDHG iterations (full number: as many as SPDHG does data-subset
+# updates, i.e. the same number of projections of every subset)
 num_epochs_pdhg = iterations_for_device(
     dev, cpu=10, gpu=num_epochs_spdhg_full * num_subsets, what="PDHG iterations"
 )
@@ -622,6 +625,11 @@ zbar = xp.asarray(z, copy=True)
 # The step sizes follow the rules from :footcite:p:`Schramm2022` (see the
 # admonition in section 2, with :math:`p = 1` for PDHG).  Sinogram bins that
 # no LOR hits (:math:`A \mathbf{1} = 0`) get the smallest non-zero value.
+# With :math:`p = 1` for both blocks, :math:`T = \min(T_A, T_D)` guarantees
+# :math:`\|S^{1/2} K T^{1/2}\|^2 \le 2\rho^2` for the stacked operator
+# :math:`K = (A, D)`, not :math:`\rho^2`.  Here the data block dominates
+# (:math:`T_A \ll T_D`) and the norm is :math:`< 1` (checked with power
+# iterations); in general use :math:`p = 1/2` per block to be safe.
 
 tmp = pet_lin_op(xp.ones(pet_lin_op.in_shape, dtype=xp.float32, device=dev))
 tmp = xp.where(tmp == 0, xp.min(tmp[tmp > 0]), tmp)
@@ -683,7 +691,7 @@ print("")
 # ---------
 #
 # All blocks (data subsets and regularization) are collected into a single
-# list.  Each mini-iteration, :func:`spdhg_update` draws one block at random
+# list.  Each mini-iteration, ``spdhg_update`` draws one block at random
 # according to ``probs_all`` and updates only that dual variable.
 
 # blocks: n data subsets + 1 regularization
@@ -756,7 +764,7 @@ zbar = xp.asarray(z, copy=True)
 
 # %%
 # Each outer epoch consists of ``2 * num_subsets`` mini-iterations.
-# In each mini-iteration :func:`spdhg_update` randomly draws one block
+# In each mini-iteration ``spdhg_update`` randomly draws one block
 # according to ``probs_all`` (probability ``p_a`` per data subset,
 # ``p_g`` for the regularization block) and updates only that dual variable.
 # With ``p_g = 0.5`` and ``p_a = (1 - p_g) / num_subsets``, the expected

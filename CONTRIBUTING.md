@@ -46,17 +46,20 @@ Inside that shell you can run scripts, tests or the examples directly (e.g.
 `python <script>`, `ipython`, `pytest`). The environment is built automatically
 on first use. Exit with `exit` or `Ctrl+D`.
 
-Common tasks can also be run without an explicit shell via `pixi run`:
+Common tasks can also be run without an explicit shell via `pixi run`. Several
+environments provide the same task, so the environment has to be named with `-e`
+(a bare `pixi run test` stops with "the task 'test' is ambiguous"):
 
 ```bash
-pixi run test        # run the test suite (GPU tests self-skip without a CUDA device)
-pixi run test-cov    # tests with a coverage report
-pixi run docs        # build the HTML documentation
-pixi run docs-fast   # build docs without executing examples (fast prose/structure check)
+pixi run -e test test         # run the test suite (CPU)
+pixi run -e cuda13 test       # the same incl. the GPU tests (or -e cuda12)
+pixi run -e test test-cov     # tests with a coverage report
+pixi run -e docs docs         # build the HTML documentation
+pixi run -e docs docs-fast    # build docs without executing examples (fast prose/structure check)
 ```
 
-The first `pixi run` also activates the repo-tracked git hooks (see below); you
-can activate them explicitly with `pixi run setup-hooks`.
+The test tasks also activate the repo-tracked git hooks (see below); you can
+activate them explicitly with `pixi run setup-hooks`.
 
 ## Coding conventions
 
@@ -73,12 +76,13 @@ can activate them explicitly with `pixi run setup-hooks`.
 
 ## Tests
 
-- Run with `pixi run test`. GPU-only paths self-skip when no CUDA device is
+- Run with `pixi run -e test test` (or `-e cuda13` / `-e cuda12` on a GPU
+  machine). GPU-only paths self-skip when no CUDA device is
   present.
 - New code should come with tests in `tests/`. Tests are parametrized over array
   backends and devices via `from .config import pytestmark` — follow the
   existing modules for the pattern.
-- The project aims to keep test coverage at ~100% (`pixi run test-cov`, and
+- The project aims to keep test coverage at ~100% (`pixi run -e test test-cov`, and
   Codecov enforces no decrease). Genuinely untestable or examples-only code is
   excluded from the coverage target (e.g. `parallelproj._examples_utils`, via
   `[tool.coverage.run] omit` in `pyproject.toml` and `ignore` in `codecov.yml`).
@@ -91,21 +95,21 @@ can activate them explicitly with `pixi run setup-hooks`.
   Docs); other example files are rendered but not executed. Shared example
   helpers are imported from `parallelproj._examples_utils` (shipped inside the
   package) — no `PYTHONPATH` or separate download is needed.
-- Build locally with `pixi run docs`, or `pixi run docs-fast` for a quick
+- Build locally with `pixi run -e docs docs`, or `pixi run -e docs docs-fast` for a quick
   prose/structure check (it uses `-W --keep-going` to mirror Read the Docs
   strictness).
 
 ## Git hooks
 
 The repository tracks its hooks in `.githooks/` (currently a pre-push
-version/tag consistency check). They are activated automatically on the first
-`pixi run`, or explicitly via `pixi run setup-hooks`.
+version/tag consistency check). They are activated automatically by the test
+tasks (`pixi run -e test test`), or explicitly via `pixi run setup-hooks`.
 
 ## Pull request workflow
 
 1. Create a topic branch and keep the PR focused on a single change.
-2. Add or update tests, and make sure `pixi run test` passes and coverage holds.
-3. Make sure `pixi run docs-fast` builds cleanly.
+2. Add or update tests, and make sure `pixi run -e test test` passes and coverage holds.
+3. Make sure `pixi run -e docs docs-fast` builds cleanly.
 4. Update `docs/changelog.rst`.
 5. Open a pull request describing the change and its motivation. CI runs the
    test suite and uploads coverage.

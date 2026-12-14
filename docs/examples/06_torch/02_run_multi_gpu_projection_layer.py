@@ -38,11 +38,11 @@ GPU work is queued on *CUDA streams*.  PyTorch runs every operation on the
 GPU is done.  Operations on the same stream run in order, and everything that
 needs a result on the CPU (``.cpu()``, ``.item()``, ``print``) waits for it.
 
-parallelproj's projectors (since 2.1) do the same: they are queued on the
+parallelproj's projectors (since 3.0) do the same: they are queued on the
 current stream of the GPU of their arrays.  A Python loop that calls a
 projection on GPU 0 and then one on GPU 1 therefore only *queues* the work, and
 both GPUs compute **at the same time**.  If each call waited for its GPU (as in
-parallelproj < 2.1), the GPUs would work one after another.
+parallelproj < 3.0), the GPUs would work one after another.
 """
 
 # %%
@@ -258,7 +258,7 @@ for i in range(batch_size):
     c0, c1 = 0.25 * n0 * torch.cos(phi), 0.25 * n1 * torch.sin(phi)
     img2d = disk(0, 0, 0.4 * n0) + 2 * disk(c0, c1, 0.08 * n0) - disk(-c0, -c1, 0.08 * n0)
     images.append(img2d[:, :, None].expand(img_shape))
-x = torch.stack(images)[:, None].contiguous()  # (4, 1, *img_shape)
+x = torch.stack(images)[:, None].contiguous()  # (6, 1, *img_shape)
 print(f"mini batch: {tuple(x.shape)} on {x.device}")
 
 # %%
@@ -363,7 +363,7 @@ def best_time(fn, repeats: int = 5) -> float:
 #
 # - on **one** device,
 # - on **all** devices, but waiting for the GPU after every projection, as
-#   with the synchronous projections of parallelproj < 2.1 (emulated with a
+#   with the synchronous projections of parallelproj < 3.0 (emulated with a
 #   ``torch.cuda.synchronize`` after every call),
 # - on **all** devices with asynchronous projections (this example's layer),
 # - on **all** devices with asynchronous projections, but **without gathering**
