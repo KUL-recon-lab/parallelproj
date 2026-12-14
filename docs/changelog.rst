@@ -44,6 +44,16 @@ signature changes are new optional arguments.  The following changes of
   infinite or NaN values of ``num_tofbins``, ``tofbin_width`` and
   ``num_sigmas`` raise ``ValueError``.  Projector inputs of the wrong shape
   raise ``ValueError`` (see *Bug fixes*).
+- All projectors (``ParallelViewProjector2D`` / ``3D``,
+  ``RegularPolygonPETProjector``, ``EqualBlockPETProjector``,
+  ``ListmodePETProjector``) have a ``dev`` property that returns the device
+  object of their arrays (``array_api_compat.device``, e.g.
+  ``torch.device("cuda:0")``).  ``RegularPolygonPETProjector.dev`` and
+  ``EqualBlockPETProjector.dev`` used to return the device string passed to
+  the scanner (e.g. ``"cuda"``); ``ParallelViewProjector3D`` and
+  ``ListmodePETProjector`` had no ``dev``.  The value can be used as
+  ``device=`` argument as before; compare devices with
+  ``array_api_compat.device`` instead of strings.
 - ``GaussianFilterOperator(in_shape, sigma, *, truncate=4.0,
   mode="reflect")`` has explicit arguments instead of forwarding
   ``**kwargs`` to ``gaussian_filter``: ``mode`` must be ``"reflect"``,
@@ -426,6 +436,9 @@ Bug fixes
   operator now only takes ``sigma``, ``truncate`` and ``mode``
   (``"reflect"``, ``"constant"`` or ``"wrap"``), for which it is
   self-adjoint.
+- **``adjointness_test()`` / ``norm()`` of ``ParallelViewProjector3D`` on
+  GPU** without explicit ``dev`` created the test arrays on the default
+  (CPU) device, because the projector had no ``dev`` property.
 - **``C2AffineObjective.hessian_diag`` with a non-separable inner function**
   (#230), e.g. a :class:`.PairwisePrior` of :math:`Ax`, returned
   :math:`|A|^{2T} \operatorname{diag}(H_g)`, which is only the diagonal for a

@@ -259,8 +259,8 @@ class ParallelViewProjector2D(LinearOperator):
         return self._voxel_size
 
     @property
-    def dev(self) -> str:
-        """device used for storage of LOR endpoints"""
+    def dev(self):
+        """device of the projector's arrays (``array_api_compat.device``)"""
         return self._device
 
     @property
@@ -539,6 +539,11 @@ class ParallelViewProjector3D(LinearOperator):
         return self._xp
 
     @property
+    def dev(self):
+        """device of the projector's arrays (``array_api_compat.device``)"""
+        return self._device
+
+    @property
     def in_shape(self) -> tuple[int, int, int]:
         """Image shape ``(n0, n1, n2)`` where ``n2`` is axial."""
         return self._image_shape
@@ -644,13 +649,13 @@ class RegularPolygonPETProjector(LinearOperator):
         """
 
         super().__init__()
-        self._dev = lor_descriptor.dev
-
         self._lor_descriptor = lor_descriptor
         self._img_shape = img_shape
         self._voxel_size = self.xp.asarray(
-            voxel_size, dtype=self.xp.float32, device=self._dev
+            voxel_size, dtype=self.xp.float32, device=lor_descriptor.dev
         )
+        # device object (as for all projectors), not the descriptor's string
+        self._dev = device(self._voxel_size)
 
         if img_origin is None:
             self._img_origin = (
@@ -707,6 +712,11 @@ class RegularPolygonPETProjector(LinearOperator):
     def xp(self) -> ModuleType:
         """array module"""
         return self._lor_descriptor.xp
+
+    @property
+    def dev(self):
+        """device of the projector's arrays (``array_api_compat.device``)"""
+        return self._dev
 
     @property
     def tof(self) -> bool:
@@ -1338,6 +1348,11 @@ class ListmodePETProjector(LinearOperator):
         return self._xp
 
     @property
+    def dev(self):
+        """device of the projector's arrays (``array_api_compat.device``)"""
+        return self._dev
+
+    @property
     def tof(self) -> bool:
         """Enable or disable TOF mode.
 
@@ -1549,13 +1564,13 @@ class EqualBlockPETProjector(LinearOperator):
         """
 
         super().__init__()
-        self._dev = lor_descriptor.dev
-
         self._lor_descriptor = lor_descriptor
         self._img_shape = img_shape
         self._voxel_size = self.xp.asarray(
-            voxel_size, dtype=self.xp.float32, device=self._dev
+            voxel_size, dtype=self.xp.float32, device=lor_descriptor.dev
         )
+        # device object (as for all projectors), not the descriptor's string
+        self._dev = device(self._voxel_size)
 
         if img_origin is None:
             self._img_origin = (
@@ -1582,8 +1597,8 @@ class EqualBlockPETProjector(LinearOperator):
         return self._lor_descriptor.xp
 
     @property
-    def dev(self) -> str:
-        """device"""
+    def dev(self):
+        """device of the projector's arrays (``array_api_compat.device``)"""
         return self._dev
 
     @property
