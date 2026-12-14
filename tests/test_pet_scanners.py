@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import array_api_compat
 import warnings
 import numpy as np
 import pytest
@@ -45,7 +46,7 @@ def test_regular_polygon_pet_module(xp: ModuleType, dev: str) -> None:
     assert mod.num_lor_endpoints_per_side == num_lor_endpoints_per_side
     assert mod.lor_spacing == lor_spacing
     assert mod.xp == xp
-    assert mod.dev == dev
+    assert mod.dev == array_api_compat.device(xp.zeros(1, device=dev))
 
     assert mod.num_lor_endpoints == num_sides * num_lor_endpoints_per_side
     assert bool(
