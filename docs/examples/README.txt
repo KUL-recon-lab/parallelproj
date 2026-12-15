@@ -6,7 +6,7 @@ reconstruction of sinogram and listmode data, to transmission and joint
 activity / attenuation reconstruction, and PyTorch layers on one or several
 GPUs.  Almost every example runs unchanged with NumPy, CuPy or PyTorch, on the
 CPU or a GPU (the exceptions say so: two examples use NumPy only, the PyTorch
-examples need PyTorch and the PETRIC examples download data), and can be
+examples need PyTorch and the real-data examples need downloaded data), and can be
 downloaded as a Python script or a Jupyter notebook.  The
 *Open in Colab* button below the title of every example runs it in your
 browser on `Google Colab <https://colab.research.google.com>`_, nothing to
