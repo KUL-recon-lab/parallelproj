@@ -351,13 +351,14 @@ Examples and documentation
     separable majorizer of the prior;
   - PyTorch: new 02 projection layers on multiple GPUs with CUDA streams
     (`#177 <https://github.com/KUL-recon-lab/parallelproj/issues/177>`_);
-  - new section ``07_petric``: reconstruction of the PETRIC challenge data
+  - new section ``07_real_data``: reconstruction of the PETRIC challenge data
     (PETRIC 1 and 2, non-TOF and TOF) without STIR: reading the data and
     checking the forward model (with the residuals that reveal errors of the
     correction factors), post-smoothed OSEM and PETRIC's MAP problem (RDP)
-    solved with a few epochs of preconditioned SVRG.  The data must be
-    downloaded first (``scripts/download_petric_data.py``); these examples are
-    not run when the documentation is built;
+    solved with a few epochs of preconditioned SVRG; and TOF OSEM of a 2 h
+    NEMA image quality phantom acquisition of a GE Discovery MI 4-ring PET/CT
+    (sinograms from Zenodo).  The data must be downloaded first; these
+    examples are not run when the documentation is built;
   - 2.x examples that were renamed or replaced: sinogram
     ``00_run_mlem_osem_svrg`` -> ``00_run_mlem_osem`` (SVRG is in 04),
     ``01_run_sgd_svrg`` -> ``04_run_svrg_saga_em``, ``04_run_depierro`` ->

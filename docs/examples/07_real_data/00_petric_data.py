@@ -50,7 +50,7 @@ and
     no visible errors of the detector normalisation (section 6).  The
     PETRIC 2 versions of the phantom data sets have 10 to 100 times fewer
     counts.  The helpers in `petric_utils.py
-    <https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/examples/07_petric/petric_utils.py>`_
+    <https://github.com/KUL-recon-lab/parallelproj/blob/main/docs/examples/07_real_data/petric_utils.py>`_
     (download it next to this file) read the data and convert the units.
 """
 

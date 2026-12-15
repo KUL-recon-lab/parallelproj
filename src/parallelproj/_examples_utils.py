@@ -447,6 +447,7 @@ def show_vol_cuts(
     origin: str | tuple[str, str, str] = ("lower", "lower", "upper"),
     figsize: tuple[int, int] = (12, 6),
     interactive: bool | None = None,
+    post_filter: bool = False,
 ) -> tuple:
     """Display interactive 2D cuts through a 3D or 4D array.
 
@@ -489,6 +490,12 @@ def show_vol_cuts(
         interactive if the matplotlib backend is interactive (e.g. QtAgg,
         TkAgg, ipympl), static otherwise (e.g. Agg in the documentation build,
         or the inline backend of Jupyter notebooks).
+    post_filter : bool, optional
+        ``True``: the interactive viewer gets a text box "FWHM" for an
+        isotropic Gaussian post filter of the shown volume (FWHM in the
+        units of ``voxel_size``; 0, the initial value, shows the unfiltered
+        volume).  The three spatial axes are filtered, not the leading axis
+        of a 4-D array.  Ignored for a static figure.  Default ``False``.
 
     Returns
     -------
@@ -551,6 +558,12 @@ def show_vol_cuts(
     # does not have.  This raises a harmless ``AttributeError`` (printed once per
     # TextBox) on every figure resize.  Filter just that error so it does not
     # spam the console; everything else propagates normally.
+    def _text_box_axes(row):
+        """axes of the vmin / vmax / cmap (/ FWHM) text boxes in a gridspec row"""
+        n = 4 if post_filter else 3
+        sub = row.subgridspec(1, n, wspace=0.35 if n == 3 else 0.6)
+        return [fig.add_subplot(sub[0, c]) for c in range(n)]
+
     _cb = fig.canvas.callbacks
     _orig_exc_handler = getattr(_cb, "exception_handler", None)
 
@@ -574,7 +587,7 @@ def show_vol_cuts(
         ax_ntb0 = fig.add_subplot(gs[1, 2])  # leading-axis slice entry
         ax_sl = [fig.add_subplot(gs[2, c]) for c in range(3)]
         ax_ntb = [fig.add_subplot(gs[3, c]) for c in range(3)]
-        ax_tb = [fig.add_subplot(gs[4, c]) for c in range(3)]
+        ax_tb = _text_box_axes(gs[4, :])
         ax_cb = fig.add_subplot(gs[5, :])
     else:
         # rows: images | 3 sliders | 3 slice-entry boxes | vmin/vmax/cmap | colorbar
@@ -585,7 +598,7 @@ def show_vol_cuts(
         ax_ntb0 = None
         ax_sl = [fig.add_subplot(gs[1, c]) for c in range(3)]
         ax_ntb = [fig.add_subplot(gs[2, c]) for c in range(3)]
-        ax_tb = [fig.add_subplot(gs[3, c]) for c in range(3)]
+        ax_tb = _text_box_axes(gs[3, :])
         ax_cb = fig.add_subplot(gs[4, :])
 
     ax_im = [fig.add_subplot(gs[0, c]) for c in range(3)]
@@ -783,6 +796,28 @@ def show_vol_cuts(
 
     tb_cmap.on_submit(update_cmap)
 
+    tb_fwhm = None
+    if post_filter:
+        from scipy.ndimage import gaussian_filter
+
+        vol_unfiltered = vol
+        tb_fwhm = TextBox(ax_tb[3], "FWHM", initial="0")
+
+        def update_fwhm(text):
+            nonlocal vol
+            try:
+                fwhm = float(text)
+            except ValueError:
+                return
+            if fwhm > 0:
+                sigma = [fwhm / (2.3548 * d) for d in (dx, dy, dz)]
+                vol = gaussian_filter(vol_unfiltered, ([0.0] if is_4d else []) + sigma)
+            else:
+                vol = vol_unfiltered
+            _render([0, 1, 2])
+
+        tb_fwhm.on_submit(update_fwhm)
+
     widgets = {
         f"s_{lx}": sx,
         f"s_{ly}": sy,
@@ -793,6 +828,8 @@ def show_vol_cuts(
         # keep a strong ref to the click callback (also handy for tests)
         "on_click": _on_click,
     }
+    if tb_fwhm is not None:
+        widgets["tb_fwhm"] = tb_fwhm
     for _lab, _entry in slice_entries.items():
         widgets[f"e_{_lab}"] = _entry
     if s0 is not None:
