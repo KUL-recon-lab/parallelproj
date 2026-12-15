@@ -13,7 +13,7 @@ data; sinogram-based, shift-variant resolution models; one
 :class:`.PairwisePrior` class for quadratic, log-cosh and relative difference
 priors with configurable neighbourhoods and a separable majorizer; asynchronous
 GPU projections on the current CUDA stream; a restructured example gallery with
-real data (PETRIC), Colab notebooks and a new *Theory* section.
+real data (PETRIC, GE Discovery MI), Colab notebooks and a new *Theory* section.
 
 Breaking changes
 ~~~~~~~~~~~~~~~~
@@ -387,7 +387,9 @@ Examples and documentation
   steps) with a shared figure style (colour-vision-deficiency-safe colours,
   static figures of ``show_vol_cuts`` in the documentation), axis labels
   ``x0``, ``x1``, ``x2``, and text that contradicted the code or the results
-  was corrected (e.g. the FBP image was about 9 times too large).
+  was corrected (e.g. the FBP image was about 9 times too large).  The
+  interactive viewer ``show_vol_cuts`` can apply a Gaussian post filter
+  (``post_filter=True``).
 - **Shorter documentation build** (`#169
   <https://github.com/KUL-recon-lab/parallelproj/issues/169>`_): the slowest
   iterative examples run fewer iterations on the CPU (as on Read the Docs) and
