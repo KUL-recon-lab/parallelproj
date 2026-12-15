@@ -380,6 +380,61 @@ def test_tof_listmode_per_event_parameters(xp: ModuleType, dev: str) -> None:
         proj(img)
 
 
+def test_listmode_event_sort_order(xp: ModuleType, dev: str) -> None:
+    """event_sort_order is a permutation that leaves the projections unchanged
+    (up to the order of the events) and sorts by the backend key."""
+    rng = onp.random.default_rng(3)
+    n, shape, vs, nb, w = 500, (12, 12, 6), (4.0, 4.0, 4.0), 11, 9.0
+    xs = xp.asarray(rng.uniform(-70, 70, (n, 3)).astype(onp.float32), device=dev)
+    xe = xp.asarray(rng.uniform(-70, 70, (n, 3)).astype(onp.float32), device=dev)
+    tb = xp.asarray(rng.integers(0, nb, n).astype(onp.int16), device=dev)
+    off = xp.asarray(rng.uniform(-5, 5, n).astype(onp.float32), device=dev)
+
+    def projector(s, e, b, o):
+        proj = ppp.ListmodePETProjector(s, e, shape, vs)
+        proj.tof_parameters = ppt.TOFParameters(
+            num_tofbins=nb, tofbin_width=w, sigma_tof=7.0, tofcenter_offset=o
+        )
+        proj.event_tofbins = b
+        return proj
+
+    proj = ppp.ListmodePETProjector(xs, xe, shape, vs)
+    with pytest.raises(ValueError, match="tof_parameters and event_tofbins"):
+        proj.event_sort_order()
+
+    proj = projector(xs, xe, tb, off)
+    order = proj.event_sort_order()  # works without proj.tof = True
+    assert order.dtype == xp.int64
+    onp.testing.assert_array_equal(onp.sort(to_numpy_array(order)), onp.arange(n))
+
+    def take(a):
+        return xp.take(a, order, axis=0)
+
+    proj_sorted = projector(take(xs), take(xe), take(tb), take(off))
+    # the sorted events are in sorted order: their order is the identity
+    onp.testing.assert_array_equal(
+        to_numpy_array(proj_sorted.event_sort_order()), onp.arange(n)
+    )
+
+    proj.tof = True
+    proj_sorted.tof = True
+    img = xp.asarray(rng.uniform(0, 1, shape).astype(onp.float32), device=dev)
+    y = xp.asarray(rng.uniform(0, 1, n).astype(onp.float32), device=dev)
+    onp.testing.assert_array_equal(
+        to_numpy_array(take(proj(img))), to_numpy_array(proj_sorted(img))
+    )
+    onp.testing.assert_allclose(
+        to_numpy_array(proj_sorted.adjoint(take(y))),
+        to_numpy_array(proj.adjoint(y)),
+        rtol=1e-5,
+        atol=1e-6,
+    )
+
+    # no events
+    empty = projector(xs[:0, :], xe[:0, :], tb[:0], 0.0)
+    assert tuple(empty.event_sort_order().shape) == (0,)
+
+
 def _small_polygon_projector(xp, dev, views=None):
     scanner = pps.DemoPETScannerGeometry(xp, dev, num_rings=2, symmetry_axis=2)
     lor_desc = ppl.RegularPolygonPETLORDescriptor(
