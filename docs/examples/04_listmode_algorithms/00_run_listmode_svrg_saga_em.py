@@ -36,6 +36,8 @@ the (sinogram) forward model of all possible LORs.
 - that the listmode negative log-likelihood :class:`.NegPoissonLogLListmode`
   has the same gradient as the sinogram one (the values differ by a
   constant),
+- how to sort the events once to speed up the TOF listmode projections on
+  GPUs,
 - how to set up listmode subsets and their ratio back projections,
 - how to compute :math:`\\kappa` and the objective from listmode data,
 - that OS-MAP-EM, SVRG and SAGA-EM need no change for listmode data, and
@@ -115,7 +117,7 @@ beta = 6.0  # smoother than the sinogram example (fewer counts)
 #
 # The scanner, image and TOF forward model (resolution model, TOF projector,
 # attenuation) of the sinogram example.  The data are simulated as a TOF
-# sinogram and converted to a shuffled event list with
+# sinogram and converted to an event list with
 # :meth:`.RegularPolygonPETProjector.convert_sinogram_to_listmode`.
 
 scanner = parallelproj.pet_scanners.RegularPolygonPETScannerGeometry(
@@ -168,7 +170,7 @@ np.random.seed(1)
 y = xp.asarray(
     np.random.poisson(to_numpy_array(trues + s_bin)), dtype=xp.int16, device=dev
 )
-start_coords, end_coords, tofbins = proj.convert_sinogram_to_listmode(y, shuffle=True)
+start_coords, end_coords, tofbins = proj.convert_sinogram_to_listmode(y)
 num_events = start_coords.shape[0]
 print(f"{num_events:.3g} events")
 
@@ -178,11 +180,46 @@ fov = S > 0
 s_sum = s_bin * float(np.prod(A.out_shape))  # total expected contamination
 
 # %%
-# 3. Listmode subsets
+# 3. Sorting the events
+# ---------------------
+#
+# The TOF listmode projectors process consecutive events together (on GPUs
+# 32 at a time) and are much faster when these events touch the same region
+# of the image.  :meth:`.ListmodePETProjector.event_sort_order` returns the
+# order that sorts the events by the direction of their LOR and the position
+# of their TOF bin in the image.  We sort the event list **once**, before the
+# reconstruction; all other per-event arrays (here none: attenuation factors
+# and contamination are computed from the sorted events below) have to be
+# reordered in the same way.
+#
+# .. note::
+#
+#     The gain depends on the hardware and the size of the problem: up to an
+#     order of magnitude on GPUs with millions of events and an image that is
+#     much bigger than the GPU caches, little on CPUs and for small problems
+#     like this one.  The order of the events does not change the result of a
+#     projection.
+
+lm_proj_all = parallelproj.projectors.ListmodePETProjector(
+    start_coords, end_coords, img_shape, voxel_size, proj.img_origin
+)
+lm_proj_all.tof_parameters = proj.tof_parameters
+lm_proj_all.event_tofbins = tofbins
+order = lm_proj_all.event_sort_order()
+
+start_coords = xp.take(start_coords, order, axis=0)
+end_coords = xp.take(end_coords, order, axis=0)
+tofbins = xp.take(tofbins, order, axis=0)
+del lm_proj_all
+
+# %%
+# 4. Listmode subsets
 # -------------------
 #
-# Subset :math:`k` holds the events :math:`k, k + m, k + 2m, \dots` (the event
-# list is shuffled, so every subset is a random sample of the data).  Every
+# Subset :math:`k` holds the events :math:`k, k + m, k + 2m, \dots` of the
+# sorted list: every subset is spread evenly over the data and is sorted as
+# well (for a time-ordered or shuffled event list you can also sort every
+# subset on its own).  Every
 # subset operator :math:`A_{{\rm LM},k}` chains the resolution model, a
 # :class:`.ListmodePETProjector` for the events of the subset, and their
 # attenuation factors.  The contamination of an event is the contamination
@@ -245,7 +282,7 @@ def ratio_backprojection_sino(k: int, x: Array) -> Array:
 
 
 # %%
-# 4. Warm start and :math:`\kappa`
+# 5. Warm start and :math:`\kappa`
 # --------------------------------
 #
 # One listmode OSEM epoch from a uniform image (subset sensitivity
@@ -264,7 +301,7 @@ kappa = xp.sqrt(sum(Ak.adjoint(Ak(ones) / (Ak(x_smooth) + sk) ** 2) for Ak, sk i
 kappa = kappa / float(xp.sqrt(xp.mean(kappa[x_true > 0] ** 2)))
 
 # %%
-# 5. Prior and objective
+# 6. Prior and objective
 # ----------------------
 #
 # The RDP as a :class:`.PairwisePrior` (full neighbourhood, inverse-distance
@@ -319,7 +356,7 @@ def map_em_update(e: Array, x: Array, sens: Array) -> Array:
 rng = np.random.default_rng(0)
 
 # %%
-# 6. The three algorithms
+# 7. The three algorithms
 # -----------------------
 #
 # Identical to the sinogram example, with the listmode
@@ -374,7 +411,7 @@ def saga_em(x: Array, epochs: int):
 
 
 # %%
-# 7. Reconstructions and convergence
+# 8. Reconstructions and convergence
 # ----------------------------------
 #
 # All start from the warm-start image; the reference optimum :math:`\Phi^*`
@@ -419,7 +456,7 @@ fig.show()
 # SAGA-EM keep converging.
 
 # %%
-# 8. Images
+# 9. Images
 # ---------
 
 xt = to_numpy_array(x_true)

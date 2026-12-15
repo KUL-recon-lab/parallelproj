@@ -1452,6 +1452,71 @@ class ListmodePETProjector(LinearOperator):
         """(expected shape, selection) of per-event TOF values."""
         return ((self.num_events,), lambda a: a)
 
+    def event_sort_order(self) -> Array:
+        """Order of the events that makes TOF listmode projections faster.
+
+        The TOF listmode projectors process consecutive events together (on
+        GPUs 32 at a time).  They are much faster when consecutive events
+        touch the same region of the image.  This method returns the indices
+        that sort the events by the principal axis of their LOR and by the
+        position of their TOF bin centre in the image (Morton order, see
+        ``parallelproj_core.tof_lm_sort_key``).  The gain is largest on GPUs
+        with many events and a big image (up to an order of magnitude); on
+        CPUs it is small.
+
+        The projector itself is not changed: reorder **all** per-event
+        arrays (LOR end points, TOF bins, attenuation or sensitivity factors,
+        contamination, ...) with the returned indices and create the
+        listmode projector(s) from the sorted events.  Subsets that contain
+        every :math:`m`-th event of a sorted event list are sorted as well.
+
+        ``tof_parameters`` and ``event_tofbins`` must be set (``tof`` does
+        not have to be enabled).
+
+        Returns
+        -------
+        Array
+            int64 array of shape ``(num_events,)`` with the sorted order of
+            the events (a permutation of ``0 .. num_events - 1``).
+
+        Examples
+        --------
+        .. code-block:: python
+
+            order = lm_proj.event_sort_order()
+            event_start = xp.take(event_start, order, axis=0)
+            event_end = xp.take(event_end, order, axis=0)
+            event_tofbins = xp.take(event_tofbins, order, axis=0)
+        """
+        if self._tof_parameters is None or self._tofbin is None:
+            raise ValueError(
+                "event_sort_order needs tof_parameters and event_tofbins "
+                "(the events are sorted by the position of their TOF bin)"
+            )
+        xp, dev = self.xp, self._dev
+        key = xp.zeros(self.num_events, dtype=xp.int64, device=dev)
+        if self.num_events > 0:
+            offset = _tof_lor_values(
+                self._tof_parameters.tofcenter_offset,
+                xp,
+                dev,
+                "tofcenter_offset",
+                self._tof_lor_select(),
+            )
+            parallelproj_core.tof_lm_sort_key(
+                self._xstart,
+                self._xend,
+                self._img_origin,
+                self._voxel_size,
+                key,
+                self._tof_parameters.tofbin_width,
+                offset,
+                self._tofbin,
+                self._tof_parameters.num_tofbins,
+                stream=_current_cuda_stream(self._xstart),
+            )
+        return xp.argsort(key, stable=True)
+
     @property
     def nonnegative(self) -> bool:
         """The system matrix is non-negative (:math:`|A| = A`)."""

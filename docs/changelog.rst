@@ -228,6 +228,13 @@ PET geometry, TOF and data
   :func:`.doi_radial_kernel` (radial kernel of the depth-of-interaction
   blurring of crystals without DOI measurement, plus an optional Gaussian),
   :func:`.mean_interaction_depth` and :func:`.sinogram_radial_positions`.
+- **Sorted listmode events**: new :meth:`.ListmodePETProjector.event_sort_order`
+  returns the order that sorts TOF listmode events by the direction of their
+  LOR and the position of their TOF bin in the image
+  (``parallelproj_core.tof_lm_sort_key``).  Sorting the events once before a
+  reconstruction makes the TOF listmode projections on GPUs up to an order of
+  magnitude faster (many events, large image); see the listmode SVRG / SAGA-EM
+  example.
 
 Priors and optimisation
 """""""""""""""""""""""
