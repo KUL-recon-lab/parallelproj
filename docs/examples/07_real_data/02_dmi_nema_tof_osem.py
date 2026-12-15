@@ -309,8 +309,9 @@ fig, _, _ = show_vol_cuts(
 # views of the first subset, for the central TOF bin (top) and for the sum
 # over all TOF bins (bottom, the non-TOF data).
 #
-# - Left: prompts and expectation, summed over views and planes, against the
-#   radial bin.
+# - Left: prompts and expectation of the first view of the subset, summed
+#   over the planes of segment 0 (direct and adjacent cross planes), against
+#   the radial bin.
 # - Middle: their relative difference.
 # - Right: the difference summed over the views in units of its noise,
 #   :math:`(\sum y - \sum \bar y) / \sqrt{\sum \bar y}`, for every radial
@@ -330,16 +331,22 @@ comparisons = {
     "sum over the TOF bins": (xp.sum(y_sub, axis=-1), xp.sum(ybar_sub, axis=-1)),
 }
 
+segment_0 = lor_desc.plane_segment == 0
+
 fig2, ax = plt.subplots(2, 3, figsize=(15, 8), layout="constrained")
 for row, (label, sinos) in enumerate(comparisons.items()):
     # sum over the views of the subset: (radial bin, plane)
     y_rp, ybar_rp = [to_numpy_array(xp.sum(s, axis=1)).astype(np.float64) for s in sinos]
-    y_r, ybar_r = y_rp.sum(axis=1), ybar_rp.sum(axis=1)
+    # first view, sum over the planes of segment 0: (radial bin,)
+    y_r, ybar_r = [
+        to_numpy_array(xp.sum(s[:, 0, :][:, segment_0], axis=1)).astype(np.float64)
+        for s in sinos
+    ]
 
     ax[row, 0].plot(y_r, label="prompts")
     ax[row, 0].plot(ybar_r, "--", label="expectation")
     ax[row, 0].set_ylabel("counts")
-    ax[row, 0].set_title(f"{label}: sum over views and planes")
+    ax[row, 0].set_title(f"{label}: first view, sum over segment 0")
     ax[row, 0].legend()
 
     ax[row, 1].plot(100 * (y_r - ybar_r) / ybar_r)
