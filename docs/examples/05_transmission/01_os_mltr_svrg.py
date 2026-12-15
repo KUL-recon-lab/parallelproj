@@ -19,7 +19,7 @@ full-data MLTR and a converged **L-BFGS-B** reference.
   gradient and curvature cancel exactly as in OSEM,
 - how to combine SVRG with the MLTR diagonal preconditioner,
 - how to compare the convergence of subset and full-data algorithms per
-  epoch.
+  data pass.
 
 **Prerequisites:**
 :ref:`sphx_glr_auto_examples_05_transmission_00_mltr_sps.py`
@@ -31,7 +31,7 @@ full-data MLTR and a converged **L-BFGS-B** reference.
 
 .. note::
 
-    Because of its run time (80 epochs each for MLTR, OS-MLTR and SVRG,
+    Because of its run time (80 data passes each for MLTR, OS-MLTR and SVRG,
     and up to 500 L-BFGS-B iterations), this example is **not executed** in the
     documentation build: the figures are not rendered on this page.
     Download it and run it locally to see the results.
@@ -71,12 +71,14 @@ xp, dev = suggest_array_backend_and_device()
 # 1. Simulation and reconstruction settings
 # -----------------------------------------
 #
-# MLTR, OS-MLTR and SVRG run ``num_epochs`` epochs.  An **epoch** is one full
-# MLTR iteration or one cycle through all ``num_subsets`` subsets.
+# MLTR and OS-MLTR run ``num_epochs`` epochs.  An **epoch** is one full
+# MLTR iteration or one cycle through all ``num_subsets`` subsets, and costs
+# one data pass.  SVRG gets the same budget of data passes (its epochs cost
+# 1.5 passes on average, see section 7).
 # L-BFGS-B runs ``num_lbfgs`` iterations to provide the reference solution.
 # The data are simulated as in the previous example.
 
-num_epochs = 80  # epochs for MLTR and the subset algorithms
+num_epochs = 80  # epochs of MLTR and OS-MLTR = budget of data passes
 num_subsets = 28  # number of ordered view subsets (divides the 168 views evenly)
 num_lbfgs = 500  # max. L-BFGS-B iterations for the reference solution
 blank_counts = 500.0  # blank scan counts per LOR
@@ -234,6 +236,22 @@ def subset_grad(mu: Array, k: int) -> Array:
     return subset_proj[k].adjoint(grad_sino)
 
 
+def anchor_terms(mu: Array) -> tuple[list[Array], Array, Array]:
+    """Subset gradients of L, their sum and the MLTR curvature denominator.
+
+    One loop over the subsets: every subset is forward projected once and
+    back projected twice, which costs about as much as one MLTR iteration.
+    """
+    grads, denom = [], xp.zeros_like(mu)
+    for k in range(num_subsets):
+        _, grad_sino, curv_sino = poisson_transmission_terms(
+            subset_proj[k](mu), b_k[k], s_k[k], y_k[k]
+        )
+        grads.append(subset_proj[k].adjoint(grad_sino))
+        denom = denom + subset_proj[k].adjoint(Pk1[k] * curv_sino)
+    return grads, sum(grads[1:], grads[0]), denom
+
+
 # %%
 # 5. MLTR (full-data baseline)
 # ----------------------------
@@ -247,6 +265,7 @@ def subset_grad(mu: Array, k: int) -> Array:
 
 mu = xp.zeros(proj.in_shape, dtype=xp.float32, device=dev)
 cost: dict[str, np.ndarray] = {}
+passes: dict[str, np.ndarray] = {}
 mu_final: dict[str, Array] = {}
 
 cost_epoch = [neg_logL(mu)]
@@ -257,6 +276,7 @@ for ep in range(num_epochs):
     cost_epoch.append(neg_logL(mu))
 print()
 cost["MLTR"] = np.asarray(cost_epoch)
+passes["MLTR"] = np.arange(num_epochs + 1)
 mu_final["MLTR"] = mu
 
 # %%
@@ -292,6 +312,7 @@ for ep in range(num_epochs):
     cost_epoch.append(neg_logL(mu))
 print()
 cost["OS-MLTR"] = np.asarray(cost_epoch)
+passes["OS-MLTR"] = np.arange(num_epochs + 1)
 mu_final["OS-MLTR"] = mu
 
 # %%
@@ -316,31 +337,35 @@ mu_final["OS-MLTR"] = mu
 # convergence proofs.)
 #
 # .. note::
-#     An anchor epoch costs about three data passes (the :math:`m` subset
-#     gradients at the anchor, the full gradient and MLTR curvature for the
-#     preconditioner, and the :math:`m` subset steps), the other epochs one,
-#     i.e. about two data passes per SVRG epoch on average.  The epoch axis
-#     of the convergence plot below therefore understates the computational
-#     cost of SVRG by about a factor of two compared to MLTR / OS-MLTR.
+#     An anchor epoch costs about two data passes (one for the subset
+#     gradients and the MLTR curvature at the anchor, ``anchor_terms``, and one
+#     for the :math:`m` subset steps), the other epochs one, i.e. 1.5 data
+#     passes per SVRG epoch on average.  SVRG is therefore run for the same
+#     budget of ``num_epochs`` data passes as MLTR and OS-MLTR, i.e. for about
+#     two thirds as many epochs, and the convergence plot below shows the cost
+#     against data passes.
 
 rng = np.random.default_rng(1)
 mu = xp.zeros(proj.in_shape, dtype=xp.float32, device=dev)
 cost_epoch = [neg_logL(mu)]
-for ep in range(num_epochs):
-    print(f"SVRG       epoch {ep + 1:03}/{num_epochs:03}", end="\r")
+passes_svrg = [0]
+ep = 0
+while passes_svrg[-1] < num_epochs:
+    print(f"SVRG       data pass {passes_svrg[-1] + 1:03}/{num_epochs:03}", end="\r")
 
     if ep % 2 == 0:
-        anchor = mu
-        g_full, denom_full = full_grad_and_curv(anchor)
-        gk_anchor = [subset_grad(anchor, k) for k in range(num_subsets)]
+        gk_anchor, g_full, denom_full = anchor_terms(mu)
         precond = _safe_ratio(xp.ones_like(mu), denom_full)  # MLTR diagonal
 
     for k in rng.permutation(num_subsets):
         g_vr = g_full + num_subsets * (subset_grad(mu, k) - gk_anchor[k])
         mu = xp.clip(mu + precond * g_vr, 0, None)
     cost_epoch.append(neg_logL(mu))
+    passes_svrg.append(passes_svrg[-1] + (2 if ep % 2 == 0 else 1))
+    ep += 1
 print()
 cost["SVRG"] = np.asarray(cost_epoch)
+passes["SVRG"] = np.asarray(passes_svrg)
 mu_final["SVRG"] = mu
 
 # %%
@@ -380,18 +405,20 @@ mu_final["L-BFGS-B"] = xp.asarray(
     res.x.reshape(proj.in_shape), dtype=xp.float32, device=dev
 )
 cost["L-BFGS-B"] = np.asarray(cost_lbfgs)
+passes["L-BFGS-B"] = np.arange(1, len(cost_lbfgs) + 1)
 L_ref = float(res.fun)  # converged reference -L
 print(f"L-BFGS-B reference: -L = {L_ref:.2f}")
 
 for name in ("MLTR", "OS-MLTR", "SVRG"):
-    print(f"{name:8}: -L after {num_epochs} epochs = {cost[name][-1]:.2f}")
+    print(f"{name:8}: -L after {passes[name][-1]} data passes = {cost[name][-1]:.2f}")
 
 # %%
 # 9. Convergence and line profiles
 # --------------------------------
 #
-# The left panel shows the cost :math:`-L(\mu)` per epoch (per function
-# evaluation for L-BFGS-B), zoomed to the range below the MLTR value after
+# The left panel shows the cost :math:`-L(\mu)` against the number of data
+# passes (one function evaluation of L-BFGS-B, with one forward and one back
+# projection, counts as one pass), zoomed to the range below the MLTR value after
 # ``num_epochs // 2`` epochs.  The right panel compares profiles along
 # :math:`x_0` through the centre of the final images with the ground truth.
 
@@ -404,9 +431,9 @@ x0_mm = (np.arange(img_shape[0]) - (img_shape[0] - 1) / 2) * voxel_size[0]
 
 fig, ax = plt.subplots(1, 2, figsize=(10, 4.2), layout="constrained")
 for name in algo_names:
-    ax[0].plot(cost[name], label=name)
+    ax[0].plot(passes[name], cost[name], label=name)
 ax[0].set_ylim(cost_min, cost_max)
-ax[0].set_xlabel("epoch (MLTR, subset methods) / function evaluation (L-BFGS-B)")
+ax[0].set_xlabel("data passes")
 ax[0].set_ylabel(r"$-L(\mu)$")
 ax[0].set_title("Convergence")
 ax[0].grid(ls=":")
@@ -430,8 +457,8 @@ ax[1].legend(loc="upper center", bbox_to_anchor=(0.5, -0.17), ncols=3)
 fig.show()
 
 # %%
-# OS-MLTR and SVRG reach in a few epochs what full MLTR needs many more
-# epochs for -- roughly a ``num_subsets``-fold per-epoch speed-up.  With many
+# OS-MLTR and SVRG reach in a few data passes what full MLTR needs many more
+# passes for -- roughly a ``num_subsets``-fold speed-up.  With many
 # subsets, however, OS-MLTR has no convergence guarantee: it approaches a
 # subset-dependent limit cycle and its cost stalls (or rises) above the
 # optimum, whereas the variance-reduced SVRG remains stable and keeps
@@ -475,7 +502,7 @@ fig2.show()
 # %%
 # The OS-MLTR, SVRG and L-BFGS-B images are visually almost identical and
 # contain the noise of the unregularised maximum-likelihood solution; the
-# MLTR image after the same number of epochs is less converged.  The next
+# MLTR image after the same number of data passes is less converged.  The next
 # example adds a prior to suppress the noise.
 
 # %%
@@ -483,12 +510,12 @@ fig2.show()
 # -------
 #
 # - Splitting the views into :math:`m` subsets accelerates MLTR by roughly a
-#   factor :math:`m` per epoch; in OS-MLTR the :math:`1/m` factors of the
+#   factor :math:`m` per data pass; in OS-MLTR the :math:`1/m` factors of the
 #   subset gradient and curvature cancel, as in OSEM.
 # - OS-MLTR does not converge but approaches a subset-dependent limit cycle.
-# - SVRG with the MLTR diagonal preconditioner at the anchor is as fast per
-#   epoch and keeps approaching the maximum-likelihood solution, at about
-#   two data passes per epoch.
+# - SVRG with the MLTR diagonal preconditioner at the anchor keeps
+#   approaching the maximum-likelihood solution, at 1.5 data passes per
+#   epoch on average.
 # - L-BFGS-B on the full data provides a converged reference solution.
 #
 # .. seealso::

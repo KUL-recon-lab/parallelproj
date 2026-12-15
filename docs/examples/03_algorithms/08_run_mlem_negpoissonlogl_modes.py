@@ -18,7 +18,8 @@ construct such a mismatch in a 1D toy problem and run MLEM in both modes.
 - how a truncated kernel in the reconstruction model can produce bins with
   counts but zero expectation,
 - how the exact mode then breaks MLEM with infinite / NaN values (silently
-  on cupy / torch), while the default mode runs unharmed.
+  on cupy / torch), while the default mode runs unharmed, also from a
+  uniform start image.
 
 **Prerequisites:**
 :ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py`
@@ -248,6 +249,56 @@ print(f"eps mode: recon peak {float(xp.max(x)):.5g} (true amplitude {amp:.5g})")
 # %%
 # After 500 updates all voxels are finite, and the peak of the reconstruction
 # agrees with the true amplitude to better than 0.01 %.
+
+# %%
+# 7. Default mode from a uniform start image
+# ------------------------------------------
+#
+# The run above starts at the true image, a single non-zero voxel.  MLEM
+# updates are multiplicative, so all other voxels stay at zero and the test
+# is a mild one.  A uniform start image is the realistic case: every voxel
+# can change, and the problem bins pull activity towards the tails.
+
+num_iter_flat = 5000
+x = xp.full(
+    x_true.shape,
+    float(xp.sum(y)) / float(xp.sum(sens)) / n,
+    dtype=xp.float32,
+    device=dev,
+)
+for it in range(num_iter_flat):
+    x = x - x / sens * obj_eps.gradient(x)  # EM-preconditioned GD step
+
+x_flat = to_numpy_array(x)
+print(
+    f"eps mode, uniform start: all voxels finite after {num_iter_flat} MLEM "
+    f"updates: {bool(np.all(np.isfinite(x_flat)))}"
+)
+print(
+    f"eps mode, uniform start: recon peak {x_flat.max():.5g}, "
+    f"sum {x_flat.sum():.5g} (true amplitude {amp:.5g})"
+)
+
+fig, ax = plt.subplots(figsize=(6, 4), layout="constrained")
+ax.plot(i, to_numpy_array(x_true), "x", ms=6, label="true image")
+ax.plot(i, x_flat, ".", ms=7, label=f"MLEM, uniform start, {num_iter_flat} updates")
+ax.set_yscale("symlog", linthresh=1.0)
+ax.set_xlabel("pixel index")
+ax.set_ylabel("image value")
+ax.set_title('MLEM in the default ("safe epsilon") mode')
+ax.grid(ls=":")
+ax.legend(fontsize="small")
+fig.show()
+
+# %%
+# All voxels stay finite and the total activity is preserved.  The peak
+# reaches the true amplitude to about 1 %: MLEM needs many updates to
+# concentrate a uniform image in one voxel, and about :math:`10^6` (of
+# :math:`3 \cdot 10^8`) is still left in each of its two neighbours.  In
+# addition, about :math:`10^4` appears in two voxels 7 pixels from the
+# centre.  They explain the counts in the problem bins, which the truncated
+# reconstruction model cannot describe with the central voxel -- a
+# consequence of the model mismatch, not of the epsilon.
 
 # %%
 # Summary

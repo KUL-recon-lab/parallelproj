@@ -261,18 +261,28 @@ def _safe_ratio(num: Array, denom: Array) -> Array:
     return xp.where(ok, num / denom_safe, xp.zeros_like(num))
 
 
-def full_grad_and_curv(mu: Array) -> tuple[Array, Array]:
-    """Full-data gradient of L and the MLTR curvature denominator."""
-    _, grad_sino, curv_sino = poisson_transmission_terms(proj(mu), b, s, y)
-    return proj.adjoint(grad_sino), proj.adjoint(P1 * curv_sino)
-
-
 def subset_grad(mu: Array, k: int) -> Array:
     """Gradient of the subset log-likelihood L_k (no 1/m scaling)."""
     _, grad_sino, _ = poisson_transmission_terms(
         subset_proj[k](mu), b_k[k], s_k[k], y_k[k]
     )
     return subset_proj[k].adjoint(grad_sino)
+
+
+def anchor_terms(mu: Array) -> tuple[list[Array], Array, Array]:
+    """Subset gradients of L, their sum and the MLTR curvature denominator.
+
+    One loop over the subsets: every subset is forward projected once and
+    back projected twice, which costs about as much as one MLTR iteration.
+    """
+    grads, denom = [], xp.zeros_like(mu)
+    for k in range(num_subsets):
+        _, grad_sino, curv_sino = poisson_transmission_terms(
+            subset_proj[k](mu), b_k[k], s_k[k], y_k[k]
+        )
+        grads.append(subset_proj[k].adjoint(grad_sino))
+        denom = denom + subset_proj[k].adjoint(Pk1[k] * curv_sino)
+    return grads, sum(grads[1:], grads[0]), denom
 
 
 # %%
@@ -321,6 +331,7 @@ def subset_grad(mu: Array, k: int) -> Array:
 # to the full penalty.  All algorithms start from :math:`\mu = 0`.
 
 cost: dict[str, np.ndarray] = {}
+passes: dict[str, np.ndarray] = {}
 mu_final: dict[str, Array] = {}
 
 mu = xp.zeros(proj.in_shape, dtype=xp.float32, device=dev)
@@ -339,6 +350,7 @@ for ep in range(num_epochs):
     c.append(penalised_cost(mu))
 print()
 cost["OS-MLTR"] = np.asarray(c)
+passes["OS-MLTR"] = np.arange(num_epochs + 1)
 mu_final["OS-MLTR"] = mu
 
 # %%
@@ -354,23 +366,24 @@ mu_final["OS-MLTR"] = mu
 #
 # .. note::
 #     Each OS-MLTR epoch is one full data pass.  An SVRG anchor epoch costs
-#     about three (the subset gradients at the anchor, the full gradient and
-#     curvature for the preconditioner, and the subset sweep), the other
-#     epochs one, i.e. about two on average, so the epoch axis understates
-#     SVRG's cost by about a factor of two.
+#     about two (one for the subset gradients and the curvature at the
+#     anchor, ``anchor_terms``, and one for the subset sweep), the other
+#     epochs one, i.e. 1.5 on average.  SVRG is therefore run for the same
+#     budget of ``num_epochs`` data passes as OS-MLTR, and the convergence
+#     plot below shows the objective against data passes.
 
 rng = np.random.default_rng(1)
 mu = xp.zeros(proj.in_shape, dtype=xp.float32, device=dev)
 c = [penalised_cost(mu)]
-for ep in range(num_epochs):
-    print(f"SVRG       epoch {ep + 1:03}/{num_epochs:03}", end="\r")
+passes_svrg = [0]
+ep = 0
+while passes_svrg[-1] < num_epochs:
+    print(f"SVRG       data pass {passes_svrg[-1] + 1:03}/{num_epochs:03}", end="\r")
 
     if ep % 2 == 0:
-        anchor = mu
-        g_full, denom_full = full_grad_and_curv(anchor)
-        gk_anchor = [subset_grad(anchor, k) for k in range(num_subsets)]
+        gk_anchor, g_full, denom_full = anchor_terms(mu)
         precond = _safe_ratio(
-            xp.ones_like(mu), denom_full + reg.separable_majorizer_curvature(anchor)
+            xp.ones_like(mu), denom_full + reg.separable_majorizer_curvature(mu)
         )
 
     for k in rng.permutation(num_subsets):
@@ -378,8 +391,11 @@ for ep in range(num_epochs):
         g_data = g_full + num_subsets * (subset_grad(mu, k) - gk_anchor[k])
         mu = xp.clip(mu + precond * (g_data - reg.gradient(mu)), 0, None)
     c.append(penalised_cost(mu))
+    passes_svrg.append(passes_svrg[-1] + (2 if ep % 2 == 0 else 1))
+    ep += 1
 print()
 cost["SVRG"] = np.asarray(c)
+passes["SVRG"] = np.asarray(passes_svrg)
 mu_final["SVRG"] = mu
 
 # %%
@@ -418,28 +434,30 @@ mu_final["L-BFGS-B"] = xp.asarray(
     res.x.reshape(proj.in_shape), dtype=xp.float32, device=dev
 )
 cost["L-BFGS-B"] = np.asarray(cost_lbfgs)
+passes["L-BFGS-B"] = np.arange(1, len(cost_lbfgs) + 1)
 phi_ref = float(res.fun)  # converged reference penalised cost
 print(f"L-BFGS-B reference: Phi = {phi_ref:.2f}")
 
 for name in ("OS-MLTR", "SVRG"):
-    print(f"{name:8}: Phi after {num_epochs} epochs = {cost[name][-1]:.2f}")
+    print(f"{name:8}: Phi after {passes[name][-1]} data passes = {cost[name][-1]:.2f}")
 
 # %%
 # 10. Convergence and profiles
 # ----------------------------
 #
-# Left: the penalised objective :math:`\Phi` per epoch (subset algorithms)
-# or per function evaluation (L-BFGS-B), zoomed in on the final values.
+# Left: the penalised objective :math:`\Phi` against the number of data
+# passes (one function evaluation of L-BFGS-B counts as one pass), zoomed in
+# on the final values.
 # Right: a profile along ``x0`` through the centre of the central slice.
 
 c_min = min(float(curve.min()) for curve in cost.values())
-c_max = float(cost["SVRG"][4])
+c_max = float(cost["SVRG"][3])  # after 5 data passes
 
 fig, axs = plt.subplots(1, 2, figsize=(10, 4.2), layout="constrained")
 for name in ("OS-MLTR", "SVRG", "L-BFGS-B"):
-    axs[0].plot(cost[name], label=name)
+    axs[0].plot(passes[name], cost[name], label=name)
 axs[0].set_ylim(c_min, c_max)
-axs[0].set_xlabel("epoch (subset methods) / function evaluation (L-BFGS-B)")
+axs[0].set_xlabel("data passes")
 axs[0].set_ylabel(r"$\Phi(\mu) = -L(\mu) + \beta R(\mu)$")
 axs[0].set_title("Convergence of the penalised objective")
 axs[0].grid(ls=":")
@@ -460,11 +478,11 @@ fig.show()
 
 # %%
 # All three algorithms minimise the same objective :math:`\Phi`.  OS-MLTR
-# decreases it fastest in the first epochs, but then levels off: like OSEM,
+# decreases it fastest in the first data passes, but then levels off: like OSEM,
 # it does not converge to the minimiser (it approaches a subset-dependent
-# limit cycle).  SVRG overtakes it after about five epochs (keep in mind
-# that an SVRG epoch costs about two data passes) and ends closer to the
-# L-BFGS-B value.  The differences are tiny compared with the total
+# limit cycle).  SVRG starts more slowly (its first epoch from
+# :math:`\mu = 0` costs two data passes), overtakes OS-MLTR after about
+# eight data passes and ends closer to the L-BFGS-B value.  The differences are tiny compared with the total
 # objective (note the offset of the y axis), and the three profiles are
 # almost identical: they follow the jumps at the inserts (edges of up to
 # 4 :math:`\delta`) and fluctuate only mildly in the uniform water
