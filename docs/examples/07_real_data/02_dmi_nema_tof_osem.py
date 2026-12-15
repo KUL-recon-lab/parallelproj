@@ -291,6 +291,8 @@ fig, _, _ = show_vol_cuts(
     x_epochs,
     voxel_size=voxel_size,
     axis_labels=("epoch", "x0", "x1", "x2"),
+    vmin=0,
+    vmax=4.5,
     post_filter=True,
 )
 plt.show()
