@@ -30,7 +30,9 @@ randoms).
 
 - how to set up the sinogram projector of a real TOF scanner,
 - how the vendor's correction sinograms enter the forward model,
-- how to run OSEM on real TOF sinogram data.
+- how to run OSEM on real TOF sinogram data,
+- how to check the forward model by comparing its expectation with the
+  measured prompts.
 
 **Prerequisites:**
 :ref:`sphx_glr_auto_examples_03_algorithms_00_run_mlem_osem.py` (MLEM and
@@ -295,4 +297,70 @@ fig, _, _ = show_vol_cuts(
     vmax=4.5,
     post_filter=True,
 )
+
+# %%
+# 8. Data against model
+# ---------------------
+#
+# Errors of the forward model (normalisation, attenuation, scatter, randoms)
+# show up as structure in the difference between the prompts :math:`y` and
+# the expectation :math:`\bar y = A x + s` of the reconstructed image.  A
+# single TOF bin has too few counts for that, so we look at sums: over the
+# views of the first subset, for the central TOF bin (top) and for the sum
+# over all TOF bins (bottom, the non-TOF data).
+#
+# - Left: prompts and expectation, summed over views and planes, against the
+#   radial bin.
+# - Middle: their relative difference.
+# - Right: the difference summed over the views in units of its noise,
+#   :math:`(\sum y - \sum \bar y) / \sqrt{\sum \bar y}`, for every radial
+#   bin and plane.  For a correct model this is noise with standard
+#   deviation 1; structure and values well above 3 are not noise.
+#
+# See :ref:`sphx_glr_auto_examples_07_real_data_00_petric_data.py` for typical
+# patterns of the residuals and their causes.
+
+sl = subset_slices[0]
+y_sub = xp.astype(prompts[sl], xp.float32)
+ybar_sub = subset_ops[0](x) + contamination[sl]
+
+i_tof = proj.tof_parameters.num_tofbins // 2
+comparisons = {
+    "central TOF bin": (y_sub[..., i_tof], ybar_sub[..., i_tof]),
+    "sum over the TOF bins": (xp.sum(y_sub, axis=-1), xp.sum(ybar_sub, axis=-1)),
+}
+
+fig2, ax = plt.subplots(2, 3, figsize=(15, 8), layout="constrained")
+for row, (label, sinos) in enumerate(comparisons.items()):
+    # sum over the views of the subset: (radial bin, plane)
+    y_rp, ybar_rp = [to_numpy_array(xp.sum(s, axis=1)).astype(np.float64) for s in sinos]
+    y_r, ybar_r = y_rp.sum(axis=1), ybar_rp.sum(axis=1)
+
+    ax[row, 0].plot(y_r, label="prompts")
+    ax[row, 0].plot(ybar_r, "--", label="expectation")
+    ax[row, 0].set_ylabel("counts")
+    ax[row, 0].set_title(f"{label}: sum over views and planes")
+    ax[row, 0].legend()
+
+    ax[row, 1].plot(100 * (y_r - ybar_r) / ybar_r)
+    ax[row, 1].axhline(0, color="k", lw=0.5)
+    ax[row, 1].set_ylabel("(prompts - expectation) / expectation (%)")
+    ax[row, 1].set_title(f"{label}: relative difference")
+
+    im = ax[row, 2].imshow(
+        ((y_rp - ybar_rp) / np.sqrt(ybar_rp)).T,
+        aspect="auto",
+        cmap="seismic",
+        vmin=-4,
+        vmax=4,
+        interpolation="none",
+    )
+    ax[row, 2].set_ylabel("plane")
+    ax[row, 2].set_title(f"{label}: difference / noise std, sum over views")
+    fig2.colorbar(im, ax=ax[row, 2])
+    for a in ax[row]:
+        a.set_xlabel("radial bin")
+        a.grid(ls=":")
+    ax[row, 2].grid(False)
+
 plt.show()
