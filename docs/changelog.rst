@@ -4,8 +4,8 @@ Changelog
 3.x
 ---
 
-3.0.0 (unreleased)
-^^^^^^^^^^^^^^^^^^
+3.0.0 (Dec 15, 2026)
+^^^^^^^^^^^^^^^^^^^^
 
 Highlights: ``pip install "parallelproj[cpu|cuda12|cuda13]"``; tabulated
 (non-Gaussian) and per-LOR TOF kernels; STIR Interfile images and projection
