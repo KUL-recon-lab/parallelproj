@@ -66,6 +66,33 @@ def test_show_vol_cuts_headless() -> None:
 
 
 @pytest.mark.parametrize("ndim", [3, 4])
+def test_show_vol_cuts_post_filter(ndim) -> None:
+    """FWHM text box: filters the three spatial axes of the shown volume."""
+    from scipy.ndimage import gaussian_filter
+
+    vol = np.zeros((2, 9, 9, 7)[4 - ndim :], dtype=np.float32)
+    vol[..., 4, 4, 3] = 1.0
+    voxel_size = (2.0, 2.0, 4.0)
+    fig, _, widgets = ex.show_vol_cuts(
+        vol, voxel_size=voxel_size, interactive=True, post_filter=True
+    )
+    try:
+        # panel 2: transaxial cut (x0, x1) at the central x2 (and first leading index)
+        im = [ax for ax in fig.axes if ax.images][2].images[0]
+        np.testing.assert_array_equal(np.asarray(im.get_array()), vol[..., 3].reshape(-1, 9, 9)[0].T)
+        widgets["tb_fwhm"].set_val("6")
+        sigma = [6.0 / (2.3548 * d) for d in voxel_size]
+        ref = gaussian_filter(vol, ([0.0] if ndim == 4 else []) + sigma)
+        np.testing.assert_allclose(
+            np.asarray(im.get_array()), ref[..., 3].reshape(-1, 9, 9)[0].T, rtol=1e-6
+        )
+        widgets["tb_fwhm"].set_val("0")
+        np.testing.assert_array_equal(np.asarray(im.get_array()), vol[..., 3].reshape(-1, 9, 9)[0].T)
+    finally:
+        plt.close(fig)
+
+
+@pytest.mark.parametrize("ndim", [3, 4])
 def test_show_vol_cuts_static(ndim, monkeypatch) -> None:
     """Non-interactive backend (as in the docs build): static cuts, no widgets."""
     shape = (8, 8, 4) if ndim == 3 else (3, 8, 8, 4)

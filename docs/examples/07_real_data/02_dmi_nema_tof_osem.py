@@ -67,6 +67,7 @@ import numpy as np
 import torch
 from scipy.io import loadmat
 
+import parallelproj.functions
 import parallelproj.operators
 import parallelproj.pet_lors
 import parallelproj.projectors
@@ -104,7 +105,7 @@ voxel_size = (2.0, 2.0, 2.78)  # mm
 num_epochs = 4
 num_subsets = 34
 
-fwhm_mm = 3.5  # FWHM of the image-based Gaussian resolution model
+fwhm_mm = 4.0  # FWHM of the image-based Gaussian resolution model
 
 # %%
 # 2. Scanner and projector
@@ -203,7 +204,7 @@ else:
 
 res_model = parallelproj.operators.GaussianFilterOperator(
     proj.in_shape,
-    sigma=[fwhm_mm / (2.35 * float(vs)) for vs in proj.voxel_size],
+    sigma=[fwhm_mm / (2.355 * float(vs)) for vs in proj.voxel_size],
 )
 
 subset_views, subset_slices = lor_desc.get_distributed_views_and_slices(
@@ -244,15 +245,21 @@ for k, op in enumerate(subset_ops):
 # 6. OSEM
 # -------
 #
-# The OSEM update of subset :math:`k` with the prompts :math:`y_k` and the
-# contamination :math:`s_k`, in the cylindrical field of view of the scanner:
+# With the negative Poisson log-likelihood :math:`D_k(x)` of subset
+# :math:`k` (:class:`.NegPoissonLogL` of the prompts :math:`y_k`, as a
+# function of the expectation :math:`A_k x + s_k`), the OSEM update is a
+# preconditioned gradient step, restricted to the cylindrical field of view
+# of the scanner:
 #
 # .. math::
 #
-#     x^+ = \frac{x}{S_k} A_k^T \frac{y_k}{A_k x + s_k} .
+#     x^+ = x - \frac{x}{S_k} \nabla D_k(x) .
 #
-# The prompts stay 8-bit integers and are converted to floating point subset
-# by subset, which saves 16 GB of memory.
+# The randoms are positive in every bin, and so is the expectation: the
+# exact log-likelihood can be used (``exact=True``).  The subset objectives
+# are created on the fly: :class:`.NegPoissonLogL` stores its data as
+# floating point numbers, which for all subsets at once would need 20 GB
+# more memory than the 8-bit prompts.
 
 fov = proj.fov_mask()
 x = xp.astype(fov, xp.float32)
@@ -261,10 +268,13 @@ x_epochs = np.zeros((num_epochs,) + img_shape, dtype=np.float32)
 for i in range(num_epochs):
     for k, sl in enumerate(subset_slices):
         print(f"OSEM epoch {i + 1} / {num_epochs}, subset {k + 1:02} / {num_subsets}", end="\r")
-        ybar = subset_ops[k](x) + contamination[sl]
-        ratio = xp.where(ybar > 0, xp.astype(prompts[sl], xp.float32) / ybar, 0.0)
-        update = xp.where(fov & (subset_sens[k] > 0), subset_ops[k].adjoint(ratio) / subset_sens[k], 0.0)
-        x = x * update
+        subset_objective = parallelproj.functions.C2AffineObjective(
+            parallelproj.functions.NegPoissonLogL(prompts[sl], exact=True),
+            subset_ops[k],
+            contamination[sl],
+        )
+        step = xp.where(fov & (subset_sens[k] > 0), x / subset_sens[k], 0.0)
+        x = xp.clip(x - step * subset_objective.gradient(x), 0, None)
     x_epochs[i] = to_numpy_array(x)
 print()
 
@@ -272,8 +282,15 @@ print()
 # 7. Result
 # ---------
 #
-# Cuts through the image after every epoch (first slider: epoch).  The image
-# units are arbitrary: the calibration factor of the scanner is not applied.
+# Cuts through the image after every epoch (first slider: epoch).  In the
+# interactive viewer, the text box "FWHM" applies an isotropic Gaussian post
+# filter with the given FWHM in mm (0: no filter).  The image units are
+# arbitrary: the calibration factor of the scanner is not applied.
 
-fig, _, _ = show_vol_cuts(x_epochs, voxel_size=voxel_size, axis_labels=("epoch", "x0", "x1", "x2"))
+fig, _, _ = show_vol_cuts(
+    x_epochs,
+    voxel_size=voxel_size,
+    axis_labels=("epoch", "x0", "x1", "x2"),
+    post_filter=True,
+)
 plt.show()
