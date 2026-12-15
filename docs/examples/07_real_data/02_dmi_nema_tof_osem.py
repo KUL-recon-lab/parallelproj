@@ -41,14 +41,14 @@ OSEM with simulated data).
     This example needs the data and is **not run** when the documentation is
     built.  Download ``acq1.zip`` (27 GB) from the `Zenodo record
     <https://zenodo.org/records/24021775>`_, unpack it, and set ``data_dir``
-    below to the unpacked folder (or the environment variable
-    ``PARALLELPROJ_DMI_DATADIR``).  The files are searched in all its
-    subfolders.
+    below to the unpacked folder ``acq1`` (or the environment variable
+    ``PARALLELPROJ_DMI_DATADIR``).  Only its subfolder
+    ``ge_correction_sinograms`` (19 GB) is used.
 
     The TOF sinograms are big (:math:`4.1 \\cdot 10^9` bins): the example
     needs about 25 GB of memory and runs on a GPU with at least 32 GB,
     otherwise on the CPU (slow).  It needs ``h5py`` and ``torch``.  The
-    first run converts the vendor's files to ``.npy`` files in ``data_dir``
+    first run converts the vendor's files to ``.npy`` files in that subfolder
     (about 21 GB), which are much faster to read in later runs.
 """
 
@@ -77,6 +77,15 @@ from parallelproj._examples_utils import show_vol_cuts
 # the unpacked acq1.zip: the environment variable PARALLELPROJ_DMI_DATADIR if
 # it is set, otherwise the default below (adapt it to your download)
 data_dir = Path(os.environ.get("PARALLELPROJ_DMI_DATADIR", "data/acq1"))
+
+# the emission and correction sinograms
+sino_dir = data_dir / "ge_correction_sinograms"
+if not (sino_dir / "tofPrompts_f1b1.mat").exists():
+    raise FileNotFoundError(
+        f"no sinograms in '{sino_dir}'.  Download and unpack acq1.zip from "
+        "https://zenodo.org/records/24021775 and set data_dir (or the environment "
+        "variable PARALLELPROJ_DMI_DATADIR) to the unpacked folder acq1."
+    )
 
 # GPU if it has enough memory for the TOF sinograms, otherwise CPU
 if torch.cuda.is_available() and torch.cuda.mem_get_info()[1] >= 32e9:
@@ -121,36 +130,24 @@ print(f"TOF sinogram shape {proj.out_shape}")
 # and cached as ``.npy`` files.
 
 
-def data_file(name: str) -> Path:
-    """path of the file ``name`` in ``data_dir`` or one of its subfolders"""
-    matches = sorted(data_dir.rglob(name))
-    if not matches:
-        raise FileNotFoundError(
-            f"{name} not found in '{data_dir}'.  Download and unpack acq1.zip from "
-            "https://zenodo.org/records/24021775 and set data_dir (or the "
-            "environment variable PARALLELPROJ_DMI_DATADIR) to the unpacked folder."
-        )
-    return matches[0]
-
-
 def load_mat_sinogram(name: str) -> Array:
     """non-TOF sinogram of an (old format) MATLAB file, axes (radial, view, plane)"""
     print(f"reading {name}")
-    sino = np.ascontiguousarray(np.swapaxes(loadmat(data_file(name))["data"], 1, 2))
+    sino = np.ascontiguousarray(np.swapaxes(loadmat(sino_dir / name)["data"], 1, 2))
     return xp.asarray(sino, device=dev)
 
 
 # %%
 # **TOF prompts**, stored view by view.
 
-prompts_cache = data_dir / "tofPrompts_f1b1.npy"
+prompts_cache = sino_dir / "tofPrompts_f1b1.npy"
 
 if prompts_cache.exists():
     prompts_np = np.load(prompts_cache)
 else:
     print("reading tofPrompts_f1b1.mat")
     prompts_np = np.zeros(proj.out_shape, dtype=np.int8)
-    with h5py.File(data_file("tofPrompts_f1b1.mat"), "r") as f:
+    with h5py.File(sino_dir / "tofPrompts_f1b1.mat", "r") as f:
         for i in range(lor_desc.num_views):
             prompts_np[:, i, :, :] = f[f"view{i + 1}"][:].T
     np.save(prompts_cache, prompts_np)
@@ -163,7 +160,7 @@ print(f"{float(xp.sum(prompts, dtype=xp.float64)):.3g} prompts")
 # **Multiplicative corrections** :math:`m`: attenuation factors times dead
 # time correction over normalisation (non-TOF sinograms).
 
-mult_cache = data_dir / "mult_corrections.npy"
+mult_cache = sino_dir / "mult_corrections.npy"
 
 if mult_cache.exists():
     mult_corrections = xp.asarray(np.load(mult_cache), device=dev)
@@ -179,14 +176,14 @@ else:
 # **Contamination** :math:`s`: the TOF scatter estimate plus the randoms,
 # which are distributed uniformly over the TOF bins.
 
-contam_cache = data_dir / "contaminations_tof.npy"
+contam_cache = sino_dir / "contaminations_tof.npy"
 
 if contam_cache.exists():
     contamination = xp.asarray(np.load(contam_cache), device=dev)
 else:
     randoms = load_mat_sinogram("randoms_f1b1.mat") / proj.tof_parameters.num_tofbins
     print("reading tofScatter_f1b1.mat")
-    with h5py.File(data_file("tofScatter_f1b1.mat"), "r") as f:
+    with h5py.File(sino_dir / "tofScatter_f1b1.mat", "r") as f:
         contamination = xp.asarray(
             np.moveaxis(f["data"], [0, 1, 2, 3], [1, 3, 2, 0]),
             device=dev,
