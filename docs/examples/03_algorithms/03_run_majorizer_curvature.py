@@ -192,13 +192,16 @@ adjoint_ones = A.adjoint(np.ones((n, n)))
 data_fidelity = C2AffineObjective(NegPoissonLogL(y), A, s)
 
 # %%
-# Like in practice, the reconstructions start from a few (10) MLEM iterations.
+# Like in practice, the reconstructions start from a few (10) MLEM iterations,
+# written as EM-preconditioned steps along the built-in gradient.
 # The MLEM image is noisy: isolated hot voxels next to voxels close to 0 --
 # exactly the high local contrasts where the two curvatures differ.
 
 x_mlem = np.full((n, n), float(np.sum(y - s) / np.sum(A(np.ones((n, n))))))
 for _ in range(10):
-    x_mlem = x_mlem * A.adjoint(y / (A(x_mlem) + s)) / adjoint_ones
+    x_mlem = np.clip(
+        x_mlem - (x_mlem / adjoint_ones) * data_fidelity.gradient(x_mlem), 0, None
+    )
 
 # %%
 # The spatially variant weights :math:`w_{jk} = \kappa_j \kappa_k` of

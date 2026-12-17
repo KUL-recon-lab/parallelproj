@@ -30,7 +30,8 @@ The theory is in :doc:`/theory/subset_algorithms`.
 
 **You will learn**
 
-- how to set up subsets of a TOF sinogram and the subset back projections
+- how to set up subsets of a TOF sinogram, their objectives and gradients
+  :math:`\\nabla D_k(x)`, and the subset back projections
   :math:`r^{(k)}(x) = A_k^T (y_k / \\bar y_k(x))`,
 - how to write SVRG with the preconditioner of
   :func:`.diagonal_em_preconditioner` (separable majorizer of the prior, floor)
@@ -73,6 +74,7 @@ from parallelproj._examples_utils import (
     suggest_array_backend_and_device,
 )
 from parallelproj.functions import (
+    C2AffineObjective,
     NegPoissonLogL,
     PairwisePrior,
     RelativeDifferencePotential,
@@ -165,15 +167,19 @@ print(f"{float(xp.sum(y)):.3g} counts")
 # The views are distributed over the subsets (views :math:`k, k + m,
 # \dots`).  Every subset operator :math:`A_k` chains the resolution model, a
 # copy of the projector that projects only the views of the subset, and the
-# attenuation of these views.  The key quantity of all algorithms below is the
-# **subset back projection of the ratio**
+# attenuation of these views.  The key quantities of all algorithms below are
+# the **subset gradient** of the data term and the **subset back projection
+# of the ratio**
 #
 # .. math::
 #
-#     r^{(k)}(x) = A_k^T \frac{y_k}{\bar y_k(x)}, \qquad
-#     \nabla D_k(x) = S_k - r^{(k)}(x), \qquad S_k = A_k^T 1,
+#     \nabla D_k(x) = A_k^T \Bigl(1 - \frac{y_k}{\bar y_k(x)}\Bigr), \qquad
+#     r^{(k)}(x) = A_k^T \frac{y_k}{\bar y_k(x)} = S_k - \nabla D_k(x),
+#     \qquad S_k = A_k^T 1,
 #
-# one subset forward and back projection (:math:`1/m` of a data pass).
+# one subset forward and back projection (:math:`1/m` of a data pass).  The
+# gradient comes from the subset objectives
+# ``C2AffineObjective(NegPoissonLogL(y_k), A_k, s_k)``.
 
 subset_views, subset_slices = lor_desc.get_distributed_views_and_slices(num_subsets, len(proj.out_shape))
 _, subset_slices_att = lor_desc.get_distributed_views_and_slices(num_subsets, 3)
@@ -196,9 +202,24 @@ S = sum(S_k)  # sensitivity image A^T 1
 fov = S > 0
 
 
+# subset objectives D_k(x): negative Poisson log-likelihood of A_k x + s_k.
+# exact=True is fine because s > 0 in every bin, so the expectation is > 0.
+# If it can be 0 in a bin with counts (no or zero contamination), use the
+# default mode NegPoissonLogL(y_k[k]) instead.
+D_k = [
+    C2AffineObjective(NegPoissonLogL(y_k[k], exact=True), A_k[k], s_k[k])
+    for k in range(num_subsets)
+]
+
+
+def subset_gradient(k: int, x: Array) -> Array:
+    """grad D_k(x) = A_k^T (1 - y_k / ybar_k(x))"""
+    return D_k[k].gradient(x)
+
+
 def ratio_backprojection(k: int, x: Array) -> Array:
-    """r^(k)(x) = A_k^T (y_k / ybar_k(x))"""
-    return A_k[k].adjoint(y_k[k] / (A_k[k](x) + s_k[k]))
+    """r^(k)(x) = A_k^T (y_k / ybar_k(x)) = S_k - grad D_k(x)"""
+    return xp.clip(S_k[k] - subset_gradient(k, x), 0, None)
 
 
 # %%
@@ -228,14 +249,11 @@ kappa = kappa / float(xp.sqrt(xp.mean(kappa[x_true > 0] ** 2)))
 # costs no projections, so all algorithms below use its **exact** gradient
 # and majorizer curvature in every update; only the data term is split into
 # subsets.  The objective :math:`\Phi = D + \beta R` (with :math:`D` summed in
-# float64) is evaluated once per epoch, for monitoring only.  It uses the
-# default "safe epsilon" mode of :class:`.NegPoissonLogL`, the updates the
-# exact ratio :math:`y / \bar y`; with :math:`s > 0` the difference is
-# negligible.
+# float64) is evaluated once per epoch, for monitoring only.
 
 neighbours = NeighbourDifference(img_shape, "full", voxel_size=voxel_size, distance_weighting="inverse")
 prior = PairwisePrior(RelativeDifferencePotential(gamma=gamma, eps=eps), neighbourhood=neighbours, kappa=kappa, beta=beta)
-data_fidelity = NegPoissonLogL(y)
+data_fidelity = NegPoissonLogL(y, exact=True)  # s > 0, see section 3
 
 
 def objective(x: Array) -> float:
@@ -277,7 +295,7 @@ def os_map_em(x: Array):
 # -------
 #
 # Every second epoch starts at an **anchor** :math:`\tilde x`: all subset
-# back projections :math:`r^{(k)}(\tilde x)` are computed and stored (one
+# gradients :math:`\nabla D_k(\tilde x)` are computed and stored (one
 # data pass), a full preconditioned gradient step is taken, and the
 # preconditioner
 #
@@ -294,7 +312,7 @@ def os_map_em(x: Array):
 #
 # .. math::
 #
-#     g = \nabla D(\tilde x) - m \bigl(r^{(k)}(x) - r^{(k)}(\tilde x)\bigr)
+#     g = \nabla D(\tilde x) + m \bigl(\nabla D_k(x) - \nabla D_k(\tilde x)\bigr)
 #     + \beta \nabla R(x), \qquad x \leftarrow [x - p \odot g]_+ ,
 #
 # with step size 1.  An epoch with an anchor costs 2 data passes, the others 1,
@@ -306,15 +324,15 @@ def svrg(x: Array, max_passes: int):
     epoch = 0
     while passes[-1] < max_passes:
         if epoch % 2 == 0:
-            r_anchor = [ratio_backprojection(k, x) for k in range(num_subsets)]
-            grad_D_anchor = S - sum(r_anchor)
+            grad_anchor = [subset_gradient(k, x) for k in range(num_subsets)]
+            grad_D_anchor = sum(grad_anchor)
             p = diagonal_em_preconditioner(x, S, prior, mask=fov)
             x = xp.clip(x - p * (grad_D_anchor + prior.gradient(x)), 0, None)
             cost = 2
         else:
             cost = 1
         for k in rng.permutation(num_subsets):
-            g = grad_D_anchor - num_subsets * (ratio_backprojection(k, x) - r_anchor[k]) + prior.gradient(x)
+            g = grad_D_anchor + num_subsets * (subset_gradient(k, x) - grad_anchor[k]) + prior.gradient(x)
             x = xp.clip(x - p * g, 0, None)
         passes.append(passes[-1] + cost)
         obj.append(objective(x))

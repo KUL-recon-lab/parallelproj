@@ -52,6 +52,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from array_api_compat import size
 
+import parallelproj.functions
 import parallelproj.operators
 import parallelproj.pet_lors
 import parallelproj.pet_scanners
@@ -253,7 +254,19 @@ d = xp.asarray(
 # ----------------------
 #
 # A few (sinogram) MLEM iterations provide a warm start for both PDHG and
-# LM-SPDHG.
+# LM-SPDHG.  The MLEM update is written as an EM-preconditioned gradient step,
+# :math:`x^+ = x - \frac{x}{A^T 1} \nabla D(x)`, with the gradient of the
+# data fidelity taken from :class:`.NegPoissonLogL`.
+
+# exact=True (no epsilon) is fine because the contamination is > 0 in every
+# bin, so the expected data are > 0 everywhere.  If the expected data can be 0
+# in a bin with counts (no or zero contamination), use the default
+# NegPoissonLogL(d) ("safe epsilon" mode) instead.
+data_fid = parallelproj.functions.NegPoissonLogL(d, exact=True)
+# the data fidelity as a function of the image, D(x) = f(A x + s)
+data_fid_image = parallelproj.functions.C2AffineObjective(
+    data_fid, pet_lin_op, contamination
+)
 
 x_mlem = xp.ones(pet_lin_op.in_shape, dtype=xp.float32, device=dev)
 # calculate A^T 1
@@ -263,8 +276,8 @@ adjoint_ones = pet_lin_op.adjoint(
 
 for i in range(num_iter_mlem):
     print(f"MLEM iteration {(i + 1):03} / {num_iter_mlem:03}", end="\r")
-    dbar = pet_lin_op(x_mlem) + contamination
-    x_mlem *= pet_lin_op.adjoint(d / dbar) / adjoint_ones
+    grad = data_fid_image.gradient(x_mlem)
+    x_mlem = xp.clip(x_mlem - (x_mlem / adjoint_ones) * grad, 0, None)
 
 # %%
 # 7. Gradient operator and cost function
@@ -333,12 +346,12 @@ def cost_function(img):
 #  :math:`T = \min(T_A, T_G)` pointwise
 #
 # The primal variable is warm-started from the MLEM result, the dual variable
-# of the data term from the current ratio of data and expected data,
-# :math:`y = 1 - d / (A x + s)`, and the dual variable of the gradient with
-# zeros.
+# of the data term from the gradient of the data fidelity with respect to the
+# expected data, :math:`y = 1 - d / (A x + s)` (``data_fid.gradient``), and
+# the dual variable of the gradient with zeros.
 
 x_pdhg = 1.0 * x_mlem
-y = 1 - d / (pet_lin_op(x_pdhg) + contamination)
+y = data_fid.gradient(pet_lin_op(x_pdhg) + contamination)
 
 w = xp.zeros(op_G.out_shape, dtype=xp.float32, device=dev)
 

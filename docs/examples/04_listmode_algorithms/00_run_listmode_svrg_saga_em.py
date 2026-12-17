@@ -38,7 +38,7 @@ the (sinogram) forward model of all possible LORs.
   constant),
 - how to sort the events once to speed up the TOF listmode projections on
   GPUs,
-- how to set up listmode subsets and their ratio back projections,
+- how to set up listmode subsets, their objectives and gradients,
 - how to compute :math:`\\kappa` and the objective from listmode data,
 - that OS-MAP-EM, SVRG and SAGA-EM need no change for listmode data, and
   that listmode SVRG converges like sinogram SVRG.
@@ -250,15 +250,31 @@ A_k = [
 s_k = [xp.full(Ak.out_shape, s_bin, dtype=xp.float32, device=dev) for Ak in A_k]
 
 
+# subset objectives D_k(x): the listmode negative log-likelihood of the events
+# of subset k, with 1 / m of the sensitivity image and of the total expected
+# contamination.  The default (eps = 0, exact log-likelihood) is fine because
+# s > 0 for every event, so the expectation is > 0.  If it can be 0 for an
+# event (no or zero contamination), pass eps > 0.
+D_k = [
+    NegPoissonLogLListmode(A_k[k], S / num_subsets, s_k[k], s_sum / num_subsets)
+    for k in range(num_subsets)
+]
+
+
+def subset_gradient(k: int, x: Array) -> Array:
+    """grad D_k(x) = S / m - A_LM,k^T (1 / ybar_k(x)): every event has one count"""
+    return D_k[k].gradient(x)
+
+
 def ratio_backprojection(k: int, x: Array) -> Array:
-    """r^(k)(x) = A_LM,k^T (1 / ybar_k(x)): every event has one count"""
-    return A_k[k].adjoint(1 / (A_k[k](x) + s_k[k]))
+    """r^(k)(x) = A_LM,k^T (1 / ybar_k(x)) = S / m - grad D_k(x)"""
+    return xp.clip(S / num_subsets - subset_gradient(k, x), 0, None)
 
 
 # %%
 # For comparison, the **sinogram** subsets of the same data (views
-# distributed over the subsets, as in the sinogram example) and their ratio
-# back projections :math:`A_k^T (y_k / \bar y_k)`.
+# distributed over the subsets, as in the sinogram example) and their
+# gradients :math:`A_k^T (1 - y_k / \bar y_k)`.
 
 y_sino = xp.astype(y, xp.float32)
 views, slices = lor_desc.get_distributed_views_and_slices(num_subsets, len(proj.out_shape))
@@ -276,9 +292,20 @@ for k in range(num_subsets):
     )
 
 
-def ratio_backprojection_sino(k: int, x: Array) -> Array:
-    """r^(k)(x) = A_k^T (y_k / ybar_k(x)) for sinogram subset k"""
-    return A_sino_k[k].adjoint(y_sino[slices[k]] / (A_sino_k[k](x) + s_bin))
+# exact=True: the contamination s_bin is > 0 in every bin (see above)
+D_sino_k = [
+    C2AffineObjective(
+        NegPoissonLogL(y_sino[slices[k]], exact=True),
+        A_sino_k[k],
+        xp.full(A_sino_k[k].out_shape, s_bin, dtype=xp.float32, device=dev),
+    )
+    for k in range(num_subsets)
+]
+
+
+def subset_gradient_sino(k: int, x: Array) -> Array:
+    """grad D_k(x) = A_k^T (1 - y_k / ybar_k(x)) for sinogram subset k"""
+    return D_sino_k[k].gradient(x)
 
 
 # %%
@@ -359,10 +386,10 @@ rng = np.random.default_rng(0)
 # 7. The three algorithms
 # -----------------------
 #
-# Identical to the sinogram example, with the listmode
-# ``ratio_backprojection``; the subset sensitivity of OS-MAP-EM is
-# :math:`m S_k = S`.  ``svrg`` takes the ratio back projection as an
-# argument, so that it also runs with the sinogram subsets.
+# Identical to the sinogram example, with the listmode ``subset_gradient``
+# and ``ratio_backprojection``; the subset sensitivity of OS-MAP-EM is
+# :math:`m S_k = S`.  ``svrg`` takes the subset gradient as an argument, so
+# that it also runs with the sinogram subsets.
 
 
 def os_map_em(x: Array):
@@ -375,19 +402,19 @@ def os_map_em(x: Array):
     return x, passes, obj
 
 
-def svrg(x: Array, epochs: int, ratio_backprojection=ratio_backprojection):
+def svrg(x: Array, epochs: int, subset_gradient=subset_gradient):
     passes, obj = [0], [objective(x)]
     for epoch in range(epochs):
-        if epoch % 2 == 0:  # anchor: all subset back projections, full step
-            r_anchor = [ratio_backprojection(k, x) for k in range(num_subsets)]
-            grad_D_anchor = S - sum(r_anchor)
+        if epoch % 2 == 0:  # anchor: all subset gradients, full step
+            grad_anchor = [subset_gradient(k, x) for k in range(num_subsets)]
+            grad_D_anchor = sum(grad_anchor)
             p = diagonal_em_preconditioner(x, S, prior, mask=fov)
             x = xp.clip(x - p * (grad_D_anchor + prior.gradient(x)), 0, None)
             cost = 2
         else:
             cost = 1
         for k in rng.permutation(num_subsets):
-            g = grad_D_anchor - num_subsets * (ratio_backprojection(k, x) - r_anchor[k]) + prior.gradient(x)
+            g = grad_D_anchor + num_subsets * (subset_gradient(k, x) - grad_anchor[k]) + prior.gradient(x)
             x = xp.clip(x - p * g, 0, None)
         passes.append(passes[-1] + cost)
         obj.append(objective(x))
@@ -424,7 +451,7 @@ results = {
     "OS-MAP-EM (LM)": os_map_em(x_init),
     "SVRG (LM)": svrg(x_init, num_epochs),
     "SAGA-EM (LM)": saga_em(x_init, num_epochs),
-    "SVRG (sinogram)": svrg(x_init, num_epochs, ratio_backprojection_sino),
+    "SVRG (sinogram)": svrg(x_init, num_epochs, subset_gradient_sino),
 }
 x_ref, _, obj_ref = svrg(x_init, num_epochs_ref)
 f_star = min(min(obj_ref), *(min(r[2]) for r in results.values()))
