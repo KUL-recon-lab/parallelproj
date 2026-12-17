@@ -75,7 +75,7 @@ from parallelproj._examples_utils import (
     show_vol_cuts,
     suggest_array_backend_and_device,
 )
-from parallelproj.functions import LogCoshPotential, PairwisePrior
+from parallelproj.functions import LogCoshPotential, NegPoissonLogL, PairwisePrior
 
 # to choose explicitly, e.g. suggest_array_backend_and_device("numpy", "cpu")
 xp, dev = suggest_array_backend_and_device()
@@ -313,6 +313,13 @@ for k in range(num_subsets):
 y_k = [y[subset_slices[k]] for k in range(num_subsets)]
 s_k = [s[subset_slices[k]] for k in range(num_subsets)]
 
+# negative Poisson log-likelihood of every subset as a function of the
+# expected data ybar_k; its gradient 1 - y_k / ybar_k drives all activity
+# updates below.  exact=True is fine because the contamination is > 0 in
+# every bin, so ybar_k > 0.  Without (or with zero) contamination use the
+# default mode NegPoissonLogL(y_k[k]) or pass eps, as in section 6.
+f_k = [NegPoissonLogL(y_k[k], exact=True) for k in range(num_subsets)]
+
 ones_img = xp.ones(img_shape, dtype=xp.float32, device=dev)
 # subset attenuation sensitivity
 Pnt1_k = [proj_nt_k[k](ones_img) for k in range(num_subsets)]
@@ -341,15 +348,20 @@ def _safe(num: Array, denom: Array, mask: Array) -> Array:
 # One OSEM epoch without an attenuation model and without scatter modelling
 # (scatter is typically not available before the attenuation is known) gives
 # a fast, high-contrast, attenuation-biased (NAC) activity image used only to
-# segment the object support.  A tiny constant (0.01), added to the expected
-# and the measured data, keeps the ratios finite.
+# segment the object support.  Without contamination the expected data can
+# be 0 in bins with counts, so the exact log-likelihood cannot be used:
+# ``NegPoissonLogL(y, eps=0.01)`` adds a tiny constant to the expected and
+# the measured data, which keeps the gradient
+# :math:`1 - (y + \varepsilon) / (\bar y + \varepsilon)` finite.  The OSEM
+# update is written as the EM-preconditioned gradient step
+# :math:`\lambda - (\lambda / S_k) \nabla D_k(\lambda)`.
 
 lam = xp.where(fov_mask, ones_img, xp.zeros_like(ones_img))
 for k in range(num_subsets):
-    ybar = A_k[k](lam) + 1e-2
+    ybar = A_k[k](lam)
     sens = A_k[k].adjoint(xp.ones_like(ybar))
-    update = A_k[k].adjoint((y_k[k] + 1e-2) / ybar)
-    lam = _safe(lam * update, sens, fov_mask)
+    grad = A_k[k].adjoint(NegPoissonLogL(y_k[k], eps=1e-2).gradient(ybar))
+    lam = xp.clip(lam - _safe(lam, sens, fov_mask) * grad, 0, None)
 print(f"NAC OSEM done (lam max = {float(xp.max(lam)):.1f})")
 
 # %%
@@ -436,8 +448,8 @@ lam_warm = lam  # NAC activity
 for k in range(num_subsets):
     ybar = a0_k[k] * A_k[k](lam_warm) + s_k[k]
     sens = A_k[k].adjoint(a0_k[k] * xp.ones_like(ybar))
-    update = A_k[k].adjoint(a0_k[k] * y_k[k] / ybar)
-    lam_warm = _safe(lam_warm * update, sens, fov_mask)
+    grad = A_k[k].adjoint(a0_k[k] * f_k[k].gradient(ybar))
+    lam_warm = xp.clip(lam_warm - _safe(lam_warm, sens, fov_mask) * grad, 0, None)
 
 delta_lam = 0.3 * float(xp.mean(lam_warm[lam_warm > 0]))
 reg_lam = PairwisePrior(LogCoshPotential(delta_lam), neighbourhood=G, beta=beta_lam)
@@ -475,7 +487,8 @@ for it in range(num_outer):
     print(f"OSEM (mu0) epoch {it + 1:03}/{num_outer:03}", end="\r")
     for k in range(num_subsets):
         ybar = a0_k[k] * A_k[k](lam_ac) + s_k[k]
-        grad = A_k[k].adjoint(a0_k[k] * (y_k[k] / ybar - 1.0))
+        # ascent direction: minus the gradient of the subset objective
+        grad = -A_k[k].adjoint(a0_k[k] * f_k[k].gradient(ybar))
         sens = A_k[k].adjoint(a0_k[k] * xp.ones_like(ybar))
         g_pen = grad - reg_lam.gradient(lam_ac) / num_subsets
         precond = _safe(lam_ac, sens + lam_ac * prior_curv_lam(lam_ac), fov_mask)
@@ -495,7 +508,8 @@ for it in range(num_outer):
     print(f"OSEM (true mu) epoch {it + 1:03}/{num_outer:03}", end="\r")
     for k in range(num_subsets):
         ybar = aT_k[k] * A_k[k](lam_ref) + s_k[k]
-        grad = A_k[k].adjoint(aT_k[k] * (y_k[k] / ybar - 1.0))
+        # ascent direction: minus the gradient of the subset objective
+        grad = -A_k[k].adjoint(aT_k[k] * f_k[k].gradient(ybar))
         sens = A_k[k].adjoint(aT_k[k] * xp.ones_like(ybar))
         g_pen = grad - reg_lam.gradient(lam_ref) / num_subsets
         precond = _safe(lam_ref, sens + lam_ref * prior_curv_lam(lam_ref), fov_mask)
@@ -649,7 +663,8 @@ for it in range(num_outer):
         # --- 1 activity (OS-MAPEM) subset update (attenuation fixed) ---
         a_k = xp.exp(-proj_nt_k[ka](mu))[..., None]
         ybar = a_k * A_k[ka](lam) + s_k[ka]
-        grad = A_k[ka].adjoint(a_k * (y_k[ka] / ybar - 1.0))
+        # ascent direction: minus the gradient of the subset objective
+        grad = -A_k[ka].adjoint(a_k * f_k[ka].gradient(ybar))
         # B^T P_tof^T (a * 1), attenuated sensitivity
         sens = A_k[ka].adjoint(a_k * xp.ones_like(ybar))
         g_pen = grad - reg_lam.gradient(lam) / num_subsets

@@ -541,7 +541,19 @@ pet_subset_linop_seq = parallelproj.operators.LinearOperatorSequence(
 # 9. MLEM initialization
 # ----------------------
 #
-# A few MLEM epochs provide a warm start for both PDHG and SPDHG.
+# A few MLEM epochs provide a warm start for both PDHG and SPDHG.  The MLEM
+# update is written as an EM-preconditioned gradient step,
+# :math:`x^+ = x - \frac{x}{A^T 1} \nabla D(x)`, with the gradient of the
+# data fidelity taken from :class:`.NegPoissonLogL`.
+
+# exact=True (no epsilon) is fine when the contamination is > 0 in every bin,
+# because then the expected data are > 0 everywhere.  If the expected data
+# can be 0 in a bin with counts (no or zero contamination), use the default
+# "safe epsilon" mode instead.
+exact_mode = bool(xp.min(contamination) > 0)
+
+# full data fidelity: MLEM warm start, PDHG and cost evaluation
+data_fid_full = parallelproj.functions.NegPoissonLogL(d, exact=exact_mode)
 
 x_mlem = xp.ones(pet_lin_op.in_shape, dtype=xp.float32, device=dev)
 adjoint_ones = pet_lin_op.adjoint(
@@ -551,7 +563,8 @@ adjoint_ones = pet_lin_op.adjoint(
 for i in range(num_epochs_mlem):
     print(f"MLEM epoch {(i + 1):03} / {num_epochs_mlem:03}", end="\r")
     dbar = pet_lin_op(x_mlem) + contamination
-    x_mlem *= pet_lin_op.adjoint(d / dbar) / adjoint_ones
+    grad = pet_lin_op.adjoint(data_fid_full.gradient(dbar))
+    x_mlem = xp.clip(x_mlem - (x_mlem / adjoint_ones) * grad, 0, None)
 
 # %%
 # 10. DTV operator and function objects
@@ -590,11 +603,8 @@ joint_vector_field = G(x_struct)
 P = parallelproj.operators.GradientFieldProjectionOperator(joint_vector_field, eta=1e-4)
 D = parallelproj.operators.CompositeLinearOperator((P, G))
 
-# the strictly positive contamination guarantees positive expected data in
-# every bin, so the exact (unmodified) log-likelihood can be used
-exact_mode = bool(xp.min(contamination) > 0)
-
-# one data-fidelity function per subset
+# one data-fidelity function per subset (``exact_mode`` and ``data_fid_full``
+# were set up in section 9)
 data_fid_subsets = [
     parallelproj.functions.NegPoissonLogL(d[sl], exact=exact_mode)
     for sl in subset_slices
@@ -602,20 +612,18 @@ data_fid_subsets = [
 nonneg = parallelproj.functions.NonNegativeIndicator()
 reg = parallelproj.functions.MixedL21Norm(beta=beta)
 
-# full data fidelity for PDHG and cost evaluation
-data_fid_full = parallelproj.functions.NegPoissonLogL(d, exact=exact_mode)
-
 # %%
 # 11. PDHG
 # --------
 #
 # The primal variable is warm-started from the MLEM result, the dual variable
-# of the data term from the current ratio of data and expected data,
-# :math:`y = 1 - d / (A x + s)`, and the dual variable of the regularizer with
+# of the data term from the gradient of the data fidelity with respect to the
+# expected data, :math:`y = \nabla f(A x + s) = 1 - d / (A x + s)`
+# (``data_fid_full.gradient``), and the dual variable of the regularizer with
 # zeros.
 
 x_pdhg = xp.asarray(x_mlem, copy=True)
-y = 1 - d / (pet_lin_op(x_pdhg) + contamination)
+y = data_fid_full.gradient(pet_lin_op(x_pdhg) + contamination)
 w = xp.zeros(D.out_shape, dtype=xp.float32, device=dev)
 
 z = pet_lin_op.adjoint(y) + D.adjoint(w)
@@ -739,14 +747,16 @@ del T_candidates  # free memory
 
 # %%
 # As for PDHG, the primal variable starts from the MLEM result and the dual
-# variables of the data subsets from the subset ratios; the dual variable of
+# variables of the data subsets from the subset gradients; the dual variable of
 # the regularizer starts at zero.
 
 x_spdhg = xp.asarray(x_mlem, copy=True)
 
 # warm-start dual variables for data subsets
 ys = [
-    1 - d[sl] / (pet_subset_linop_seq[k](x_spdhg) + contamination[sl])
+    data_fid_subsets[k].gradient(
+        pet_subset_linop_seq[k](x_spdhg) + contamination[sl]
+    )
     for k, sl in enumerate(subset_slices)
 ]
 

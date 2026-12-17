@@ -154,10 +154,12 @@ print(f"{float(xp.sum(y)):.3g} counts")
 
 S = A.adjoint(xp.ones(A.out_shape, dtype=xp.float32, device=dev))  # sensitivity image
 fov = S > 0
-# evaluated on ybar = A x + s; used for the objective values only (default
-# "safe epsilon" mode, which differs from the exact log-likelihood by a
-# negligible amount here since s > 0); the updates use the exact ratio y / ybar
-data_fidelity = NegPoissonLogL(y)
+# the negative Poisson log-likelihood D as a function of ybar = A x + s: its
+# value and its gradient 1 - y / ybar are used below.
+# exact=True is fine because s > 0 in every bin, so ybar > 0.  If ybar can be
+# 0 in a bin with counts (no or zero contamination), use the default mode
+# NegPoissonLogL(y) instead.
+data_fidelity = NegPoissonLogL(y, exact=True)
 
 # %%
 # 2. Starting image and :math:`\kappa` weights
@@ -172,7 +174,9 @@ data_fidelity = NegPoissonLogL(y)
 
 def mlem(x: Array, num: int) -> Array:
     for _ in range(num):
-        x = xp.where(fov, x * A.adjoint(y / (A(x) + s)) / xp.where(fov, S, 1.0), 0.0)
+        # MLEM as an EM-preconditioned step along the built-in gradient
+        grad = A.adjoint(data_fidelity.gradient(A(x) + s))
+        x = xp.where(fov, xp.clip(x - x / xp.where(fov, S, 1.0) * grad, 0, None), 0.0)
     return x
 
 
@@ -232,7 +236,8 @@ priors = {
 # ---------
 #
 # De Pierro's update (:doc:`/theory/mm`) combines the EM surrogate of the
-# data term, with the **EM statistic** :math:`e = x \odot A^T (y / \bar y)`,
+# data term, with the **EM statistic** :math:`e = x \odot A^T (y / \bar y)
+# = x \odot (S - \nabla D(x))`,
 # and a separable quadratic majorizer of the prior with the curvature
 # :math:`c(x)` (``prior.separable_majorizer_curvature(x)``, including
 # :math:`\beta`).  The new value of every voxel is the positive root of
@@ -252,7 +257,8 @@ def map_em(prior: PairwisePrior, x: Array, num: int):
     for _ in range(num):
         ybar = A(x) + s
         objective.append(data_fidelity(ybar) + prior(x))
-        e = x * A.adjoint(y / ybar)
+        grad_data = A.adjoint(data_fidelity.gradient(ybar))
+        e = x * xp.clip(S - grad_data, 0, None)
         c = prior.separable_majorizer_curvature(x)
         b = S + prior.gradient(x) - c * x
         sq = xp.sqrt(b * b + 4 * c * e)
@@ -271,10 +277,13 @@ def map_em(prior: PairwisePrior, x: Array, num: int):
 # .. math::
 #
 #     x^+ = \bigl[x - p \odot \nabla \Phi(x)\bigr]_+, \qquad
-#     \nabla \Phi(x) = S - A^T \frac{y}{\bar y(x)} + \beta \nabla R(x), \qquad
+#     \nabla \Phi(x) = \nabla D(x) + \beta \nabla R(x), \qquad
 #     p = \frac{\underline{x}}{S + c(\underline{x})\, \underline{x}},
 #
-# with step size 1 and the preconditioner of :func:`.diagonal_em_preconditioner`
+# with the gradient of the data term
+# :math:`\nabla D(x) = A^T (1 - y / \bar y(x)) = S - A^T (y / \bar y(x))`
+# (the back projection of ``data_fidelity.gradient``), step size 1 and the
+# preconditioner of :func:`.diagonal_em_preconditioner`
 # (separable majorizer :math:`c` of the prior, floor
 # :math:`\underline{x} = \max(x, 10^{-3} \langle x \rangle)` with the mean
 # :math:`\langle x \rangle` over the field of view, 0 outside the field of view).
@@ -296,7 +305,7 @@ def pgd(prior: PairwisePrior, x: Array, num: int):
     for _ in range(num):
         ybar = A(x) + s
         objective.append(data_fidelity(ybar) + prior(x))
-        grad = S - A.adjoint(y / ybar) + prior.gradient(x)
+        grad = A.adjoint(data_fidelity.gradient(ybar)) + prior.gradient(x)
         p = diagonal_em_preconditioner(x, S, prior, mask=fov)
         x = xp.clip(x - p * grad, 0, None)
     objective.append(data_fidelity(A(x) + s) + prior(x))
@@ -353,7 +362,7 @@ def lbfgs_reference(prior: PairwisePrior, x: Array, num_eval: int, restart: int 
             if f < best[0]:
                 best[:] = [f, z]
             history.append(min(best[0], history[-1]))
-            grad = S - A.adjoint(y / ybar) + prior.gradient(z)
+            grad = A.adjoint(data_fidelity.gradient(ybar)) + prior.gradient(z)
             return f, (d * to_numpy_array(grad)).ravel()
 
         u0 = np.where(
