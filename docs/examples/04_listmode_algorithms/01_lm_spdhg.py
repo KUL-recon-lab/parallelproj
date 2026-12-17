@@ -263,6 +263,10 @@ d = xp.asarray(
 # in a bin with counts (no or zero contamination), use the default
 # NegPoissonLogL(d) ("safe epsilon" mode) instead.
 data_fid = parallelproj.functions.NegPoissonLogL(d, exact=True)
+# the data fidelity as a function of the image, D(x) = f(A x + s)
+data_fid_image = parallelproj.functions.C2AffineObjective(
+    data_fid, pet_lin_op, contamination
+)
 
 x_mlem = xp.ones(pet_lin_op.in_shape, dtype=xp.float32, device=dev)
 # calculate A^T 1
@@ -272,8 +276,7 @@ adjoint_ones = pet_lin_op.adjoint(
 
 for i in range(num_iter_mlem):
     print(f"MLEM iteration {(i + 1):03} / {num_iter_mlem:03}", end="\r")
-    dbar = pet_lin_op(x_mlem) + contamination
-    grad = pet_lin_op.adjoint(data_fid.gradient(dbar))
+    grad = data_fid_image.gradient(x_mlem)
     x_mlem = xp.clip(x_mlem - (x_mlem / adjoint_ones) * grad, 0, None)
 
 # %%

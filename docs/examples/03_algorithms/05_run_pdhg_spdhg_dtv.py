@@ -552,8 +552,13 @@ pet_subset_linop_seq = parallelproj.operators.LinearOperatorSequence(
 # "safe epsilon" mode instead.
 exact_mode = bool(xp.min(contamination) > 0)
 
-# full data fidelity: MLEM warm start, PDHG and cost evaluation
+# full data fidelity as a function of the expected data (bin space): its prox
+# drives PDHG, and it is used for the cost evaluation
 data_fid_full = parallelproj.functions.NegPoissonLogL(d, exact=exact_mode)
+# the same data fidelity as a function of the image, D(x) = f(A x + s)
+data_fid_image = parallelproj.functions.C2AffineObjective(
+    data_fid_full, pet_lin_op, contamination
+)
 
 x_mlem = xp.ones(pet_lin_op.in_shape, dtype=xp.float32, device=dev)
 adjoint_ones = pet_lin_op.adjoint(
@@ -562,8 +567,7 @@ adjoint_ones = pet_lin_op.adjoint(
 
 for i in range(num_epochs_mlem):
     print(f"MLEM epoch {(i + 1):03} / {num_epochs_mlem:03}", end="\r")
-    dbar = pet_lin_op(x_mlem) + contamination
-    grad = pet_lin_op.adjoint(data_fid_full.gradient(dbar))
+    grad = data_fid_image.gradient(x_mlem)
     x_mlem = xp.clip(x_mlem - (x_mlem / adjoint_ones) * grad, 0, None)
 
 # %%
